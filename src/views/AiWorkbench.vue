@@ -51,6 +51,7 @@ import WorkbenchTune from "../components/workshop/ai/WorkbenchTune.vue";
 import WorkbenchFilmstrip from "../components/workshop/ai/WorkbenchFilmstrip.vue";
 import WorkbenchGrid from "../components/workshop/ai/WorkbenchGrid.vue";
 import { pickPhotos, pickDirectory } from "../composables/useOpenDialog";
+import { clampMode, type CompareMode } from "../utils/compareMode";
 import { opById } from "../utils/toolCatalog";import { useWorkbenchStore, type WbEngine } from "../stores/workbench";
 import { useWorkshopUiStore } from "../stores/workshopUi";
 import { useAiStudioStore } from "../stores/aiStudio";
@@ -263,6 +264,25 @@ const afterSrc = computed(() => {
 const slider = ref(52);
 /** 对比框当前缩放倍率（1 = 适应窗口）；只用于说明文案，缩放状态在组件内 */
 const viewerZoom = ref(1);
+/**
+ * 对比框显示模式（原图 / 对比 / 效果）。
+ * 为什么放在页面而不是组件里：底部说明文案也依赖它，两处必须读同一个值。
+ * 切照片**不重置**——用户选了「效果」就一直按效果看下去；切到没出片的照片时
+ * `clampMode` 自己会兜成 origin，页面不用额外处理。
+ */
+const cmpMode = ref<CompareMode>("split");
+/** 实际生效的模式（与组件内 `activeMode` 同源，避免控件与文案各说各话） */
+const cmpActive = computed(() => clampMode(cmpMode.value, Boolean(afterSrc.value)));
+
+/** 底部说明：按模式分句，跟分段控件说的是同一件事 */
+const compareHint = computed(() => {
+  if (!afterSrc.value) return "点胶片条切换对比对象";
+  if (cmpActive.value === "origin") return "当前显示原图 · 可切到「效果」查看修改";
+  if (cmpActive.value === "effect") return "当前显示效果 · 可切到「对比」拖竖线";
+  return viewerZoom.value > 1
+    ? "拖动平移 · 拖白线对比 · Ctrl+滚轮缩放"
+    : "拖动竖线对比 · Ctrl+滚轮缩放";
+});
 
 /* ---------------- 入口：带入照片 ---------------- */
 /**
@@ -987,6 +1007,7 @@ const previewNote = computed(() => {
               <WorkbenchCompare
                 v-model:pos="slider"
                 v-model:zoom="viewerZoom"
+                v-model:mode="cmpMode"
                 :before-src="beforeSrc"
                 :after-src="afterSrc"
                 :aspect="aspect"
@@ -1001,15 +1022,7 @@ const previewNote = computed(() => {
               <span v-if="currentVerdict" class="cmp-verdict" :class="currentVerdict.verdict">
                 {{ verdictLabel(currentVerdict) }}
               </span>
-              <span class="cmp-hint">
-                {{
-                  afterSrc
-                    ? viewerZoom > 1
-                      ? "拖动平移 · 拖白线对比 · Ctrl+滚轮缩放"
-                      : "拖动竖线对比 · Ctrl+滚轮缩放"
-                    : "点胶片条切换对比对象"
-                }}
-              </span>
+              <span class="cmp-hint">{{ compareHint }}</span>
               <span class="cmp-right">
                 <label
                   v-if="wb.engine !== 'ai'"
