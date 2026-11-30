@@ -8805,7 +8805,134 @@
         "src/components/workshop/ai/LocalBeautyTool.vue",
         "src/components/workshop/ai/SmartEditTool.vue"
       ]
+    },
+    {
+      "id": "FEAT-223",
+      "name": "肤色保真二修：鼻部纳入肤色作用区（调色后鼻头更红）+ 白皙对所有脸生效并改为「白净」",
+      "status": "done",
+      "date": "2026-11-26",
+      "created_at": "2026-11-26T22:45:00+08:00",
+      "updated_at": "2026-11-26T22:45:00+08:00",
+      "module": "python/ai_studio/faceparse.py（tone_mask）、ops_local.py（FaceAnalysis 存类别图 + 双掩码）、skintone.py（for_gender / WHITEN_CHROMA）、python/tests/test_faceparse_tone_mask.py、python/tests/test_skintone.py、python/ai_studio/op_catalog.json（desc）、src/utils/aiPresets.ts、src/components/workshop/ai/LocalBeautyTool.vue",
+      "purpose": "用户实测人像配方（调色 → 胶片 → 形变 → 磨皮 → 肤色）后报两个问题：①调色后人的鼻子更红了，肤色保真也修不回来；②「白皙」调节没有效果。实测定位到三处结构性原因：BiSeNet 把「鼻子」单列一类、肤色作用区（SKIN_CLASSES）漏了它；for_gender 把男档白度打到 40% 且把白黄偏置归零；白皙侧 chroma 是 +1.5（增饱和），与「变白」方向相反。",
+      "implementation": "① faceparse 新增 TONE_CLASSES / tone_mask（肤色区 = 皮肤 + 颈 + 耳 + 鼻），磨皮口径 skin_mask 不变；② FaceAnalysis 改存 BiSeNet 类别图（uint8，1B/px），mask / tone_mask 用 cached_property 按需派生并缓存，内存比分份 float32 掩码省 3/4；③ skin_tone_image 作用区与贴回 alpha 用 tone_mask，锚点统计仍只用纯皮肤 mask（鼻头不参与基准，否则把目标一起拉红）；④ skintone.for_gender 只决定嫩红（blush），删除 MALE_BRIGHTEN_RATIO；⑤ WHITEN_CHROMA +1.5 → −1.6（白皙＝白净，降红黄饱和度）；⑥ 本地美颜「白皙」档 chroma +1.0 → −0.8，hint 文案同步（「男性只去掉嫩红」）。",
+      "highlights": [
+        "根因是掩码口径而不是算法：19 类解析里 nose 是独立类，SKIN_CLASSES 只含 skin/neck/ear → 肤色算子对鼻头零改动。实测这张 620×687 人像鼻部 10074px 全在原皮肤掩码外，人像配方全链跑完脸颊 C 只 +1.80、鼻头 +2.18（胶片 classic_neg 0.22 单独就把皮肤 C 推 +2.10、鼻头 +2.26）——脸颊被拉回原图、鼻头留在被推红的状态，反差让鼻头看起来「更红」。",
+        "作用区含鼻、统计区不含鼻：锚点仍用纯皮肤统计，鼻头被拉回「原图相对水平」而不是把基准一起拉红；鼻头本来该比脸颊红一点，这条保住了层次。",
+        "白皙的可见量级来自两处：男档不再打折（4→4，旧 4→1.6）+ 白皙侧降饱和（避免「越白越红」的错觉）。实测白皙=100：脸颊 dL +4.64 / dC −1.29、鼻头 dL +4.14。",
+        "FaceAnalysis 存类别图而不是浮点掩码：磨皮只要 skin、色调只要 tone，两张掩码各自派生不会同时驻留；单步 skin_tone 369ms（改前 402ms），无性能回退。"
+      ],
+      "tests": "python unittest：test_skintone 27 项全绿（新增男档白度=女档、白皙渲染 L↑C↓、白净符号守卫 3 项）、新增 test_faceparse_tone_mask 5 项；全量 216 项 211 通过，5 项失败为既有环境问题（test_ai_studio_unique_path 的 Temp 目录 O_EXCL、test_refgrade 的 LUT 往返；git stash 后同样失败）。npx vue-tsc --noEmit exit 0。本会话 npm test 因沙箱禁止子进程管道（spawn EPERM）跑不起来，非代码问题。",
+      "related_files": [
+        "python/ai_studio/faceparse.py",
+        "python/ai_studio/ops_local.py",
+        "python/ai_studio/skintone.py",
+        "python/ai_studio/op_catalog.json",
+        "python/tests/test_faceparse_tone_mask.py",
+        "python/tests/test_skintone.py",
+        "src/utils/aiPresets.ts",
+        "src/components/workshop/ai/LocalBeautyTool.vue",
+        ".dsh/knowledge/local-enhance.md"
+      ],
+      "keywords": [
+        "肤色保真",
+        "鼻子更红",
+        "白皙",
+        "美白",
+        "tone_mask",
+        "faceparse",
+        "for_gender",
+        "WHITEN_CHROMA",
+        "skin_tone",
+        "人像配方",
+        "面具缺口"
+      ]
+    },
+    {
+      "id": "FEAT-224",
+      "name": "人像形变新增「鼻翼收窄」（默认 0 = 完全不处理）",
+      "status": "done",
+      "date": "2026-11-27",
+      "created_at": "2026-11-27T10:20:00+08:00",
+      "updated_at": "2026-11-27T10:20:00+08:00",
+      "module": "python/ai_studio/facewarp.py（_NOSE_STRENGTH / _NOSE_V_FALLOFF / _nose_shrink / reshape(nose=)）、python/ai_studio/ops_local.py（reshape_image(nose=) / op_face_reshape）、python/ai_studio/workflows/reshape.py（_DEFAULT_NOSE / meta）、python/ai_studio/op_catalog.json（nose 参数 + desc）、python/ai_studio/recipecatalog.py（TUNABLE_PARAMS）、src/utils/toolParamsMemory.ts、src/components/workshop/ai/LocalReshapeTool.vue、src/utils/toolCatalog.test.ts、python/tests/test_facewarp_nose.py",
+      "purpose": "用户需求原文「人脸形状应该支持鼻子的大小调节（鼻翼）」。只做收窄单向（0~0.5），不做放大、不做鼻梁高度；硬约束是纯 numpy + PIL、零新依赖零新模型，且默认 0 必须让四条配方出片与改动前逐字节一致（.dsh/knowledge/local-enhance.md §9「宁可欠一点，不要过火」）。",
+      "implementation": "① facewarp 新增 _nose_shrink 纯函数：原点取 points[31]/points[35] 中点，wing_r = |x35-x31|/2；用加性场而非归一化 RBF（与 _eye_bump 同一理由，RBF 的 0 锚点会把鼻翼动点稀释到 ~12%，BUG-2026-1114-002 稀释分支）；dx = +vx * bump * nose * _NOSE_STRENGTH（反向映射 sx=xx+dx，要压进去必须往外采样，符号写反会变成越调越宽而恒等自检抓不住）；衰减窗 t = clip(1-(dist-wing_r)/wing_r,0,1) 再 smoothstep，dist 用椭圆 vy=(gy-cy)/_NOSE_V_FALLOFF=0.55，窗外严格 0；dy 全 0。② reshape(...) 的 nose 形参加在参数表最后，夹到 0~0.5，早退条件加 nose，位移场叠加顺序为 下颌+大眼 → 鼻翼 → border_falloff → _limit_strain（应变限制必须在衰减之后）。③ 编排层 reshape_image(...) 末尾加关键字参数 nose=0.0（不破坏既有位置调用），三项全 0 早退判断加上 nose，op_face_reshape 读 params['nose']。④ 单步工具 workflows/reshape.py 加 _DEFAULT_NOSE=0.0 与 try/except 夹取 0~0.5，meta 加 nose。⑤ catalog 加 nose range 参数（0~0.5，default 0，step 0.05，label 鼻翼收窄），TUNABLE_PARAMS 与前端 REMEMBERED_FIELDS / 滑杆同步。",
+      "highlights": [
+        "合成脸实测（400×400，wing_r=30px，色条质心法量跨度）：nose 0 / 0.1 / 0.25 / 0.5 → 60.00 / 58.15 / 55.86 / 52.21px，单调递减，**nose=0.5 收窄 12.98%**（阈值 ≥8%）。这条测试专防「符号写反」—— 写反时鼻子会越调越宽，而 nose=0 的恒等自检根本抓不住（BUG-2026-1114-002 就是这么漏的）。",
+        "鼻翼以外严格不动：嘴中心标记、左右眼标记的最大像素变化 0 级（要求 ≤3）。加性场 + 椭圆衰减窗在 2×wing_r 外就是精确 0，不需要再声明锚点去压住眼嘴。",
+        "默认 0 = 完全不处理已被三重验证：reshape(img,pts,slim=0,eyes=0,nose=0) 与不带 nose 的调用逐字节一致且等于原图；瘦脸+大眼同时开时加一个 nose=0 也逐字节一致；op_face_reshape 走「旧参数键（无 nose）」与「nose=0」出图逐字节一致。配方 portrait 的计划参数里 nose 由 catalog 补默认 0。",
+        "只收窄不放大：nose 被 _clamp01 夹在 0~0.5，负数回 0；dy 恒 0，纵向不动所以鼻头不会被拉长。"
+      ],
+      "tests": "python -m unittest discover -p test_facewarp_nose.py：14 项全绿（0 值逐字节不变 2 项、跨度单调收窄 + ≥8% 共 3 项、窗外不动 3 项、夹取 3 项、上限/不变性 3 项）；test_eyebright 9 项、test_recipe_overrides 9 项、test_plan_feat197 20 项全绿；python 全量 251 项全绿；py_compile 三个文件 exit 0。node --experimental-strip-types --experimental-test-isolation=none --test toolCatalog/toolParamsMemory/workbenchPlan：62 项 pass / 0 fail。vue-tsc 未跑（本机限制），.vue 只改模板语义。",
+      "related_files": [
+        "python/ai_studio/facewarp.py",
+        "python/ai_studio/ops_local.py",
+        "python/ai_studio/workflows/reshape.py",
+        "python/ai_studio/op_catalog.json",
+        "python/ai_studio/recipecatalog.py",
+        "src/utils/toolParamsMemory.ts",
+        "src/components/workshop/ai/LocalReshapeTool.vue",
+        "src/utils/toolCatalog.test.ts",
+        "python/tests/test_facewarp_nose.py",
+        ".dsh/knowledge/local-enhance.md"
+      ],
+      "keywords": [
+        "鼻翼",
+        "nose",
+        "鼻翼收窄",
+        "形变",
+        "facewarp",
+        "液化",
+        "加性场",
+        "反向映射符号"
+      ]
+    },
+    {
+      "id": "FEAT-225",
+      "name": "工作台对比框支持「原图 / 对比 / 效果」整幅切换（分辨率不变）",
+      "status": "done",
+      "date": "2026-11-27",
+      "created_at": "2026-11-30T15:11:52.060Z",
+      "updated_at": "2026-11-30T15:11:52.060Z",
+      "module": "src/utils/compareMode.ts、src/utils/compareMode.test.ts、src/components/workshop/ai/WorkbenchCompare.vue、src/views/AiWorkbench.vue",
+      "purpose": "用户需求：调整照片后要能把整幅画面在原图与效果之间整体切换，而不是只能拖一条竖线分割看。三种模式：origin 整幅原图 / split 拖线对比（默认）/ effect 整幅效果。明确要求「默认当前的分辨率」——预览长边仍是 1280px，不新增分辨率档位、不改后端。",
+      "implementation": {
+        "真相源": "utils/compareMode.ts 纯计算：COMPARE_MODES（按钮顺序 origin→split→effect）、availableModes(hasAfter)、clampMode(mode,hasAfter)、modeTag(mode,hasAfter)。页面与组件都从它取值，避免「控件说在效果模式、画面还留着竖线」这类自相矛盾。",
+        "收敛规则": "无效果图时 availableModes 只给 origin、clampMode 一律回落 origin（残留 effect 会让画面整块空白）；有效果图时非法值回落默认档 split。",
+        "组件": "WorkbenchCompare.vue 新增受控 prop mode（默认 split）+ emit update:mode；activeMode 由 clampMode 派生，竖线可见性/ew-resize 光标/applyX/startSplit/onDividerDown/键盘左右键/效果层 clipPath 全部只在 split 生效；缩放（Ctrl+滚轮、− 100% ＋）三种模式都保留。分段控件为 role=group + aria-pressed + disabled（无效果图时只有「原图」可点），@pointerdown.stop @wheel.stop 防止点按钮被当成拖线。",
+        "页面": "AiWorkbench.vue 新增 cmpMode ref + cmpActive（同源 clamp）+ compareHint computed 接管底部说明文案；v-model:mode 绑定；切照片不重置模式（切到无效果图的照片由 clampMode 兜住）。",
+        "刻意不做": "不新增后端调用、不改 useWorkbenchPreview / preview.py / Rust、不改 maxEdge（仍 1280）、不改工作集/导出/相册导入。"
+      },
+      "highlights": [
+        "分辨率零改动：本次只换「显示哪一层」，预览链路与 maxEdge 1280 一行未动，无新增请求。",
+        "模式判定单一来源：三种模式的可选集、非法值回落、角标文案全在 compareMode.ts，页面与组件各取一次函数结果，不重复写 if。",
+        "空画面防御：无效果图时 clampMode 强制 origin，用户停在「效果」上切到未出片的照片也不会看到空白画布。",
+        "交互不打架：分段控件拦住 pointerdown/wheel，点按钮不会被画布当成开始拖对比线；原图/效果模式下拖画面不改 pos。"
+      ],
+      "tests": [
+        "node --experimental-strip-types --experimental-test-isolation=none --test src/utils/compareMode.test.ts：10 项全过（可用模式、clamp 无/有效果图、COMPARE_MODES 顺序、防漂移、角标四组合、clamp 结果必在可选集）",
+        "node --experimental-strip-types --experimental-test-isolation=none --test \"src/utils/*.test.ts\"：358 tests / 358 pass / 0 fail",
+        "npx vue-tsc --noEmit：exit 0"
+      ],
+      "related_files": [
+        "src/utils/compareMode.ts",
+        "src/utils/compareMode.test.ts",
+        "src/components/workshop/ai/WorkbenchCompare.vue",
+        "src/views/AiWorkbench.vue"
+      ],
+      "keywords": [
+        "对比",
+        "预览",
+        "原图",
+        "效果图",
+        "分割",
+        "WorkbenchCompare",
+        "compareMode",
+        "1280",
+        "工作台"
+      ]
     }
   ],
-  "updated": "2026-11-26T21:35:00+08:00"
+  "updated": "2026-11-30T15:11:52.060Z"
 }
