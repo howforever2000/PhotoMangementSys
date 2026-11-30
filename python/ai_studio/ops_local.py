@@ -15,6 +15,7 @@ import hashlib
 import os
 from collections import OrderedDict
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any, Callable, Dict, Optional
 
 import numpy as np
@@ -58,15 +59,31 @@ _HAIR_CACHE_MAX = 128
 class FaceAnalysis:
     """一张脸的分析结果（FEAT-208 起的跨算子共享单元）。
 
-    `mask` 是 BiSeNet 皮肤权重；`long_hair` 是发长判定（`hairlength`，零新增模型），
-    供肤色保真的性别侧重使用。判不出长发时为 False —— 按男性侧重档（还原 + 轻提亮）
-    处理，这是刻意的宽松失败模式。
+    `cls_map` 是 BiSeNet 的 19 类类别图（uint8，1B/px）；两种掩码按需派生并缓存：
+      - `mask`（`faceparse.skin_mask`）：磨皮作用区与**锚点统计**口径；
+      - `tone_mask`（`faceparse.tone_mask`）：肤色校正作用区，比 `mask` 多含鼻部
+        （FEAT-223：鼻头不在 `mask` 里，调色推红后无法拉回）。
+    存类别图而不是直接存浮点掩码：类别图 1B/px，比一份 float32 掩码省 3/4 内存，
+    两张掩码各自派生后也不会同时驻留（磨皮只要皮肤、色调只要肤色区）。
+
+    `long_hair` 是发长判定（`hairlength`，零新增模型），供肤色保真的性别侧重使用。
+    判不出长发时为 False —— 按男性侧重档（去嫩红）处理，这是刻意的宽松失败模式。
     """
 
     bbox: tuple[int, int, int, int]
     box: tuple[int, int, int, int]
-    mask: np.ndarray
+    cls_map: np.ndarray
     long_hair: bool = False
+
+    @cached_property
+    def mask(self) -> np.ndarray:
+        """磨皮 / 锚点统计用的皮肤权重（不含鼻部）。"""
+        return faceparse.skin_mask(self.cls_map)
+
+    @cached_property
+    def tone_mask(self) -> np.ndarray:
+        """肤色校正用的皮肤权重（含鼻部）。"""
+        return faceparse.tone_mask(self.cls_map)
 
 
 def _emit(warn: Warn, text: str) -> None:
@@ -97,17 +114,20 @@ def reshape_image(
     warn: Warn = None,
     stats: Optional[dict] = None,
     auto_gender: bool = True,
+    nose: float = 0.0,
 ) -> Image.Image:
-    """68 点关键点驱动的瘦脸 + 大眼 + 眼睛提亮。单脸失败只跳过该脸，不抛。
+    """68 点关键点驱动的瘦脸 + 大眼 + 眼睛提亮 + 鼻翼收窄。单脸失败只跳过该脸，不抛。
 
     性别侧重（FEAT-210）：`auto_gender` 打开时逐脸按发长收敛瘦脸强度
     （男性 = 女性档 × `MALE_SLIM_RATIO`，用户口径 15% → 10%）；大眼两档相同，
     眼睛提亮也不分性别。判不出/解析模型未就绪 → 按用户给的值，不做收敛。
+    鼻翼收窄与其它两项一起在同一张位移场上叠加液化，同样**不按性别收敛**
+    （鼻翼宽窄与性别侧重的那套「去男性化过火」口径无关）。
 
     顺序：**先提亮眼睛、再液化** —— 液化是对同一张图重采样，提亮结果跟着眼睛走，
     掩码与像素始终对得上（反过来会用到已过时的 68 点，眼睑边缘漏色）。
     """
-    if slim <= 1e-3 and eyes <= 1e-3 and eye_bright <= 1e-3:
+    if slim <= 1e-3 and eyes <= 1e-3 and eye_bright <= 1e-3 and nose <= 1e-3:
         return img                     # 三项都为 0 = 不处理，连检测都不必跑
     try:
         faces = localmodels.detect_faces(img)
@@ -134,7 +154,9 @@ def reshape_image(
                 slim_face = slim_for_gender(slim, long_hair_hint(result, face["bbox"], warn))
             if eye_bright > 1e-3:
                 result = eyebright.brighten_eyes(result, points, eye_bright)
-            result = facewarp.reshape(result, points, slim=slim_face, eyes=eyes)
+            result = facewarp.reshape(
+                result, points, slim=slim_face, eyes=eyes, nose=nose
+            )
             touched += 1
         except Exception as e:  # noqa: BLE001
             _emit(warn, f"形变失败，该脸已跳过（{e}）")
@@ -222,10 +244,10 @@ def _context_box(bbox, width: int, height: int, margin: float):
 
 
 def _analyze_faces(img: Image.Image, warn: Warn, purpose: str) -> list[FaceAnalysis]:
-    """SCRFD 检测 + BiSeNet 解析，逐脸收集皮肤掩码与发长：list[FaceAnalysis]。
+    """SCRFD 检测 + BiSeNet 解析，逐脸收集类别图与发长：list[FaceAnalysis]。
 
     磨皮与肤色校正共用（FEAT-208）：同一条链里模型只跑一次，后到的算子
-    从 ctx.scratch 复用先到的结果，不再重复推理。
+    从 ctx.scratch 复用先到的结果，不再重复推理；两种掩码各自按需派生（FEAT-223）。
     """
     try:
         faces = localmodels.detect_faces(img)
@@ -251,14 +273,13 @@ def _analyze_faces(img: Image.Image, warn: Warn, purpose: str) -> list[FaceAnaly
         except Exception as e:  # noqa: BLE001
             _emit(warn, f"人脸解析失败，该脸已跳过（{e}）")
             continue
-        mask = faceparse.skin_mask(cls_map)
-        if mask.max() <= 0:
+        if not np.isin(cls_map, faceparse.SKIN_CLASSES).any():
             continue
         out.append(
             FaceAnalysis(
                 bbox=bbox,
                 box=box,
-                mask=mask,
+                cls_map=cls_map,
                 long_hair=_long_hair_of(cls_map, bbox, box),
             )
         )
@@ -274,6 +295,9 @@ def smooth_image(
     scratch: Optional[dict] = None,
 ) -> Image.Image:
     """分区磨皮：SCRFD → BiSeNet → 只压皮肤高频 → 带 alpha 羽化贴回。
+
+    默认含祛痘去红印（`blemish.retouch_blemishes`）：斑块在磨皮之前先按「局部均值
+    偏移」修掉，因此不必为祛痘单独加一个滑条（用户口径：默认就做）。
 
     `scratch` 给出时（配方链路）：把本次人脸分析写进去，紧随其后的肤色保真
     直接复用同一份掩码 —— 磨皮只改皮肤像素的纹理不改几何，掩码对磨皮输出
@@ -330,6 +354,7 @@ def op_face_reshape(
         float(params.get("eyes", 0.20)),
         float(params.get("eye_bright", 0.10)),
         auto_gender=True,
+        nose=float(params.get("nose", 0.0)),
     )
 
 
@@ -566,8 +591,11 @@ def skin_tone_image(
     result = arr
     touched = 0
     for face, s_face in _pair_faces(faces_cur, faces_src):
-        cheek = skintone.cheek_region(face.mask.shape)
-        s_cheek = skintone.cheek_region(s_face.mask.shape)
+        # 作用区含鼻部（tone_mask），锚点统计仍只用纯皮肤（mask）—— 鼻头本来就比
+        # 脸颊红一点，把它算进基准会把「基准」一起拉红，等于没校正（FEAT-223）。
+        tone = face.tone_mask
+        cheek = skintone.cheek_region(tone.shape)
+        s_cheek = skintone.cheek_region(s_face.tone_mask.shape)
         x1, y1, x2, y2 = s_face.box
         anchor = skintone.anchor_from_pixels(
             src_arr[y1:y2, x1:x2], s_face.mask, s_cheek
@@ -575,13 +603,13 @@ def skin_tone_image(
         x1, y1, x2, y2 = face.box
         patch = skintone.correct_region(
             arr[y1:y2, x1:x2],
-            face.mask,
+            tone,
             cheek,
             anchor,
             skintone.for_gender(p, face.long_hair),
         )
         result = skinretouch.paste_region(
-            result, patch, face.box, skinretouch._feather(face.mask, skintone.FEATHER_RADIUS)
+            result, patch, face.box, skinretouch._feather(tone, skintone.FEATHER_RADIUS)
         )
         touched += 1
     if stats is not None:

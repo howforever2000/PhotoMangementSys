@@ -24,11 +24,20 @@ sigma 大时嘴明显变形）。原因是位移场会无差别扩散到面部�
 总和）插值，就得到「下颌收、五官纹丝不动」的位移场。归一化 RBF 在控制点上不复现
 精确位移（会略弱），但对「自然、不出错」优先的懒人场景是更好的取舍。
 
+## 鼻翼收窄为什么是「加性场 + 椭圆衰减窗」而不是又一套锚点
+
+鼻翼只有十几个像素宽，而 68 点的鼻梁/鼻底/嘴中心锚点全都落在一个 sigma
+（0.2 脸宽）以内 —— 走归一化 RBF 会把鼻翼动点的意图位移稀释到个位数百分比
+（与 `_eye_bump` 的稀释分支同一个根因，BUG-2026-1114-002）。改用一个以鼻翼
+中心为原点的加性横向压缩场：窗外位移严格为 0，眼、嘴、脸颊因此天然不动，
+也不需要再声明一批锚点去「压住」它们。
+
 ## 强度边界（实测）
 
 无锚点时 `slim` 到 0.35 就崩（嘴被拉宽）；带锚点后 0.4 / 0.6 / 0.8 三档均自然。
-默认取 `slim=0.5`、`eyes=0.30`，上限 0.8 / 0.5 —— 与
-`knowledge/local-enhance.md` §9 的「宁可欠一点，不要过火」同一条纪律。
+默认取 `slim=0.5`、`eyes=0.30`，上限 0.8 / 0.5；鼻翼收窄默认 **0**（= 完全不处理，
+出片与没有这个参数时逐字节一致）、上限 0.5，且只收窄不放大，也不动鼻梁高度 ——
+与 `knowledge/local-enhance.md` §9 的「宁可欠一点，不要过火」同一条纪律。
 """
 from __future__ import annotations
 
@@ -54,6 +63,13 @@ _EYE_FALLOFF = 1.6
 _EYE_STRENGTH = 0.35
 # 局部应变上限：|∇d| 超过它就会看到像素被拉伸。0.18 是实测「看不出畸变」的上限。
 _MAX_STRAIN = 0.18
+# 鼻翼收窄的横向压缩系数（乘在 nose 上）：鼻翼外缘处的反向采样位移 =
+# wing_r × nose × 0.30，即 nose=0.5 时单侧最多收 15% 的鼻翼半宽。
+# 刻意保守：鼻子过窄无法用其它参数救回来，而「欠一点」只是看着没变。
+_NOSE_STRENGTH = 0.30
+# 鼻翼衰减窗的纵向压扁比：vy 除以它 → 椭圆比横向更矮。
+# 0.55 让窗口只覆盖鼻翼上下一点点，不往上摸到鼻梁、不往下压到上唇。
+_NOSE_V_FALLOFF = 0.55
 
 
 def _clamp01(value: float, default: float, cap: float) -> float:
@@ -164,6 +180,59 @@ def _eye_bump(
         scale = bump * strength * np.clip(dist / radius, 0.0, 1.0)
         dx += (-vx / safe) * radius * scale
         dy += (-vy / safe) * radius * scale * 0.7
+    return dx, dy
+
+
+def _nose_shrink(
+    points: np.ndarray,
+    metrics: Dict[str, float],
+    nose: float,
+    origin: np.ndarray,
+    width: int,
+    height: int,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """鼻翼收窄位移场：以鼻翼中心为原点的**加性横向压缩**（不走归一化 RBF）。
+
+    为什么加性而不是归一化 RBF：`_eye_bump` 的同一个理由 —— RBF 的 0 锚点
+    （鼻梁、鼻底、嘴中心）全在一个 sigma 内，会把鼻翼动点的意图位移稀释到
+    ~12%（BUG-2026-1114-002 稀释分支）。加性场没有稀释，且窗外严格为 0，
+    眼 / 嘴 / 脸颊不需要额外锚点就纹丝不动。
+
+    鼻翼定位：68 点的 31（左鼻翼外缘）与 35（右鼻翼外缘）取中点为中心，
+    横向半径 `wing_r = |x35 - x31| / 2`。
+
+    反向映射语义：`_remap` 是 `sx = xx + dx`（目标像素去源图取色）。要把鼻翼
+    内容横向压进中心，目标像素必须**向外**采样 —— 所以 `dx = +vx * ...`，
+    与瘦脸同一符号纪律：写反就变成「越调越宽」，而 nose=0 的恒等自检抓不住。
+
+    `dy` 全 0：纯横向压缩，纵向不动，避免鼻头被拉长。
+    """
+    dx = np.zeros((height, width), dtype=np.float32)
+    dy = np.zeros((height, width), dtype=np.float32)
+    if nose <= 0:
+        return dx, dy
+
+    cx = float((points[31][0] + points[35][0]) * 0.5)
+    cy = float((points[31][1] + points[35][1]) * 0.5)
+    wing_r = float(abs(float(points[35][0]) - float(points[31][0])) * 0.5)
+    # 关键点异常（31/35 几乎重合，或跨到整张脸）时不猜：给窗口一个由脸宽推出的
+    # 合理上界，超了就按上界处理。宁可收得少，也不要把半张脸压扁。
+    face_width = float(metrics.get("face_width", 0.0))
+    if face_width > 0:
+        wing_r = min(wing_r, face_width * 0.25)
+    if wing_r < 1.0:
+        return dx, dy
+
+    gy, gx = np.mgrid[0:height, 0:width].astype(np.float32)
+    gx += origin[0]
+    gy += origin[1]
+    vx = gx - cx
+    vy = (gy - cy) / _NOSE_V_FALLOFF          # 椭圆纵向压扁（与 _eye_bump 同一手法）
+    dist = np.sqrt(vx * vx + vy * vy)
+    # 衰减窗：wing_r 内全强度，到 2×wing_r 平滑降到 0；窗外严格 0 → 眼嘴不受影响
+    t = np.clip(1.0 - (dist - wing_r) / wing_r, 0.0, 1.0)
+    bump = t * t * (3.0 - 2.0 * t)             # smoothstep：端点一阶导为 0，无折线
+    dx = vx * bump * nose * _NOSE_STRENGTH
     return dx, dy
 
 
@@ -304,14 +373,17 @@ def reshape(
     points: np.ndarray,
     slim: float = 0.5,
     eyes: float = 0.30,
+    nose: float = 0.0,
 ) -> Image.Image:
-    """按 68 点做瘦脸 + 大眼，返回新图（原图不改动）。
+    """按 68 点做瘦脸 + 大眼 + 鼻翼收窄，返回新图（原图不改动）。
 
-    参数都夹在安全区间内（slim ≤ 0.8、eyes ≤ 0.5）；传 0 表示不做该项。
+    参数都夹在安全区间内（slim ≤ 0.8、eyes ≤ 0.5、nose ≤ 0.5）；传 0 表示不做该项。
+    `nose` 默认 0 = 完全不处理：位移场叠加的是严格 0，出片与没有这个参数时逐字节一致。
     """
     slim = _clamp01(slim, 0.30, 0.8)
     eyes = _clamp01(eyes, 0.15, 0.5)
-    if slim <= 0 and eyes <= 0:
+    nose = _clamp01(nose, 0.0, 0.5)
+    if slim <= 0 and eyes <= 0 and nose <= 0:
         return img
 
     metrics = landmark.face_metrics(points)
@@ -330,6 +402,12 @@ def reshape(
     dx, dy = _displacement(controls, offsets, np.array([x1, y1], dtype=np.float32), width, height, sigma)
     eye_dx, eye_dy = _eye_bump(metrics, eyes, np.array([x1, y1], dtype=np.float32), width, height)
     dx, dy = dx + eye_dx, dy + eye_dy
+    # 鼻翼场与上面两路**直接相加**（都是加性场，没有归一化权重可以互相稀释）。
+    # 顺序不能挪到 border_falloff / _limit_strain 之后：衰减与限幅必须作用在合成场上。
+    nose_dx, nose_dy = _nose_shrink(
+        points, metrics, nose, np.array([x1, y1], dtype=np.float32), width, height
+    )
+    dx, dy = dx + nose_dx, dy + nose_dy
     dx, dy = _border_falloff(dx, dy, 0)
     # 应变限制必须在 border_falloff 之后：衰减本身会抬高梯度（实测 0.22 → 0.53）。
     dx, dy = _limit_strain(dx, dy)

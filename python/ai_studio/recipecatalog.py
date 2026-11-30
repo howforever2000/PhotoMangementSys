@@ -82,7 +82,7 @@ TUNABLE_PARAMS: Dict[str, frozenset] = {
         {"method", "strength", "l_weight", "tone_weight", "chroma_weight",
          "keep_exposure", "protect_skin", "reference_path"}
     ),
-    "face_reshape": frozenset({"slim", "eyes", "eye_bright"}),
+    "face_reshape": frozenset({"slim", "eyes", "eye_bright", "nose"}),
     "skin_smooth": frozenset({"strength", "texture"}),
     # 交互简化（2026-11-26）：界面只暴露「黝黑↔白皙 + 红嫩」两个滑条；hue_shift/chroma
     # 不再进 catalog/白名单，由 SkinParams.from_raw 在单滑条契约下按 brighten 联动推导

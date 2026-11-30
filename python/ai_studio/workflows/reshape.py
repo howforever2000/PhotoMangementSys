@@ -1,7 +1,7 @@
-"""人像形变工作流：自动瘦脸 + 大眼 + 眼睛提亮，本机推理，输出 JPG。
+"""人像形变工作流：自动瘦脸 + 大眼 + 眼睛提亮 + 鼻翼收窄，本机推理，输出 JPG。
 
 纯本机、零费用。链路：读图 → SCRFD 检出人脸（可能多张）→ 68 点关键点
-→ 眼睛提亮 → 逐脸液化 → 落盘。检测/关键点/提亮/液化的编排与配方链路共用
+→ 眼睛提亮 → 逐脸液化（瘦脸 + 大眼 + 鼻翼收窄）→ 落盘。检测/关键点/提亮/液化的编排与配方链路共用
 `ops_local.reshape_image`（本文件不再自己写一份循环与降级逻辑，参数不会漂移）。
 
 降级纪律（沿用 FEAT-164 / FEAT-165，见 `knowledge/local-enhance.md` §6）：
@@ -11,6 +11,7 @@
 
 强度口径（FEAT-210）：本工具是**手动**路径，强度严格按用户所选执行（不按发长折算）；
 配方/工作台的自动档才按发长收敛（男性约为滑条值的 2/3）。
+鼻翼收窄（默认 0 = 不处理）两路同口径：手动按用户值、不分性别。
 
 顺序纪律：本工具必须**先于**本地美颜（磨皮）执行。磨皮的皮肤掩码是按人脸框在
 原图上算出来的（`workflows/local_beauty.py`），形变后再磨会「掩码与像素对不上」，
@@ -34,6 +35,8 @@ from .batch import Outcome, run_batch
 _DEFAULT_SLIM = 0.15
 _DEFAULT_EYES = 0.20
 _DEFAULT_EYE_BRIGHT = 0.10
+# 鼻翼收窄默认 0 = 不处理（只收窄不放大；上限 0.5）。老作业没有这个键时无行为变化。
+_DEFAULT_NOSE = 0.0
 
 _ONNX_HEAVY = True
 
@@ -50,7 +53,12 @@ def _ensure_models() -> None:
 
 
 def _reshape_one(
-    img: Image.Image, slim: float, eyes: float, eye_bright: float, name: str
+    img: Image.Image,
+    slim: float,
+    eyes: float,
+    eye_bright: float,
+    nose: float,
+    name: str,
 ) -> tuple[Image.Image, int, list[str]]:
     """对单张图做形变；出任何问题都返回原图（不抛）。返回 (图, 成功脸数, warnings)。"""
     warnings: list[str] = []
@@ -63,6 +71,7 @@ def _reshape_one(
         warn=lambda msg: warnings.append(f"{name}: {msg}"),
         stats=stats,
         auto_gender=False,  # 手动工具：用户选多强就是多强
+        nose=nose,
     )
     return out, stats["faces"], warnings
 
@@ -87,9 +96,14 @@ def run(req, progress, cancel) -> dict:
         eye_bright = float(opts.get("eye_bright", _DEFAULT_EYE_BRIGHT))
     except Exception:
         eye_bright = _DEFAULT_EYE_BRIGHT
+    try:
+        nose = float(opts.get("nose", _DEFAULT_NOSE))
+    except Exception:
+        nose = _DEFAULT_NOSE
     slim = max(0.0, min(0.8, slim))
     eyes = max(0.0, min(0.5, eyes))
     eye_bright = max(0.0, min(1.0, eye_bright))
+    nose = max(0.0, min(0.5, nose))
 
     _ensure_models()
 
@@ -99,7 +113,7 @@ def run(req, progress, cancel) -> dict:
     def process(index: int, path: str) -> Outcome:
         img = read_image(path)
         result, faces, w = _reshape_one(
-            img, slim, eyes, eye_bright, os.path.basename(path)
+            img, slim, eyes, eye_bright, nose, os.path.basename(path)
         )
         out = save_image(result, out_dir, f"{stem_of(path)}_形变", ".jpg", 95)
         return Outcome(outputs=[out], warnings=w, meta={"images": 1, "faces": faces})
@@ -124,6 +138,7 @@ def run(req, progress, cancel) -> dict:
             "slim": round(slim, 4),
             "eyes": round(eyes, 4),
             "eye_bright": round(eye_bright, 4),
+            "nose": round(nose, 4),
             **stats,
         },
     }

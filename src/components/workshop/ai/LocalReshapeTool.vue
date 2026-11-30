@@ -1,13 +1,14 @@
 <script setup lang="ts">
 /**
- * 人像形变 · 瘦脸 + 大眼（FEAT-167）
+ * 人像形变 · 瘦脸 + 大眼 + 鼻翼收窄（FEAT-167）
  *
  * SCRFD 找人脸 → peppa_wutz 出 68 点 → RBF 位移场 → 局部液化。
  * 纯本机、零费用；需要人脸检测（扫描侧已有）+ 68 点关键点模型（应用内下载，14MB）。
  *
- * 强度上限刻意保守（瘦脸 0.8 / 大眼 0.5）：再高会明显失真，实测见
+ * 强度上限刻意保守（瘦脸 0.8 / 大眼 0.5 / 鼻翼 0.5）：再高会明显失真，实测见
  * `python/ai_studio/facewarp.py` 头注释。形变过火**没有其它参数能救回来**，
  * 这与 `knowledge/local-enhance.md` §9「宁可欠一点，不要过火」是同一条纪律。
+ * 鼻翼默认 0 = 完全不处理（只收窄不放大），保证不需要这个功能的用户出片不变。
  */
 import { computed, ref, toRef, watch } from "vue";
 import { useAiStudioStore } from "../../../stores/aiStudio";
@@ -25,14 +26,14 @@ const notify = useNotify();
 
 /*
  * 参数跨会话记住（FEAT-210 的默认档 = 没记忆时的初值）：
- * 瘦脸 / 大眼 / 眼睛提亮 —— 都是用户「调过一次就不想再调」的量。
+ * 瘦脸 / 大眼 / 眼睛提亮 / 鼻翼收窄 —— 都是用户「调过一次就不想再调」的量。
  * 枚举值按当前档位表校验，旧版本删掉的档位会退回默认，不会把非法值提交给后端。
  */
 const { params: remembered, resetToDefault } = useRememberedParams(
   "face_reshape",
-  { slim: "0.15", eyes: "0.2", eyeBright: 10 },
+  { slim: "0.15", eyes: "0.2", eyeBright: 10, nose: 0 },
   {
-    clamp: { eyeBright: [0, 100] },
+    clamp: { eyeBright: [0, 100], nose: [0, 50] },
     allowed: {
       slim: RESHAPE_SLIM_LEVELS.map((s) => s.value),
       eyes: RESHAPE_EYE_LEVELS.map((s) => s.value),
@@ -43,6 +44,9 @@ const slim = toRef(remembered, "slim");
 const eyes = toRef(remembered, "eyes");
 // 眼睛提亮（FEAT-210）：0~100 的百分数滑条，提交时换算成 0~1
 const eyeBright = toRef(remembered, "eyeBright");
+// 鼻翼收窄：0~50 的百分数滑条（后端上限 0.5），提交时换算成 0~0.5。
+// 默认 0 = 完全不处理（出片与原行为逐字节一致），只收窄不放大。
+const nose = toRef(remembered, "nose");
 const outputDir = ref("");
 const outputTouched = ref(false);
 
@@ -78,6 +82,7 @@ async function run() {
         slim: Number(slim.value) || 0,
         eyes: Number(eyes.value) || 0,
         eye_bright: (Number(eyeBright.value) || 0) / 100,
+        nose: (Number(nose.value) || 0) / 100,
       },
     });
   } catch (e) {
@@ -143,8 +148,16 @@ async function onCancel() {
         </p>
       </div>
 
+      <div class="ai-field">
+        <label class="ai-label">鼻翼收窄 {{ nose }}%</label>
+        <input v-model.number="nose" type="range" min="0" max="50" step="5" :disabled="busy" />
+        <p class="ai-note" style="margin: 4px 0 0">
+          只横向收窄鼻翼，鼻梁与鼻头高度不变；调到 0 = 不处理。
+        </p>
+      </div>
+
       <p class="ai-note" style="margin: 0">
-        只收下颌、放大眼睛并提亮眼神，五官位置与比例不变；侧脸、遮挡或关键点置信度低时会自动跳过该脸，不会硬修。
+        只收下颌、放大眼睛、提亮眼神并收窄鼻翼，五官位置与比例不变；侧脸、遮挡或关键点置信度低时会自动跳过该脸，不会硬修。
         这里按你选的强度执行（配方/工作台自动档才会按发长收敛）。
       </p>
     </div>

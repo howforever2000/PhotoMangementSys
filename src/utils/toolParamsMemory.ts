@@ -56,8 +56,8 @@ export const REMEMBERED_FIELDS: Record<string, readonly string[]> = {
   film_sim: ["lut", "strength", "look", "grade", "gradeStrength", "grain", "vignette"],
   /** 参考图调色：只记强度（保护肤色开关按「肤色不记」的口径排除） */
   color_transfer: ["strength"],
-  /** 人像形变：瘦脸 / 大眼 / 眼睛提亮 —— 用户点名要记 */
-  face_reshape: ["slim", "eyes", "eyeBright"],
+  /** 人像形变：瘦脸 / 大眼 / 眼睛提亮 / 鼻翼收窄 —— 用户点名要记 */
+  face_reshape: ["slim", "eyes", "eyeBright", "nose"],
   /** 本地美颜：档位 + 保留皮肤质感（肤色排除） */
   local_beauty: ["level", "texture"],
   /** 智能修图：渲染步数 + 上采样倍率（prompt / 风格 / 反思不记） */
