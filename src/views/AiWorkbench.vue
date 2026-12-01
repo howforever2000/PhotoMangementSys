@@ -37,7 +37,7 @@
  * 纯计算在 `utils/workbenchPlan.ts`、抽样在 `utils/samplePick.ts`、预览请求在
  * `composables/useWorkbenchPreview.ts`，对比框/胶片条/网格/微调各自一个组件。
  */
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -297,6 +297,9 @@ const compareHint = computed(() => {
  * 已经在跑的作业（busy 时只带照片、不动方案）。
  */
 onMounted(async () => {
+  /* 开启滑条记忆的持久化接线（强度 / 步数靠 store 内部 watch，必须在页面里启一次）。
+     放在最前面：后面的跳转分支可能直接 return，不能因此漏装。 */
+  wb.bootMemory();
   const q = route.query;
   const one = typeof q.photo === "string" ? q.photo : "";
   const incoming = dedupePhotoPaths([one, ...splitPhotoPaths(q.photos)]);
@@ -479,6 +482,15 @@ watch(
   },
   { immediate: true },
 );
+
+/**
+ * 离开工作台时把还在防抖窗口里的改动补落一次。
+ *
+ * store 里的滑条记忆是 300ms 防抖写的；`<router-view/>` 没有 keep-alive，页面卸载后
+ * 计时器会被丢掉，「拖完滑条立刻走」正好丢掉最后一次改动。记忆的读写逻辑仍在 store
+ * （这里只负责告知生命周期），两个纯展示面板不受影响。
+ */
+onBeforeUnmount(() => wb.flushMemory());
 
 const currentVerdictOf = (p: string) => {
   const list = sampleJob.value?.meta?.verifications ?? [];

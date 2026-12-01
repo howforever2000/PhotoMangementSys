@@ -18,9 +18,23 @@
  *   ② 输出目录只留一个：`outputDir` 既是产物落盘处，也是「创意工坊」相册的
  *      指向目录。原 `albumDir` 与它并列，导致用户要选两次、且漏选时
  *      「自动导入」会静默失效。
+ *
+ * ## 滑条跨会话记忆（FEAT-2xx）
+ *
+ * 三类滑条要「刷新后还在」：模型理解的强度 / 步数、单步微调的按配方滑条、
+ * 创意组合的按算子滑条。为什么放在 store 而不是三个面板组件里：
+ *   - `WorkbenchTune` / `WorkbenchSteps` 的纪律是「纯展示 + 事件」，把读写
+ *     localStorage 塞进去会直接破坏它（它们连 props 都不改，更别说碰存储）；
+ *   - 记忆要跟「当前配方 / 当前链条」这个 store 状态对齐，面板拿不到全貌；
+ *   - 面板切走即卸载，卸载钩子不可靠；store 是单例，生命周期与页面一致。
+ *
+ * 分工：`utils/workbenchMemory.ts` 只做读/写/校验（纯函数），`utils/toolParamsMemory.ts`
+ * 负责强度/步数那一份（既有白名单 `workbench_ai`），本文件只做**接线与防抖**。
  */
 import { defineStore } from "pinia";
+import { effectScope, watch } from "vue";
 import { baseName } from "../utils/pathParts";
+import { opById } from "../utils/toolCatalog";
 import {
   cloneSteps,
   insertOp,
@@ -36,7 +50,247 @@ import {
   type TuneOff,
   type WbChainStep,
 } from "../utils/workbenchPlan";
+import {
+  clearToolParams,
+  differsFromDefaults,
+  loadToolParams,
+  saveToolParams,
+} from "../utils/toolParamsMemory";
+import {
+  fieldKeyOf,
+  loadWorkbenchParams,
+  saveWorkbenchParams,
+  splitFieldKey,
+  stepKeyOf,
+  type WorkbenchScalar,
+} from "../utils/workbenchMemory";
 import { targetItems } from "../utils/workbenchScope";
+
+/* ==================================================================
+ * 记忆接入：常量与纯辅助（都在 store 外面，一眼可辨哪些是管道）
+ * ================================================================== */
+
+/** 模型理解引擎的默认强度 / 步数（与界面滑条范围一致：0~100 / 1~30） */
+const AI_PARAMS_DEFAULTS = { strength: 64, renderSteps: 1 };
+const AI_PARAMS_CLAMP = { strength: [0, 100] as const, renderSteps: [1, 30] as const };
+
+/**
+ * 手工搭的链条（不从配方起步）用的记忆桶。
+ *
+ * 为什么需要它：`saveWorkbenchParams` 的桶 id 就是键，空串会把「配方起步的链」
+ * 与「手搭的链」混成一桶互相串值。
+ */
+const CHAIN_SOLO_BUCKET = "__chain__";
+
+/**
+ * 停手多久后写盘。
+ *
+ * 拖滑条会连续触发几十次 `input`：每次写 localStorage 是同步 IO，又会把整份
+ * JSON 反复序列化，拖起来会发涩。300ms 足够「停手即记住」；离散动作（复位 / 删步）
+ * 不走防抖，直接落盘（删掉的键必须马上从记录里消失）。
+ */
+const MEMORY_SAVE_DEBOUNCE_MS = 300;
+
+type MemorySlot = "ai" | "tune" | "chain";
+
+/** store 里参与记忆的字段（结构化类型：action 里的 `this` 天然满足） */
+interface MemoryTarget {
+  strength: number;
+  renderSteps: number;
+  chain: WbChainStep[];
+  chainBase: WbChainStep[];
+  chainRecipeId: string;
+  tuneSteps: WbChainStep[];
+  tuneBase: WbChainStep[];
+  tuneRecipeId: string;
+}
+
+/**
+ * 每个 store 实例的管道状态（计时器 + 是否已装 watch）。
+ * 不进 Pinia state：这是运行时管道，不是业务数据，塞进 state 只会被 devtools 反复序列化。
+ */
+interface MemoryRuntime {
+  bound: boolean;
+  timers: Partial<Record<MemorySlot, ReturnType<typeof setTimeout>>>;
+}
+const runtimes = new WeakMap<object, MemoryRuntime>();
+
+function runtimeOf(store: object): MemoryRuntime {
+  let rt = runtimes.get(store);
+  if (!rt) {
+    rt = { bound: false, timers: {} };
+    runtimes.set(store, rt);
+  }
+  return rt;
+}
+
+/**
+ * 步骤 → 记忆键（`算子名#同名序号`）。
+ *
+ * 为什么不用 uid：uid 是 `op#模块级自增号`（见 utils/workbenchPlan.ts），跨会话会变，
+ * 存进记忆就等于「刷新一次全错位」。链条顺序由 catalog 的 stage 全序决定，
+ * 所以「第几个该算子」在跨会话之间是稳定的。
+ */
+function stepKeysOf(steps: WbChainStep[]): Map<string, string> {
+  const seen = new Map<string, number>();
+  const out = new Map<string, string>();
+  for (const s of steps) {
+    const n = seen.get(s.op) ?? 0;
+    seen.set(s.op, n + 1);
+    out.set(s.uid, stepKeyOf(s.op, n));
+  }
+  return out;
+}
+
+/** 这个参数值不值得记：只要滑条（range）与下拉（enum） */
+function isMemorizableParam(op: string, key: string): boolean {
+  const spec = opById(op)?.params[key];
+  return spec?.type === "range" || spec?.type === "enum";
+}
+
+/** 把记忆叠到步骤上（键对齐 `stepKeysOf`；记忆层已校验值域，这里只按 uid 铺值） */
+function applyMemo(steps: WbChainStep[], memo: Record<string, WorkbenchScalar>): WbChainStep[] {
+  const keys = stepKeysOf(steps);
+  const byStep = new Map<string, Record<string, WorkbenchScalar>>();
+  for (const [field, value] of Object.entries(memo)) {
+    const parts = splitFieldKey(field);
+    if (!parts) continue;
+    const patch = byStep.get(parts.stepKey) ?? {};
+    patch[parts.paramKey] = value;
+    byStep.set(parts.stepKey, patch);
+  }
+  return steps.map((s) => {
+    const patch = byStep.get(keys.get(s.uid) ?? "");
+    if (!patch) return s;
+    const params = { ...s.params };
+    for (const [key, value] of Object.entries(patch)) {
+      // 参数在当前 catalog 里不存在 / 已不是滑条（配方改过字段名）→ 不铺，让它保持基线
+      if (key in params && isMemorizableParam(s.op, key)) params[key] = value;
+    }
+    return { ...s, params };
+  });
+}
+
+/**
+ * 步骤 vs 基线 → 记忆里该存的那份差量。
+ *
+ * 为什么只存差量而不是整份参数：
+ *   - 复位 = 回配方基线，差量自然变空，记录也随之消失（存整份的话复位后又会写回基线，
+ *     「下次进来还是旧值」）；
+ *   - 配方基线将来改了，差量仍然语义正确，而整份会把旧基线钉死。
+ */
+function diffOf(steps: WbChainStep[], base: WbChainStep[]): Record<string, WorkbenchScalar> {
+  const keys = stepKeysOf(steps);
+  const baseMap = new Map(base.map((s) => [s.uid, s.params]));
+  const out: Record<string, WorkbenchScalar> = {};
+  for (const s of steps) {
+    const before = baseMap.get(s.uid);
+    const stepKey = keys.get(s.uid) ?? "";
+    if (!stepKey) continue;
+    for (const [key, value] of Object.entries(s.params)) {
+      if (before && before[key] === value) continue;
+      if (!isMemorizableParam(s.op, key)) continue;
+      out[fieldKeyOf(stepKey, key)] = value;
+    }
+  }
+  return out;
+}
+
+/** 当前链条的记忆桶：配方起步的是配方 id，手工搭的用独立桶 */
+function chainBucketOf(store: MemoryTarget): string {
+  return store.chainRecipeId || CHAIN_SOLO_BUCKET;
+}
+
+/* ---------------- 落盘（三份各管各的） ---------------- */
+
+/** 强度 / 步数：走既有白名单 `workbench_ai`；全默认时清记录（不留「进来过就算记住」的空条目） */
+function saveAiParams(store: MemoryTarget): void {
+  const values = { strength: store.strength, renderSteps: store.renderSteps };
+  if (differsFromDefaults("workbench_ai", values, AI_PARAMS_DEFAULTS)) {
+    saveToolParams("workbench_ai", values);
+  } else {
+    clearToolParams("workbench_ai");
+  }
+}
+
+function saveTuneMemo(store: MemoryTarget): void {
+  if (!store.tuneRecipeId) return;
+  saveWorkbenchParams(store.tuneRecipeId, { tune: diffOf(store.tuneSteps, store.tuneBase) });
+}
+
+function saveChainMemo(store: MemoryTarget): void {
+  saveWorkbenchParams(chainBucketOf(store), { chain: diffOf(store.chain, store.chainBase) });
+}
+
+const SAVERS: Record<MemorySlot, (store: MemoryTarget) => void> = {
+  ai: saveAiParams,
+  tune: saveTuneMemo,
+  chain: saveChainMemo,
+};
+
+/** 停手 300ms 后落盘（拖滑条时用） */
+function scheduleSave(store: MemoryTarget, slot: MemorySlot): void {
+  const rt = runtimeOf(store);
+  const pending = rt.timers[slot];
+  if (pending !== undefined) clearTimeout(pending);
+  rt.timers[slot] = setTimeout(() => {
+    delete rt.timers[slot];
+    SAVERS[slot](store);
+  }, MEMORY_SAVE_DEBOUNCE_MS);
+}
+
+/** 立刻落盘（离散动作用）：先取消待写的定时器，避免同一份数据写两次 */
+function flushSave(store: MemoryTarget, slot: MemorySlot): void {
+  const rt = runtimeOf(store);
+  const pending = rt.timers[slot];
+  if (pending !== undefined) {
+    clearTimeout(pending);
+    delete rt.timers[slot];
+  }
+  SAVERS[slot](store);
+}
+
+/** 只取消、不写（删步时用：待写的那份已失效） */
+function cancelPendingSave(store: MemoryTarget, slot: MemorySlot): void {
+  const rt = runtimeOf(store);
+  const pending = rt.timers[slot];
+  if (pending !== undefined) {
+    clearTimeout(pending);
+    delete rt.timers[slot];
+  }
+}
+
+/**
+ * 装持久化接线（每个 store 实例一次）：强度 / 步数的改动走防抖写盘。
+ *
+ * 为什么用 watch 而不是在视图的 `@input` 里调：滑条在视图里是 `v-model.number`，
+ * 视图只应该「绑值」；而这两个字段只有这一个入口，在 store 里盯住它最省事，
+ * 视图侧零改动。链条 / 微调走 action，各自在 action 里排防抖。
+ *
+ * 为什么套一层 `effectScope(true)`（detached）：store 通常是在页面 setup 里第一次
+ * 用到的，普通 watch 会绑到**那个组件**的作用域，页面一离开 watcher 就被停了；
+ * 而 store 是单例、下次回来不会重建 → 第二次进工作台起就不再记强度/步数了。
+ * 脱钩后生命周期跟着 store，而不是跟着首次打开它的那个页面。
+ */
+function attachMemory(store: MemoryTarget): void {
+  const rt = runtimeOf(store);
+  if (rt.bound) return;
+  rt.bound = true;
+  effectScope(true).run(() => {
+    watch(
+      () => [store.strength, store.renderSteps] as const,
+      () => scheduleSave(store, "ai"),
+      // 同步触发：默认的微任务时机下，「改完值立刻卸载 / 关窗口」时回调还没跑，
+      // 于是根本没人排这个防抖 → 最后一次改动直接丢。回调本身只设一个定时器，开销可忽略。
+      { flush: "sync" },
+    );
+  });
+}
+
+/** 有没有在等写（视图卸载时据此补落，见 AiWorkbench.vue） */
+function hasPendingSave(store: MemoryTarget, slot: MemorySlot): boolean {
+  return runtimeOf(store).timers[slot] !== undefined;
+}
 
 export type WbItemStatus = "idle" | "queued" | "running" | "done" | "failed";
 
@@ -86,6 +340,13 @@ interface WbState {
   recipeId: string;
   /** 创意组合：步骤链（顺序由依赖决定，见 utils/workbenchPlan） */
   chain: WbChainStep[];
+  /**
+   * 链条的「记忆基线」：每次从配方 / 单个算子重建链条时冻结一份。
+   * 判「滑条改了没有」与存差量都靠它（与单步微调的 tuneBase 同一口径）。
+   */
+  chainBase: WbChainStep[];
+  /** 链条的记忆桶：从配方起步就是配方 id，手工搭的是 `__chain__`（空串会让两者串值） */
+  chainRecipeId: string;
   /* ---------------- AI 引擎 ---------------- */
   /** 修图意图（一句话） */
   prompt: string;
@@ -132,34 +393,43 @@ interface WbState {
 }
 
 export const useWorkbenchStore = defineStore("workbench", {
-  state: (): WbState => ({
-    items: [],
-    selected: [],
-    runningBatch: [],
-    engine: "recipe",
-    recipeId: "natural",
-    chain: chainFromRecipe("film"),
-    prompt: "",
-    strength: 64,
-    reflect: true,
-    rounds: 1,
-    renderSteps: 1,
-    styleId: "",
-    upsample: false,
-    upsampleScale: 2,
-    outputDir: "",
-    autoImport: true,
-    samplePhase: "idle",
-    samplePaths: [],
-    sampleAuto: true,
-    tuneSteps: [],
-    tuneBase: [],
-    tuneOff: {},
-    tuneRecipeId: "",
-    viewMode: "loupe",
-    leftRailCollapsed: false,
-    rightRailCollapsed: false,
-  }),
+  state: (): WbState => {
+    /* 强度 / 步数从记忆里读：刷新页面后仍是上次调好的值，而不是回默认（滑条在视图里
+       直接 v-model 绑这两项，所以初始化必须在这里做，视图只绑值）。 */
+    const ai = loadToolParams("workbench_ai", AI_PARAMS_DEFAULTS, { clamp: AI_PARAMS_CLAMP });
+    /* 初始链条与「从配方起步」同源：基线是配方原值，展示的链叠上用户上次的改动 */
+    const chainInitial = chainFromRecipe("film");
+    return {
+      items: [],
+      selected: [],
+      runningBatch: [],
+      engine: "recipe",
+      recipeId: "natural",
+      chain: applyMemo(cloneSteps(chainInitial), loadWorkbenchParams("film").chain),
+      chainBase: cloneSteps(chainInitial),
+      chainRecipeId: "film",
+      prompt: "",
+      strength: ai.strength as number,
+      reflect: true,
+      rounds: 1,
+      renderSteps: ai.renderSteps as number,
+      styleId: "",
+      upsample: false,
+      upsampleScale: 2,
+      outputDir: "",
+      autoImport: true,
+      samplePhase: "idle",
+      samplePaths: [],
+      sampleAuto: true,
+      tuneSteps: [],
+      tuneBase: [],
+      tuneOff: {},
+      tuneRecipeId: "",
+      viewMode: "loupe",
+      leftRailCollapsed: false,
+      rightRailCollapsed: false,
+    };
+  },
 
   getters: {
     total: (s) => s.items.length,
@@ -261,29 +531,68 @@ export const useWorkbenchStore = defineStore("workbench", {
       this.selected = [];
     },
     /* ---------------- 步骤链（创意组合） ---------------- */
-    /** 加一步（允许同一组件多次插入；到 10 步上限时原样返回） */
+    /**
+     * 加一步（允许同一组件多次插入；到 10 步上限时原样返回）。
+     *
+     * 新步同时进基线（取 catalog 默认值）：否则它的每个参数都会被当成「改过」，
+     * 一个没动过的步就会被记满一整份参数 —— 「进来过就算记住」正是要避免的。
+     * 新步不必叠记忆：删步时那份记录已经随之清掉（见 removeChainOp），
+     * 所以「删掉再加回」拿到的就是 catalog 默认值，语义干净。
+     */
     addChainOp(op: string): void {
+      const before = new Set(this.chain.map((s) => s.uid));
       this.chain = insertOp(this.chain, op);
+      for (const s of this.chain) {
+        if (!before.has(s.uid)) this.chainBase.push(cloneSteps([s])[0]);
+      }
+      scheduleSave(this, "chain");
     },
     /**
      * 链条重置为**只含一个算子**（单步工具「在创意组合中打开」的落地动作）。
      * 不是追加：跳转语义是「以这个工具为起点组合」，残留旧链反而困惑。
+     *
+     * 记忆桶随之切成该算子自己的桶：不同算子调过的值不能互相污染。
      */
     resetChainToOp(op: string): void {
-      this.chain = insertOp([], op);
+      // 切走前的最后 300ms 改动得先落到**旧**桶名下，否则会写到新桶头上
+      flushSave(this, "chain");
+      this.chainRecipeId = `op:${op}`;
+      const base = insertOp([], op);
+      this.chainBase = cloneSteps(base);
+      this.chain = applyMemo(cloneSteps(base), loadWorkbenchParams(this.chainRecipeId).chain);
     },
+    /**
+     * 删一步。
+     *
+     * 顺序：先取消待写的定时器（那一份是按「删之前」的链条算的差量，直接到期会把
+     * 刚删掉那步的键写回记录），再删除、再同步落盘。
+     * 删步不整桶清空 —— 同配方其它步调过的东西不该被连坐。
+     */
     removeChainOp(uid: string): void {
+      cancelPendingSave(this, "chain");
       this.chain = removeOp(this.chain, uid);
+      this.chainBase = removeOp(this.chainBase, uid);
+      flushSave(this, "chain");
     },
     toggleChainOp(uid: string): void {
       const cur = this.chain.find((s) => s.uid === uid);
       if (cur) this.chain = setEnabled(this.chain, uid, !cur.enabled);
     },
+    /** 改一个链条参数：值变了就排一次防抖写盘（拖滑条不逐帧写） */
     setChainParam(uid: string, key: string, value: number | string | boolean): void {
       this.chain = setParam(this.chain, uid, key, value);
+      scheduleSave(this, "chain");
     },
+    /**
+     * 从配方起步：链条换成该配方，**并叠上该配方上次调过的值**。
+     * 基线保持「配方原值」，否则「改了没有」永远判不出来。
+     */
     loadChainFromRecipe(recipeId: string): void {
-      this.chain = chainFromRecipe(recipeId);
+      flushSave(this, "chain");
+      const base = chainFromRecipe(recipeId);
+      this.chainRecipeId = recipeId;
+      this.chainBase = cloneSteps(base);
+      this.chain = applyMemo(cloneSteps(base), loadWorkbenchParams(recipeId).chain);
     },
     /* ---------------- 样片两阶段（FEAT-174） ---------------- */
     /** 进入自选样片 */
@@ -309,19 +618,36 @@ export const useWorkbenchStore = defineStore("workbench", {
       this.samplePhase = "tuning";
     },
     /**
+     * 开启持久化接线（页面 onMounted 调一次；幂等）。
+     *
+     * 为什么需要这一步：强度 / 步数在视图里是 `v-model.number` 直绑，没有 action
+     * 可挂钩，只能用 store 内部的 watch；而 Pinia 不会自动跑 options 里的方法，
+     * 所以得有个明确的入口。幂等 → 进出工作台多次也只装一份 watcher。
+     */
+    bootMemory(): void {
+      attachMemory(this);
+    },
+    /**
      * 准备单步微调的编辑副本与基线（页面在配方变化时调用）。
      * 同配方重复调用直接返回：切去相册再回来，用户调过的参数不能被重置。
+     *
+     * 换配方时把该配方**上次调过的值**叠到刚生成的那份步骤上（需求原文：按配方各记
+     * 一份，人像调过的瘦脸不能污染风景）；基线仍用配方原值 —— 否则「改了没有」永远判不出来，
+     * 复位也会「复位成上次调过的值」。
      */
     ensureTune(recipeId: string, steps: WbChainStep[]): void {
       if (this.tuneRecipeId === recipeId && this.tuneBase.length) return;
+      // 切走前的最后 300ms 改动得先落到**旧**配方名下，否则会写到新配方头上
+      if (this.tuneRecipeId) flushSave(this, "tune");
       this.tuneRecipeId = recipeId;
       this.tuneBase = cloneSteps(steps);
-      this.tuneSteps = cloneSteps(steps);
+      this.tuneSteps = applyMemo(cloneSteps(steps), loadWorkbenchParams(recipeId).tune);
       this.tuneOff = {};
     },
-    /** 改一个算子参数（值域与 catalog 一致，滑杆换算在组件层） */
+    /** 改一个微调参数：值变了就排一次防抖写盘（拖滑条不逐帧写） */
     setTuneParam(uid: string, key: string, value: number | string | boolean): void {
       this.tuneSteps = setParam(this.tuneSteps, uid, key, value);
+      scheduleSave(this, "tune");
     },
     /** 下拉「不处理」：只对枚举参数生效（数值参数直接拉到 0，不占标记） */
     setTuneOff(uid: string, key: string, off: boolean): void {
@@ -331,17 +657,30 @@ export const useWorkbenchStore = defineStore("workbench", {
       else delete next[k];
       this.tuneOff = next;
     },
-    /** 复位单步：参数与「不处理」标记都回基线 */
+    /** 复位单步：参数与「不处理」标记都回基线（记忆里那份也得马上清，否则下次进来又是旧值） */
     resetTuneStep(uid: string): void {
       this.tuneSteps = restoreTune(this.tuneSteps, this.tuneBase, uid);
       this.tuneOff = Object.fromEntries(
         Object.entries(this.tuneOff).filter(([k]) => !k.startsWith(`${uid}.`)),
       );
+      flushSave(this, "tune");
     },
-    /** 复位全部：参数与「不处理」标记都回基线 */
+    /** 复位全部：参数与「不处理」标记都回基线（同上，立即落盘） */
     resetTune(): void {
       this.tuneSteps = restoreTune(this.tuneSteps, this.tuneBase);
       this.tuneOff = {};
+      flushSave(this, "tune");
+    },
+    /**
+     * 视图卸载时的补落：先取消待写的定时器，必要时同步写一次。
+     *
+     * 为什么必须有：拖完滑条立刻离开 `/workshop/workbench`（或关窗口）时，300ms 的
+     * 防抖计时器会被页面一起带走，最后一次改动就丢了 —— 正是用户最容易注意到的那一次。
+     */
+    flushMemory(): void {
+      for (const slot of ["ai", "tune", "chain"] as const) {
+        if (hasPendingSave(this, slot)) flushSave(this, slot);
+      }
     },
     /** 中栏在「单张对比」与「网格选片」之间切换 */
     setViewMode(mode: "loupe" | "grid"): void {
