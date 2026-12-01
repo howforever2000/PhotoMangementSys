@@ -9012,7 +9012,61 @@
         "肤色",
         "透亮"
       ]
+    },
+    {
+      "id": "FEAT-228",
+      "name": "全部滑条跨会话记忆：图库缩略图尺寸 / AI 工作台强度与步数 / 工作台按配方的微调滑条 / 分类匹配度 / SchemaForm",
+      "status": "done",
+      "date": "2026-12-01",
+      "created_at": "2026-12-01T10:22:41+08:00",
+      "updated_at": "2026-12-01T10:22:41+08:00",
+      "module": "src/utils/toolParamsMemory.ts、src/utils/workbenchMemory.ts、src/composables/useRememberedParams.ts、src/components/PhotoZoomBar.vue、PhotoGrid.vue、PersonGallery.vue、PhotoCollectionPage.vue、CategoryManager.vue、src/components/workshop/ai/SchemaForm.vue、src/stores/workbench.ts、src/views/AiWorkbench.vue",
+      "purpose": "用户需求原文「所有的滑条都可以记住用户的设置保持」。FEAT-222 只覆盖了创意工坊 6 个单步工具；这次把剩下的滑条全部补上：图库三处缩略图尺寸条、AI 修图工作台「模型理解」的强度与文生图采样步数、工作台单步微调 / 创意组合里按配方动态生成的滑条、分类管理「AI 匹配度」、以及通用参数面板 SchemaForm。口径仍沿用 FEAT-222：只记「用户真调过的量」，不记 prompt / 输出目录 / 素材路径这类「上次做的东西」。",
+      "highlights": [
+        "持久层扩展而非另起炉灶：`REMEMBERED_FIELDS` 新增 5 个桶 —— `grid_photo` / `grid_person` / `grid_collection`（三处图库各自一份，用户明确要求收藏页与人物页可以和主图库分开调；合成一桶会让两处互相串）、`category_match`（新建分类沿用上次档位）、`workbench_ai`（强度 0~100 + 步数 1~30）。并把私有的 `coerceOne` 提为 `export function coerceScalar` 供新持久层复用，校验口径全仓只有一份实现（CS1）。",
+        "工作台需要「按配方」而不是「按工具」记忆：`pm-tool-params` 的桶内是扁平字段，表达不了「同一个算子在一个配方里出现多次」以及「微调 vs 创意组合两块互不覆盖」，因此新建 `src/utils/workbenchMemory.ts`（独立键 `pm-workbench-params`，结构 `{v, recipes:{<bucket>:{tune,chain}}}`）。键用 `算子名#同名序号.参数名` 而不是步骤 uid —— uid 含模块级自增号，跨会话会变，存 uid 等于刷新一次就静默错位。",
+        "只存「与基线不同的差量」：复位 = 回配方基线，差量自然变空、记录随之消失。若存整份参数，复位后又会把基线写回记录，出现「复位了下次进来还是旧值」。微调基线 `tuneBase` 与链条新增的 `chainBase` / `chainRecipeId` 都是为此而设。",
+        "防抖与补落：拖滑条连续几十次 input 逐次同步写 localStorage 会卡 UI，统一 300ms 防抖；但 `<router-view>` 无 keep-alive、切走即卸载会把计时器一起带走，所以 store 提供 `flushMemory()` 由 AiWorkbench 的 `onBeforeUnmount` 调用，SchemaForm / CategoryManager 各自在 `onBeforeUnmount` 补落。强度/步数用 `effectScope(true)` 脱钩装 watch —— 否则 watcher 绑到首次打开页面的作用域，第二次进工作台就不再记录了。",
+        "图库尺寸条双击复位：尺寸条横向宽度已被「滑条 + 两个按钮」占满，再挤第三颗按钮就没法拖；而这里要修的是「手滑调远想回原位」的偶发场景。默认尺寸三处各不相同（180/140/150），组件无从得知，所以只 emit `reset`，由宿主用自己记忆层的 `resetToDefault` 落值 + 清记录。宿主的复位函数在「当前值已等于默认」时直接返回：`resetToDefault` 会先置「抑制下一次保存」开关等 watch 回调消耗，值没变就没有回调，开关会一直挂着，把用户下一次拖动静默吞掉。",
+        "SchemaForm 的记忆做成可选（`memoryKey`）：该组件目前无人引用（预留件），不传 `memoryKey` 时行为与改动前完全一致，不注册 watch、不在卸载钩子写盘；传了才会读/写，`memoryKey` 不在白名单时自动退化为无记忆（不需要组件知道有哪些工具）。夹取范围与枚举允许值全部从 schema 的 `min/max/values` 派生，不手写第二份范围表。",
+        "分类「AI 匹配度」只在新建时用记忆值：编辑已有分类走 `pick()` 的整体赋值，不经过滑条 setter，所以「看一眼别人的分类」不会污染记忆；若混入，用户打开一个「宽松 10」的分类会看到上次新建用的 50，保存一下就把该分类原本的匹配标准改坏了。"
+      ],
+      "tests": "单元测试：`src/utils/toolParamsMemory.test.ts` 19 项全绿（原 13 + 新增 6：三桶互不干扰 / cellSize 9999→320 夹取 / match 非数字回默认 / workbench_ai 只落 strength+renderSteps / coerceScalar 直接导出行为 / 白名单字段名必须在默认对象里存在防漂移）；`src/utils/workbenchMemory.test.ts` 18 项全绿（键格式往返解析 / 同算子多步各记各的 / 按配方隔离 / 坏 JSON / 版本不符 / 夹取 / 无存储不抛）。全量 `src/**/*.test.ts` 共 35 个文件逐个执行 **35 ok / 0 failed**；`npx vue-tsc --noEmit` **exit 0**。运行时冒烟（node + 假 localStorage 注入真实 store）：工作台强度 88/步数 7 落盘后重建 store 读回 88/7、改回 64/1 后整个键被删除、`flushMemory()` 能补落未到期的改动；微调把 auto_grade.strength 改 0.5 → 落 `{\"auto_grade#0.strength\":0.5}` → 换配方时 portrait 桶为空（不串值）→ 回来恢复 0.5 → `resetTune()` 后记录清空；链条同款且 `removeChainOp` 能清掉该步的键；图库三桶经 useRememberedParams 实测 260 可恢复、person 桶仍 140、9999 夹到 320、`resetToDefault` 后键被清。`vite build` 未能在本机执行（沙箱禁 esbuild 子进程，spawn EPERM），与本改动无关。",
+      "related_files": [
+        "src/utils/toolParamsMemory.ts",
+        "src/utils/toolParamsMemory.test.ts",
+        "src/utils/workbenchMemory.ts",
+        "src/utils/workbenchMemory.test.ts",
+        "src/composables/useRememberedParams.ts",
+        "src/components/PhotoZoomBar.vue",
+        "src/components/PhotoGrid.vue",
+        "src/components/PersonGallery.vue",
+        "src/components/PhotoCollectionPage.vue",
+        "src/components/CategoryManager.vue",
+        "src/components/workshop/ai/SchemaForm.vue",
+        "src/stores/workbench.ts",
+        "src/views/AiWorkbench.vue"
+      ],
+      "keywords": [
+        "滑条记忆",
+        "参数记忆",
+        "记住设置",
+        "localStorage",
+        "pm-tool-params",
+        "pm-workbench-params",
+        "REMEMBERED_FIELDS",
+        "useRememberedParams",
+        "coerceScalar",
+        "缩略图尺寸",
+        "双击复位",
+        "强度",
+        "采样步数",
+        "微调",
+        "创意组合",
+        "AI 匹配度",
+        "SchemaForm"
+      ]
     }
   ],
-  "updated": "2026-11-30T15:11:52.060Z"
+  "updated": "2026-12-01T10:22:41.060Z"
 }
