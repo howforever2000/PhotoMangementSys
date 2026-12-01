@@ -203,6 +203,8 @@ pip-unpack-*/
 /.dsh/
 /.pi/
 /.visual/
+# 智能体隔离工作区（临时 worktree / 沙箱副本）
+/.pi-isolation/
 # 仅忽略设计预览与提案产物；design/app-icon.png 是图标母版（tauri icon 再生成），保留
 /design/preview/
 # 调色原型实验（真正的 LUT 资产在 python/ai_studio/luts/，已入库）
