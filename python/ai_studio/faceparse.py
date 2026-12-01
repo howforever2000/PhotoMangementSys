@@ -32,6 +32,12 @@ IDX = {name: i for i, name in enumerate(LABELS)}
 # 不用「只剩 skin」是因为耳朵与脖子的噪点同样显眼，而不做它们会留下明显的边界。
 SKIN_CLASSES = (IDX["skin"], IDX["neck"], IDX["l_ear"], IDX["r_ear"], IDX["neck_l"])
 
+# 色调（肤色校正）作用区：磨皮区 + 鼻。19 类模型把「鼻子」单列一格，但它同样是皮肤 ——
+# 不纳入时，调色/胶片把鼻头推红之后肤色校正根本碰不到它（实测这张人像鼻部 10074px
+# 全在皮肤掩码外：全链跑完脸颊 C 只 +1.80 而鼻头 +2.18，用户口径「调色后鼻子更红」）。
+# 只给色调用、不给磨皮用：磨皮口径不变，鼻翼明暗边界做高频分离的风险不值当。
+TONE_CLASSES = SKIN_CLASSES + (IDX["nose"],)
+
 # 五官保护：这些区域即使被误判成皮肤也不能磨，否则眼神、唇纹会被抹平。
 PROTECT_CLASSES = (
     IDX["l_eye"], IDX["r_eye"], IDX["eye_g"], IDX["l_brow"], IDX["r_brow"],
@@ -72,9 +78,24 @@ def predict(face_rgb: Image.Image) -> np.ndarray:
     return np.asarray(back, dtype=np.uint8)
 
 
-def skin_mask(cls_map: np.ndarray) -> np.ndarray:
-    """由类别图得到 [H,W] 的 float32 皮肤权重（0~1），已排除五官与衣物/头发。"""
-    mask = np.isin(cls_map, SKIN_CLASSES)
+def _weight_of(cls_map: np.ndarray, classes: tuple[int, ...]) -> np.ndarray:
+    """类别图 → [H,W] 的 float32 权重（0~1）：取 `classes` 再去掉五官保护。"""
+    mask = np.isin(cls_map, classes)
     protect = np.isin(cls_map, PROTECT_CLASSES)
     mask = np.logical_and(mask, ~protect)
     return mask.astype(np.float32)
+
+
+def skin_mask(cls_map: np.ndarray) -> np.ndarray:
+    """由类别图得到 [H,W] 的 float32 皮肤权重（0~1），已排除五官与衣物/头发。"""
+    return _weight_of(cls_map, SKIN_CLASSES)
+
+
+def tone_mask(cls_map: np.ndarray) -> np.ndarray:
+    """肤色校正用的皮肤权重：在 `skin_mask` 之上补鼻部（`TONE_CLASSES`）。
+
+    与 `skin_mask` 分两个入口而不是直接改 `SKIN_CLASSES`：磨皮的作用区是另一件
+    职责（它的口径由 `knowledge/local-enhance.md` 的磨皮实测钉住），不该被色调需求
+    牵连；色调则必须覆盖鼻头这种「模型单列、但肉眼就是皮肤」的区域。
+    """
+    return _weight_of(cls_map, TONE_CLASSES)

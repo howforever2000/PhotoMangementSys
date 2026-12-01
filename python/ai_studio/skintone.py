@@ -23,19 +23,28 @@
      0=中性（滑条中点）。<0 压暗必须带**暗部保护**（与高光保护镜像）：
      L ≤ L_DARK_SAFE 的深阴影/发丝完全不动，防止压成死黑。
   5. **变白是「自然白」不是干提曝光**（用户口径 2026-11-26）：单滑条契约下
-     白黄/透亮偏置随提亮幅度联动推导（`SkinParams.from_raw`）—— brighten=4
-     时正好是实测人像档 3.0°/1.5C；压暗侧反向收白黄、轻微增饱和（晒黑暖调，
-     不是往灰里压）。显式给 hue_shift/chroma 的旧契约（本地美颜档位/旧存档）
-     不做联动、原样生效。
+     白黄/白净偏置随提亮幅度联动推导（`SkinParams.from_raw`）—— 色相往黄 3°、
+     彩度往**下**收 1.6（白皙 = 白净：降红黄饱和度，不是更红）。压暗侧反向收
+     白黄、轻微增饱和（晒黑暖调，不是往灰里压）。显式给 hue_shift/chroma 的
+     旧契约（本地美颜档位/旧存档）不做联动、原样生效。
+  6. **白皙的观感量级要单独调**（用户口径「参考美图秀秀白皙」，2026-11-27）：
+     联动偏置只解决「往哪个方向白」，不解决「白到什么程度」。满幅白皙旧实测
+     +4.03 L* / ΔC -1.15，偏轻且缺层次。三把旋钮都只在白皙侧生效：
+     `WHITEN_GAIN`（提亮增益）、`WHITEN_SHADOW_BOOST`（中低明度补光＝透亮）、
+     `WHITE_CHROMA_RATIO`（按像素彩度相对收＝白净）。为什么改算法而不是抬
+     brighten 的量程：量程 4.0 是 op_catalog.json 的滑条契约，牵动前端档位与
+     旧存档；「满幅多白」是手感，属于算法侧。brighten=0 仍然是逐字节恒等。
 
 「嫩红」的实现：颊部 a* 的**加性增量**，同样朝锚点+偏置拉 —— 血色集中在苹果肌
 而不是全脸泛红。颊部定位用检测框几何近似（零新增模型依赖），68 点留作后续增强；
 颊部掩码必须**羽化**后再作用（硬边的矩形边界在强嫩红下会出现直线色块，实测
 blush=3 时边界阶跃 3.5 个 Lab 单位）。
 
-性别侧重（FEAT-209，2026-11-22）：「女性更白更嫩红、男性保留原肤色白一点」由
-`for_gender` 表达 —— 它只改**偏置层**，不改锚点还原层，所以两档都会先把滤镜带来
-的偏色拉回原图。判定的发长启发式在 `hairlength`（零新增模型）。
+性别侧重（FEAT-209 / 2026-11-26 修订）：「女性更白更嫩红」中的**嫩红**与
+**白度**分开了 —— `for_gender` 只决定要不要嫩红（blush），白度与白黄/白净偏置
+一律照用户档位执行（旧实现把男生的白度打到 40% 并把白黄归零，实测滑条拉满只有
++1.6 L*，用户口径「白皙没效果」，FEAT-223）。两档都先做锚点还原，把滤镜带来的
+偏色拉回原图；判定的发长启发式在 `hairlength`（零新增模型）。
 """
 from __future__ import annotations
 
@@ -82,18 +91,43 @@ PARAM_RANGES = {
 }
 
 # 双向滑条（白皙↔黝黑）的联动偏置（设计定案 #5）：白皙侧 t=brighten/4 随幅度加
-# 「白黄+透亮」，配比与 FEAT-209 实测人像档一致（t=1 时 3.0°/1.5C），保证是自然白
-# 而不是干提曝光；黝黑侧反向收白黄、轻微增饱和（晒黑暖调，不偏灰）。
+# 「白黄 + 白净」——色相往黄走 3°（收红），彩度**往下**收（白皙＝白净，不是更红）。
+# 旧值 +1.5 是增饱和：与「更白」相反，满幅白皙反而显得更红（用户口径「白皙没效果」，
+# FEAT-223 改为降饱和）；黝黑侧反向收白黄、轻微增饱和（晒黑暖调，不偏灰）。
 WHITEN_HUE = 3.0
-WHITEN_CHROMA = 1.5
+# 加性收彩度从 -1.6 加到 -2.2（2026-11-27，用户口径「对齐美图白皙」）：统一平移
+# 只管「整体淡一点」，缺的是白皙的「净」；配合下面的 WHITE_CHROMA_RATIO 相对收，
+# 满幅白皙实测把 C≈20 的皮肤收到 ~14.2（ΔC≈-5.8，旧实现只有 -1.15）。
+WHITEN_CHROMA = -2.2
 DARKEN_HUE = 2.0
 DARKEN_CHROMA = 1.0
 # brighten 的单侧满幅（联动推导的分母，= PARAM_RANGES brighten 上界）。
 TONE_SPAN = 4.0
 
-# 男性侧重档：只还原原图肤色 + 轻提亮（用户口径「保有原肤色、白一点」）。
-# 不做白黄偏置、不加嫩红；提亮/压暗幅度按这个比例打折。
-MALE_BRIGHTEN_RATIO = 0.4
+# ---------------- 白皙侧的「观感量级」（对齐美图秀秀白皙档，2026-11-27） ----------------
+#
+# 用户口径：「人脸肤色可以参考美图秀秀 白皙 的调节效果」。旧实现的满幅白皙实测只
+# 有 +4.03 L* / ΔC -1.15，量级偏轻，也缺少「透亮/白净」的层次。下面三把旋钮都在
+# 白皙侧（brighten>0）才生效，压暗（黝黑）侧完全不经过这些代码。
+#
+# 1) WHITEN_GAIN：白皙侧整体提亮增益。为什么不直接抬 brighten 的量程：
+#    PARAM_RANGES/brighten 上界 4.0 是 op_catalog.json 的滑条契约，改它会牵动
+#    前端档位、旧存档与脚本；「满幅白皙到底多白」属于观感量级（手感），应当留在
+#    算法侧。brighten=4 → 有效 +5.2 L*（增益 1.3，实测中间调 +5.30）。
+WHITEN_GAIN = 1.3
+# 2) WHITEN_SHADOW_BOOST：中间调补光（「透亮」的来源）。纯线性提亮会把整张脸抬成
+#    一片平白、丢掉立体感；美图的白皙在阴影/中间调上更「透」。所以对 L < L_FULL 的
+#    皮肤按 (1 - L/L_FULL) 加权额外补光 —— L=0 最大、L≥L_FULL 归零，与既有高光
+#    保护曲线天然衔接（L≥L_SAFE 依旧逐字节不动）。
+#    取值：0.22 是「看起来合理」的初猜，但实测阴影/中间调提亮比只有 1.08，够不到
+#    「阴影更透」的 1.15 验收线（中间调也在拿线性提亮，差距被摊薄了），所以抬到
+#    0.55 —— 实测 L≈34 阴影 +6.29 vs L≈66 中间调 +5.33，倍率 1.18。
+WHITEN_SHADOW_BOOST = 0.55
+# 3) WHITE_CHROMA_RATIO：相对收彩度（不是又一层统一平移）。白皙＝白净，越红的地方
+#    收得越多，脸才「白得干净」；统一平移会让本来就淡的区域（C≈C_LOW）也发灰。
+#    满幅白皙（brighten=4 → t=1）收 18% 的**像素自身彩度**，与 WHITEN_CHROMA 的
+#    加性偏置叠加生效。
+WHITE_CHROMA_RATIO = 0.18
 
 
 @dataclass(frozen=True)
@@ -105,7 +139,7 @@ class SkinParams:
     """
 
     hue_shift: float = 0.0    # 色相偏移（度，>0 往黄「白黄」，<0 收黄偏红棕）
-    chroma: float = 0.0       # 彩度平移（Lab C 单位，>0 更透亮）
+    chroma: float = 0.0       # 彩度平移（Lab C 单位，>0 更艳，<0 更白净）
     brighten: float = 0.0     # 明度（L* 单位，>0 提亮带高光保护 / <0 压暗带暗部保护；0=中性）
     blush: float = 0.15       # 颊部 a* 增量（红嫩；0.15 = 0~3 量程的 5%）
 
@@ -117,7 +151,8 @@ class SkinParams:
         - raw 显式含 hue_shift/chroma 键（本地美颜档位 / 旧存档配方）→ 旧四参
           契约，偏置原样夹取生效，不做联动；
         - 否则为单滑条契约：hue_shift/chroma 由 brighten 联动推导 —— 白皙侧随
-          幅度加白黄+透亮（自然白，不是干提曝光），黝黑侧反向收白黄并轻微增饱和。
+          幅度加白黄并往白净收彩度（自然白，不是干提曝光，也不是更红），
+          黝黑侧反向收白黄并轻微增饱和。
         """
         raw = raw if isinstance(raw, dict) else {}
         defaults = cls()
@@ -162,20 +197,24 @@ class SkinParams:
 
 
 def for_gender(p: SkinParams, long_hair: bool) -> SkinParams:
-    """这一张脸实际使用的四个量（性别侧重，FEAT-209）。
+    """这一张脸实际使用的四个量（性别侧重，FEAT-209 / 2026-11-26 修订）。
 
-    - 长发（女性侧重）：用户档位原样生效 —— 更白（提亮）+ 更嫩红（颊部 a*）；
-    - 非长发（男性侧重）：只保留「还原原肤色 + 轻提亮」，白黄偏置与嫩红归零。
+    - 长发（女性侧重）：用户档位原样生效；
+    - 非长发（男性侧重）：**白度与白黄/白净偏置照用户档位执行**，只去掉嫩红（blush）。
+
+    旧实现（FEAT-209）把提亮打折到 40%、并把白黄与彩度偏置一起归零，结果男生把
+    「黝黑↔白皙」拉满也只有 +1.6 L*、且不带任何白黄 —— 用户口径「白皙调节没有效果」
+    （FEAT-223）。滑条是用户显式意图，性别侧重只该决定「要不要血色」，不否决白度。
 
     注意「还原」不靠参数：它由锚点差算出（`correction_amounts`），所以男性档
-    依然会把滤镜带偏的肤色拉回原图，只是不再往上加黄和红。
+    依然会把滤镜带偏的肤色拉回原图。
     """
     if long_hair:
         return p
     return SkinParams(
-        hue_shift=0.0,
-        chroma=0.0,
-        brighten=p.brighten * MALE_BRIGHTEN_RATIO,
+        hue_shift=p.hue_shift,
+        chroma=p.chroma,
+        brighten=p.brighten,
         blush=0.0,
     )
 
@@ -436,13 +475,27 @@ def correct_region(
     b = lab[..., 2]
     C = np.hypot(a, b)
     confident = C >= C_LOW
+    # 白皙侧幅度（0~1）。baked 成标量：下面的补光/相对收只认「白皙」这一侧，
+    # 压暗侧（brighten<0）t_w 恒为 0，行为与改动前逐字节一致。
+    t_w = max(0.0, p.brighten / TONE_SPAN)
 
     # 1) 色相：逐像素增量旋转（C 低的像素不转，那是灰区/噪声）
     h2 = np.degrees(np.arctan2(b, a)) + np.where(confident, dh, 0.0)
     hr = np.radians(h2)
     # 2) 色度向量：逐像素旋转后的 (a,b) 上叠加全脸统一平移（灰区不动）
-    a2 = C * np.cos(hr) + np.where(confident, dax, 0.0)
-    b2 = C * np.sin(hr) + np.where(confident, day, 0.0)
+    rot_a = C * np.cos(hr)
+    rot_b = C * np.sin(hr)
+    # 2b) 白皙侧再叠一层**相对收**：C_reduce = t * WHITE_CHROMA_RATIO * C_pix。
+    #     为什么相对：白皙＝白净，越红的像素收得越多，脸才白得干净；统一平移会让
+    #     本来就淡的区域也发灰。只缩「旋转后的像素色度」，不缩加性平移 —— 缩了等于
+    #     把上面定好的目标色度打折，目标就不再精确命中。
+    #     灰区（C < C_LOW）不参与，保持「灰区不被染色」的纪律。
+    if t_w > 1e-3:
+        keep = np.where(confident, 1.0 - t_w * WHITE_CHROMA_RATIO, 1.0)
+        rot_a = rot_a * keep
+        rot_b = rot_b * keep
+    a2 = rot_a + np.where(confident, dax, 0.0)
+    b2 = rot_b + np.where(confident, day, 0.0)
     # 3) 颊部嫩红：a* 加性增量（为负 = 滤镜把颊部推太红，往回拉）。
     #    掩码必须羽化：颊部区域是框内矩形，硬边在强嫩红下会露出直线色块。
     if abs(da) > 1e-3:
@@ -453,7 +506,12 @@ def correct_region(
     #    的深阴影/发丝不动，防止压成死黑）；两条权重曲线关于中点 50 互为镜像。
     if p.brighten > 1e-3:
         w = np.clip((L_SAFE - L) / max(L_SAFE - L_FULL, 1.0), 0.0, 1.0)
-        L2 = np.clip(L + p.brighten * w, 0.0, 100.0)
+        # 「透亮」：中低明度再补一点光，做成轻微 S 形而不是线性抬整脸。
+        # shadow_w 下界 clip 到 0 —— L > L_FULL 时这一项必须是 0，否则会**压暗**
+        # 中间偏上的皮肤，把高光保护弄成反向作用。
+        shadow_w = np.clip(1.0 - L / L_FULL, 0.0, 1.0)
+        boost = p.brighten * t_w * WHITEN_SHADOW_BOOST * shadow_w
+        L2 = np.clip(L + p.brighten * WHITEN_GAIN * w + boost, 0.0, 100.0)
     elif p.brighten < -1e-3:
         w = np.clip((L - L_DARK_SAFE) / max(L_DARK_FULL - L_DARK_SAFE, 1.0), 0.0, 1.0)
         L2 = np.clip(L + p.brighten * w, 0.0, 100.0)
@@ -474,7 +532,6 @@ def correct_region(
 
 __all__ = [
     "PARAM_RANGES",
-    "MALE_BRIGHTEN_RATIO",
     "SkinAnchor",
     "SkinParams",
     "for_gender",
@@ -486,6 +543,9 @@ __all__ = [
     "L_DARK_FULL",
     "WHITEN_HUE",
     "WHITEN_CHROMA",
+    "WHITEN_GAIN",
+    "WHITEN_SHADOW_BOOST",
+    "WHITE_CHROMA_RATIO",
     "DARKEN_HUE",
     "DARKEN_CHROMA",
     "TONE_SPAN",

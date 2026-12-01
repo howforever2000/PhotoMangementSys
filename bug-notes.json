@@ -6753,7 +6753,7 @@
       "fix": [],
       "updated_at": "2026-11-23T10:35:00+08:00"
     },
-        {
+    {
       "id": "BUG-2026-1126-001",
       "date": "2026-11-26",
       "status": "resolved",
@@ -6818,7 +6818,125 @@
       "fix": [],
       "updated_at": "2026-11-26T21:50:00+08:00",
       "fixed_at": "2026-11-26T21:50:00+08:00"
+    },
+    {
+      "id": "BUG-2026-1126-002",
+      "date": "2026-11-26",
+      "status": "resolved",
+      "title": "人像配方调色后鼻头比脸颊更红：BiSeNet 把「鼻子」单列一类，肤色作用区漏了它",
+      "module": "python/ai_studio/faceparse.py::skin_mask / ops_local.py::skin_tone_image / skintone.py",
+      "symptom": [
+        "人像配方（智能调色 + 胶片 + 形变 + 磨皮 + 肤色保真）出片后，鼻头/鼻翼比脸颊明显更红，像一块没处理过的红斑",
+        "把「肤色保真」打开也修不回来：脸颊的偏色能拉回原图，鼻头不动",
+        "「白皙」档同样对鼻头无效：脸颊变亮、鼻头不亮，反差进一步放大「鼻子更红」"
+      ],
+      "root_cause": {
+        "summary": "BiSeNet 19 类解析里「鼻子（nose）」是独立类别，而肤色作用区 SKIN_CLASSES 只有 skin/neck/ear —— 鼻部像素完全不在掩码里，色相/彩度校正与提亮都碰不到它；同时胶片 LUT 恰好把彩度最高的鼻头推得最多，于是脸颊被校正回原图、鼻头留在被推红的状态。",
+        "detail": [
+          "实测（620×687 真实人像，鼻部 10074px）：tone 前的 skin_mask 里鼻部命中 0 px",
+          "胶片 classic_neg strength 0.22 单独作用：皮肤 C +2.10 / h +1.58，鼻头 C +2.26 / h +1.85（最饱和的区域被推得最多）",
+          "人像配方全链（改前）：皮肤 dC +1.80 / dh +1.59，鼻头 dC +2.18 / dh +1.96 —— 鼻头相对脸颊更红",
+          "skin_tone 步对鼻头 dL/dC/da 全为 0（掩码外逐字节不变），所以「打开肤色保真」也修不回来"
+        ]
+      },
+      "evidence_log": [
+        "probe：nose_in_skin=0，nose_px=10074",
+        "改前全链：nose dC +2.18 / skin dC +1.80",
+        "改后全链：nose dC −0.35 / dh −0.04，skin dC −0.63 / dh +0.27（鼻头回到原图相对水平）",
+        "白皙=100 改后：脸颊 dL +4.64、鼻头 dL +4.14（改前鼻头 0）"
+      ],
+      "solution": {
+        "summary": "肤色作用区改为「皮肤 + 颈 + 耳 + 鼻」（faceparse.tone_mask），磨皮掩码口径不变；锚点统计仍只用纯皮肤。",
+        "steps": [
+          "faceparse：新增 TONE_CLASSES = SKIN_CLASSES + (nose,)、tone_mask()；把「取类 + 排除五官」抽成 _weight_of 共用",
+          "ops_local：FaceAnalysis 改存 BiSeNet 类别图，mask / tone_mask 走 cached_property 派生（省内存、两处各取所需）",
+          "skin_tone_image：作用区与贴回 alpha 用 face.tone_mask；锚点仍用 s_face.mask（纯皮肤）",
+          "验收：人像配方全链鼻头 dC 从 +2.18 回到 −0.35，脸颊与鼻头的相对关系回到原图；掩码内改动、掩码外逐字节不变（既有单测）"
+        ]
+      },
+      "lessons": [
+        "语义分割的「类」和业务的「皮肤」不是一回事：模型把鼻子/耳朵单列，任何按掩码改色的算子都要显式决定「哪些类算皮肤」",
+        "作用区与统计区可以不同：要修某块偏色时，作用区包含它、统计基准排除它，才不会把目标一起拉偏",
+        "「局部区域颜色不对」先查掩码覆盖率，再查算法参数"
+      ],
+      "related_files": [
+        "python/ai_studio/faceparse.py",
+        "python/ai_studio/ops_local.py",
+        "python/ai_studio/skintone.py",
+        "python/tests/test_faceparse_tone_mask.py"
+      ],
+      "keywords": [
+        "鼻子",
+        "肤色",
+        "掩码",
+        "BiSeNet",
+        "nose",
+        "tone_mask",
+        "人像",
+        "偏红"
+      ],
+      "created_at": "2026-11-26T22:45:00+08:00",
+      "fix": "肤色作用区纳入鼻部（tone_mask），锚点统计仍用纯皮肤掩码；实测鼻头 dC +2.18 → −0.35。",
+      "updated_at": "2026-11-26T22:45:00+08:00",
+      "fixed_at": "2026-11-26T22:45:00+08:00"
+    },
+    {
+      "id": "BUG-2026-1126-003",
+      "date": "2026-11-26",
+      "status": "resolved",
+      "title": "肤色「白皙」拉满没效果：男档按发长把白度打到 40% 且白黄归零，白皙侧还在增饱和",
+      "module": "python/ai_studio/skintone.py::for_gender / from_raw、src/utils/aiPresets.ts",
+      "symptom": [
+        "男生照片（短发）把「黝黑 ↔ 白皙」滑条拉到 100，皮肤亮度几乎不变，和原图看不出差别",
+        "「本地美颜」的「白皙」档同样像死控件：档位切换后出片没变化",
+        "某些照片上白皙档反而显得更红，用户口径「没效果 / 越调越红」"
+      ],
+      "root_cause": {
+        "summary": "三层叠加：①for_gender 对非长发把 brighten×0.4 并把 hue_shift/chroma 归零 —— 滑条拉满 4 只剩 1.6 L*、且丢掉全部白黄/透亮偏置；②单滑条白皙侧的 chroma 是 +1.5（增饱和），与「变白」方向相反；③提亮量程本身只有 ±4 L*。",
+        "detail": [
+          "实测改前：brighten=4 → 实际参数 brighten=1.6 / hue=0 / chroma=0，脸颊 dL 只有 +1.51，肉眼不可见",
+          "chroma +1.5 的语义是「更艳」：肤色变艳会读成「更红/更黄」，抵消提亮的观感（与 BUG-2026-1126-002 的「鼻头更红」叠加）",
+          "本地美颜档位走显式四键旧契约（白皙 brighten 3.0 / chroma +1.0），同样被 for_gender 打折"
+        ]
+      },
+      "evidence_log": [
+        "改前：probe 输出 skin dL +1.51（brighten=4，男档）",
+        "改后：脸颊 dL +4.64 / dC −1.29，鼻头 dL +4.14",
+        "单测：test_male_whitening_matches_female（两性 dL 差 <0.05、满幅 >3.0）、test_whiten_renders_higher_and_less_saturated（dL>3、dC<−0.8）"
+      ],
+      "solution": {
+        "summary": "性别侧重只决定嫩红；白皙侧改为降饱和（白净），白度照用户档位执行。",
+        "steps": [
+          "skintone.for_gender：删掉 MALE_BRIGHTEN_RATIO，男档只把 blush 归零，hue/chroma/brighten 原样保留",
+          "skintone.WHITEN_CHROMA：+1.5 → −1.6（白皙＝白净：色相 +3° 收红 + 彩度下收）",
+          "aiPresets 本地美颜「白皙」档：chroma +1.0 → −0.8、blush 1.0 → 0.8，hint 改为「男性只去掉嫩红」",
+          "op_catalog / LocalBeautyTool 文案同步；单测钉住「两性白度一致」「白皙必须 L↑C↓」"
+        ]
+      },
+      "lessons": [
+        "显式滑条是用户意图，不该被「自动性别侧重」打折——折扣只能作用于默认档，不能作用于用户拖到的位置",
+        "美白同时增饱和是方向性错误：白皙＝高 L 低 C；增 C 会读成更红/更黄",
+        "「滑条没反应」先量 L* 位移量级（<2 L* 基本不可见），再查参数是否在中途被折算/归零"
+      ],
+      "related_files": [
+        "python/ai_studio/skintone.py",
+        "python/ai_studio/op_catalog.json",
+        "python/tests/test_skintone.py",
+        "src/utils/aiPresets.ts"
+      ],
+      "keywords": [
+        "白皙",
+        "美白",
+        "for_gender",
+        "MALE_BRIGHTEN_RATIO",
+        "WHITEN_CHROMA",
+        "滑条无效果"
+      ],
+      "created_at": "2026-11-26T22:45:00+08:00",
+      "fix": "男档不再折算白度（只去嫩红），白皙侧改降饱和；实测满幅白皙 dL +4.64、dC −1.29。",
+      "updated_at": "2026-11-26T22:45:00+08:00",
+      "fixed_at": "2026-11-26T22:45:00+08:00"
     }
   ],
-  "updated": "2026-11-26T21:50:00+08:00"
+  "updated": "2026-11-26T22:45:00+08:00"
 }

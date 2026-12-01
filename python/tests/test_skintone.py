@@ -146,19 +146,35 @@ class TestChromaAdditive(unittest.TestCase):
 
 
 class TestGenderTier(unittest.TestCase):
-    """性别侧重（FEAT-209）：男性档只还原 + 轻提亮，不加白黄也不加嫩红。"""
+    """性别侧重（FEAT-209 / 2026-11-26 修订）：男性档只去掉嫩红，白度照用户档位。"""
 
     def test_female_keeps_user_params(self):
         p = skintone.SkinParams(hue_shift=4.0, chroma=2.0, brighten=3.0, blush=2.5)
         self.assertEqual(skintone.for_gender(p, True), p)
 
-    def test_male_drops_bias_and_blush(self):
-        p = skintone.SkinParams(hue_shift=4.0, chroma=2.0, brighten=3.0, blush=2.5)
+    def test_male_drops_blush_keeps_whitening(self):
+        """FEAT-223：白度/白黄不因性别打折 —— 滑条是显式用户意图。"""
+        p = skintone.SkinParams(hue_shift=4.0, chroma=-1.5, brighten=3.0, blush=2.5)
         male = skintone.for_gender(p, False)
-        self.assertEqual(male.hue_shift, 0.0)
-        self.assertEqual(male.chroma, 0.0)
+        self.assertEqual(male.hue_shift, p.hue_shift)
+        self.assertEqual(male.chroma, p.chroma)
+        self.assertEqual(male.brighten, p.brighten)
         self.assertEqual(male.blush, 0.0)
-        self.assertAlmostEqual(male.brighten, 3.0 * skintone.MALE_BRIGHTEN_RATIO)
+
+    def test_male_whitening_matches_female(self):
+        """同一档位下两性亮起量一致（旧实现男档只有 40%，用户口径「没效果」）。"""
+        img = _skin_rgb(50.0, 20.0, 62.0, seed=31)
+        anchor = skintone.anchor_from_pixels(img, FULL, RIGHT_CHEEK)
+        p = skintone.SkinParams.from_raw({"brighten": 4.0})
+        outs = []
+        for long_hair in (True, False):
+            out = skintone.correct_region(
+                img, FULL, RIGHT_CHEEK, anchor, skintone.for_gender(p, long_hair)
+            )
+            outs.append(float(colortransfer.rgb_to_lab(out)[..., 0][CORE].mean()))
+        self.assertLess(abs(outs[0] - outs[1]), 0.05)
+        # 满幅白皙要有可见量级（旧实现只有 ~1.5 L*）
+        self.assertGreater(outs[0] - colortransfer.rgb_to_lab(img)[..., 0][CORE].mean(), 3.0)
 
     def test_male_still_restores_original_hue(self):
         """男性档不做偏置，但「还原」由锚点差算出 —— 仍要把偏色拉回原图。"""
@@ -245,14 +261,30 @@ class TestToneContract(unittest.TestCase):
         self.assertEqual(p.blush, 0.15)
 
     def test_single_slider_whiten_derives_natural_bias(self):
-        # brighten=+4（最白）→ 白黄+透亮正好是实测人像档 3.0°/1.5C
+        # brighten=+4（最白）→ 白黄 + 白净：色相往黄，彩度往**下**收
         p = skintone.SkinParams.from_raw({"brighten": 4.0})
         self.assertAlmostEqual(p.hue_shift, skintone.WHITEN_HUE, places=6)
         self.assertAlmostEqual(p.chroma, skintone.WHITEN_CHROMA, places=6)
+        self.assertLess(p.chroma, 0.0, "白皙必须是降饱和（白净），增饱和会显得更红")
         # 半幅 → 线性减半：幅度小=偏置轻，保证「自然白」而非干提曝光
         half = skintone.SkinParams.from_raw({"brighten": 2.0})
         self.assertAlmostEqual(half.hue_shift, skintone.WHITEN_HUE * 0.5, places=6)
         self.assertAlmostEqual(half.chroma, skintone.WHITEN_CHROMA * 0.5, places=6)
+
+    def test_whiten_renders_higher_and_less_saturated(self):
+        """白皙的可见口径：L 上去、C 下来（旧实现 C 反而 +1.5，看着更红）。"""
+        img = _skin_rgb(50.0, 20.0, 62.0, seed=32)
+        anchor = skintone.anchor_from_pixels(img, FULL, RIGHT_CHEEK)
+        out = skintone.correct_region(
+            img, FULL, RIGHT_CHEEK, anchor, skintone.SkinParams.from_raw({"brighten": 4.0})
+        )
+        before = colortransfer.rgb_to_lab(img)[CORE]
+        after = colortransfer.rgb_to_lab(out)[CORE]
+        dL = float(after[:, 0].mean() - before[:, 0].mean())
+        dC = float(np.hypot(after[:, 1], after[:, 2]).mean()
+                   - np.hypot(before[:, 1], before[:, 2]).mean())
+        self.assertGreater(dL, 3.0)
+        self.assertLess(dC, -0.8)
 
     def test_single_slider_darken_derives_warm_tan(self):
         # brighten=-4（最黑）→ 反向收白黄（负偏红棕）+ 轻微增饱和（晒黑暖调，不偏灰）
@@ -378,6 +410,193 @@ class TestGuards(unittest.TestCase):
         self.assertAlmostEqual(dh, 20.0, places=4)
         self.assertAlmostEqual(dax, 0.0, places=3)
         self.assertAlmostEqual(day, 0.0, places=3)
+
+
+class TestMeituWhiten(unittest.TestCase):
+    """白皙档对齐美图秀秀「白皙」（2026-11-27）。
+
+    锁定四件事：量级（够白）、方向（够净）、层次（阴影更透）、不越界
+    （高光/掩码外/黝黑侧一律不受新逻辑污染）。
+    所有数字都是本机实测，改常量前后差异见 `skintone.WHITEN_*` 的注释。
+    """
+
+    # 满幅白皙的两条取值路径：单滑条联动推导 / 前端「白皙」档位显式四键
+    DERIVED = skintone.SkinParams.from_raw({"brighten": 4.0})
+    FAIR = skintone.SkinParams.from_raw(
+        {"hue_shift": 3.0, "chroma": -2.2, "brighten": 3.4, "blush": 0.7}
+    )
+
+    def _two_tone(self, light_lo: float, chroma_lo: float,
+                  light_hi: float, chroma_hi: float):
+        """造「左半一块低 L/C、右半一块高 L/C」的双区图 + 两块内部取样掩码。"""
+        hi = _skin_rgb(50.0, chroma_hi, light_hi, seed=41)
+        lo = _skin_rgb(50.0, chroma_lo, light_lo, seed=42)
+        img = hi.copy()
+        img[40:80, 40:120] = lo[40:80, 40:120]
+        m_lo = np.zeros(FULL.shape, dtype=bool)
+        m_lo[45:75, 45:115] = True      # 左块内部（避开 2px 拼接缝与羽化带）
+        m_hi = np.zeros(FULL.shape, dtype=bool)
+        m_hi[45:75, 130:200] = True
+        return img, m_lo, m_hi
+
+    def _run(self, img, p):
+        anchor = skintone.anchor_from_pixels(img, FULL, RIGHT_CHEEK)
+        return skintone.correct_region(img, FULL, RIGHT_CHEEK, anchor, p)
+
+    def test_brighten_zero_byte_identical(self):
+        """回归守卫：brighten=0 时逐字节不变（默认档不能漂移）。
+
+        新增的补光/相对收全部挂在 t_w = max(0, brighten/TONE_SPAN) 上，
+        t_w=0 → 三项同时归零，明度与彩度都退回旧路径。
+        """
+        img = _skin_rgb(50.0, 20.0, 62.0, seed=32)
+        anchor = skintone.anchor_from_pixels(img, FULL, RIGHT_CHEEK)
+        out = skintone.correct_region(img, FULL, RIGHT_CHEEK, anchor, OFF_PARAMS)
+        self.assertTrue(np.array_equal(out, img))
+        # 单滑条契约下 brighten=0 也必须是恒等（联动偏置同样归零）
+        p0 = skintone.SkinParams.from_raw({"brighten": 0.0, "blush": 0.0})
+        self.assertEqual((p0.hue_shift, p0.chroma, p0.brighten, p0.blush), (0.0, 0.0, 0.0, 0.0))
+        self.assertTrue(np.array_equal(
+            skintone.correct_region(img, FULL, RIGHT_CHEEK, anchor, p0), img
+        ))
+
+    def test_whiten_brightens_more_than_before(self):
+        """白皙侧比改动前更白：中间调 dL ≥ 5.0（旧实测 +4.03，用户口径「不够」）。"""
+        img = _skin_rgb(50.0, 20.0, 62.0, seed=32)
+        for tag, p in (("derived", self.DERIVED), ("fair-preset", self.FAIR)):
+            out = self._run(img, p)
+            before = colortransfer.rgb_to_lab(img)[CORE][:, 0].mean()
+            after = colortransfer.rgb_to_lab(out)[CORE][:, 0].mean()
+            with self.subTest(tier=tag):
+                self.assertGreater(after - before, 5.0 if tag == "derived" else 4.3)
+
+    def test_whiten_pulls_chroma_harder_and_proportionally(self):
+        """彩度收得更干净：ΔC ≤ -2.4（旧 -1.15），且**相对收**（高彩度收得更多）。
+
+        相对收存在的理由：白皙＝白净，越红的像素收得越多；统一平移虽然也能压低
+        总量，但会把本就淡的区域一起拖灰，而且收不出层次。
+        """
+        img = _skin_rgb(50.0, 20.0, 62.0, seed=32)
+        out = self._run(img, self.DERIVED)
+        before = colortransfer.rgb_to_lab(img)[CORE]
+        after = colortransfer.rgb_to_lab(out)[CORE]
+        dC = float(np.hypot(after[:, 1], after[:, 2]).mean()
+                   - np.hypot(before[:, 1], before[:, 2]).mean())
+        self.assertLessEqual(dC, -2.4, f"白皙彩度收得不够（实测 {dC:.2f}）")
+
+        # 高彩度（C≈25）与低彩度（C≈8）两块：前者 ΔC 必须明显更大
+        img2, m_lo, m_hi = self._two_tone(60.0, 8.0, 60.0, 25.0)
+        out2 = self._run(img2, self.DERIVED)
+        cb = colortransfer.rgb_to_lab(img2)
+        ca = colortransfer.rgb_to_lab(out2)
+        Cb = np.hypot(cb[..., 1], cb[..., 2])
+        Ca = np.hypot(ca[..., 1], ca[..., 2])
+        d_hi = float((Ca - Cb)[m_hi].mean())
+        d_lo = float((Ca - Cb)[m_lo].mean())
+        self.assertLess(d_hi, 0.0)
+        self.assertLess(d_lo, 0.0)
+        self.assertGreater(abs(d_hi), abs(d_lo) + 1.0,
+                           f"相对收没生效：高彩度 {d_hi:.2f} vs 低彩度 {d_lo:.2f}")
+
+    def test_shadow_area_brightens_more_than_midtone(self):
+        """「透亮」：L≈35 的阴影提亮量 ≥ 同图 L≈65 中间调的 1.15 倍。
+
+        纯线性提亮会让两者比例 = 1.0（旧实测 0.97~1.00），整脸被抬成一片平白；
+        补光项 (1 - L/L_FULL) 专门把差别拉开，同时不碰高光。
+        """
+        img, m_shadow, m_mid = self._two_tone(35.0, 16.0, 65.0, 16.0)
+        out = self._run(img, self.DERIVED)
+        L0 = colortransfer.rgb_to_lab(img)[..., 0]
+        L1 = colortransfer.rgb_to_lab(out)[..., 0]
+        d_shadow = float((L1 - L0)[m_shadow].mean())
+        d_mid = float((L1 - L0)[m_mid].mean())
+        self.assertGreater(d_shadow, 0.0)
+        self.assertGreater(d_mid, 0.0)
+        self.assertGreaterEqual(d_shadow / d_mid, 1.15,
+                                f"阴影不够透：{d_shadow:.2f} / {d_mid:.2f}")
+
+    def test_highlight_still_frozen(self):
+        """高光保护不放松：L ≥ L_SAFE 的区域在白皙侧也不提亮（逐字节不变）。
+
+        用显式四键把色相/彩度偏置关掉，只剩明度路径 —— 这一断言直接证明
+        提亮增益与补光项在 w=0 / shadow_w=0 处都是 0。
+        """
+        img = _skin_rgb(50.0, 20.0, 65.0, seed=16)
+        img = img.astype(np.float32).copy()
+        img[40:80, 40:120] = 245.0          # 高光斑（L*≈96，远高于 L_SAFE=78）
+        img = np.clip(img + 0.5, 0, 255).astype(np.uint8)
+        out = self._run(
+            img, skintone.SkinParams(hue_shift=0.0, chroma=0.0, brighten=4.0, blush=0.0)
+        )
+        diff = np.abs(out.astype(np.int16) - img.astype(np.int16)).max(axis=2)
+        self.assertEqual(int(diff[40:80, 40:120].max()), 0)
+
+        # 联动契约下 a*/b* 会被色相/彩度偏置改动（那不是明度），所以不能要求
+        # 逐字节相等。真正的证据：把三把白皙侧旋钮归零后，高光区**逐字节不变**
+        # —— 提亮增益与补光项在高光处必须严格为 0，不靠容差蒙过去。实测残留
+        # 的 dL ≤ 0.15 全部来自彩度变化后的 8bit 舍入，不是提亮。
+        saved = (skintone.WHITEN_GAIN, skintone.WHITEN_SHADOW_BOOST,
+                 skintone.WHITE_CHROMA_RATIO)
+        try:
+            skintone.WHITEN_GAIN = 0.0
+            skintone.WHITEN_SHADOW_BOOST = 0.0
+            skintone.WHITE_CHROMA_RATIO = 0.0
+            out2 = self._run(img, self.DERIVED)
+        finally:
+            (skintone.WHITEN_GAIN, skintone.WHITEN_SHADOW_BOOST,
+             skintone.WHITE_CHROMA_RATIO) = saved
+        out3 = self._run(img, self.DERIVED)
+        self.assertTrue(np.array_equal(
+            out2[40:80, 40:120], out3[40:80, 40:120]
+        ), "白皙侧增益/补光/相对收漏进了高光区")
+        dL = np.abs(colortransfer.rgb_to_lab(out3)[..., 0]
+                    - colortransfer.rgb_to_lab(img)[..., 0])
+        self.assertLess(float(dL[40:80, 40:120].max()), 0.3,
+                        "高光区明度只应剩 8bit 舍入噪声")
+
+    def test_outside_mask_still_byte_identical(self):
+        """掩码外零改动仍成立（白皙侧量级加大后也不能漏到背景）。"""
+        src = _skin_rgb(50.0, 20.0, 62.0, seed=15)
+        mask = np.zeros(FULL.shape, dtype=np.float32)
+        mask[:, :110] = 1.0
+        anchor = skintone.anchor_from_pixels(src, mask, RIGHT_CHEEK)
+        out = skintone.correct_region(src, mask, RIGHT_CHEEK, anchor, self.DERIVED)
+        diff = np.abs(out.astype(np.int16) - src.astype(np.int16)).max(axis=2)
+        self.assertEqual(int(diff[mask <= 0].max()), 0)
+
+    def test_darken_side_unpolluted(self):
+        """黝黑侧（brighten=-4）与改动前一致：L 下降 ≥1.6、色相负偏（红棕）。
+
+        三重守卫：偏置符号不变；实测明度确实压下来；把三个白皙侧常量归零后
+        输出逐字节一致 —— 证明压暗路径根本没吃到新逻辑。
+        """
+        p = skintone.SkinParams.from_raw({"brighten": -4.0})
+        self.assertLess(p.hue_shift, 0.0, "黝黑侧必须负偏红棕，不能跟白皙共用正偏")
+        self.assertGreater(p.chroma, 0.0, "黝黑侧轻微增饱和（晒黑暖调，不偏灰）")
+
+        img = _skin_rgb(50.0, 20.0, 62.0, seed=36)
+        out = self._run(img, p)
+        before = colortransfer.rgb_to_lab(img)[CORE]
+        after = colortransfer.rgb_to_lab(out)[CORE]
+        dL = float(after[:, 0].mean() - before[:, 0].mean())
+        self.assertLessEqual(dL, -1.6, f"压暗量不足（实测 {dL:.2f}）")
+        dh = float(np.degrees(np.arctan2(after[:, 2].mean(), after[:, 1].mean()))
+                   - np.degrees(np.arctan2(before[:, 2].mean(), before[:, 1].mean())))
+        self.assertLess(dh, 0.0, "黝黑侧色相应往红棕（h 减小），不是往黄")
+
+        # 白皙侧三把旋钮全部归零 → 压暗结果必须逐字节不变
+        saved = (skintone.WHITEN_GAIN, skintone.WHITEN_SHADOW_BOOST,
+                 skintone.WHITE_CHROMA_RATIO)
+        try:
+            skintone.WHITEN_GAIN = 0.0
+            skintone.WHITEN_SHADOW_BOOST = 0.0
+            skintone.WHITE_CHROMA_RATIO = 0.0
+            out_zeroed = self._run(img, p)
+        finally:
+            (skintone.WHITEN_GAIN, skintone.WHITEN_SHADOW_BOOST,
+             skintone.WHITE_CHROMA_RATIO) = saved
+        self.assertTrue(np.array_equal(out, out_zeroed),
+                        "压暗侧被白皙侧的新逻辑污染了")
 
 
 if __name__ == "__main__":

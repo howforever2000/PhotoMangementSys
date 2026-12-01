@@ -95,7 +95,7 @@ export const LOCAL_BEAUTY_LEVELS: AiOption[] = [
 
 /** 肤色档位（FEAT-208/209）：映射到 Python `skintone.SkinParams` 的四个配方级量。
  *  数值必须与 `op_catalog.json` 里 skin_tone 参数的 min/max 一致（守卫测试兜底）。
- *  后端会逐脸按发长收敛：长发用这里的档位；其余只还原原肤色 + 轻提亮（男性档）。 */
+ *  后端会逐脸按发长收敛：长发连嫩红一起生效；其余只去掉嫩红（白度照档位执行）。 */
 export interface SkinPreset {
   value: string;
   label: string;
@@ -113,14 +113,16 @@ export const SKIN_PRESETS: SkinPreset[] = [
   {
     value: "natural",
     label: "自然",
-    hint: "先把滤镜带偏的肤色拉回原图，再提亮与苹果肌嫩红（推荐；男性按发长自动收敛）",
+    hint: "先把滤镜带偏的肤色拉回原图，再提亮与苹果肌嫩红（推荐；男性按发长只去掉嫩红）",
     params: { hue_shift: 3, chroma: 1.5, brighten: 2.2, blush: 1.8 },
   },
   {
     value: "fair",
     label: "白皙",
-    hint: "更亮更净，血色收敛，适合想突出通透感的照片",
-    params: { hue_shift: 3, chroma: 1.0, brighten: 3.0, blush: 1.0 },
+    hint: "更白更净、血色收敛、皮肤透亮，适合想突出通透感的照片",
+    // 对齐美图秀秀「白皙」档（2026-11-27）：色相往黄收红，彩度往下收更多（v0.8 → -2.2，
+    // 白皙=白净），提亮从 3.0 抬到 3.4（算法侧还有 WHITEN_GAIN/补光叠加）。
+    params: { hue_shift: 3, chroma: -2.2, brighten: 3.4, blush: 0.7 },
   },
   {
     value: "rosy",

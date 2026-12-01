@@ -14,6 +14,8 @@ from __future__ import annotations
 import numpy as np
 from PIL import Image, ImageFilter
 
+from . import blemish
+
 
 def _blur(arr: np.ndarray, radius: float) -> np.ndarray:
     """对 uint8 RGB 做高斯模糊。Pillow 的 C 实现比 numpy 手写快一个量级。"""
@@ -29,29 +31,55 @@ def smooth_skin(
     strength: float = 0.45,
     radius: float = 0.0,
     keep_texture: float = 0.55,
+    blemish_amount: float | None = None,
+    blemish_radius: float = 0.0,
 ) -> np.ndarray:
     """在 `mask`（0~1，[H,W]）区域内做高频分离磨皮，返回新的 uint8 RGB。
+
+    处理顺序是「先祛痘 → 再磨皮 → 再回注毛孔」：
+      1. 祛痘必须在磨皮之前 —— 磨皮会把斑块的边缘糊开，之后局部均值判据就找不到
+         「这是一块斑」了（斑被摊平成一圈软过渡，残差低通里过不了阈值）；
+      2. 磨皮仍走低频/高频分离，只压高频，低频明暗层次不动；
+      3. 最后把小尺度高频（毛孔）按小系数回注，让压过高频的皮肤仍有毛孔清晰感。
 
     strength∈[0,1]：磨皮力度（高频被压掉的比例）
     radius：模糊半径，0 表示按**图幅**自动（短边的 ~0.6%）。
         注意：调用方若知道人脸尺寸，应显式传入 `radius_for_face()` 的结果——
         按图幅取半径在 6000px 原图上会到 6px，把皮肤肌理当噪点抹平（BUG-2026-1117-005）。
     keep_texture∈[0,1]：保留的原纹理比例，越高越「有皮肤质感」，越低越平滑
+    blemish_amount：祛痘通过量 0~1，None 表示按磨皮力度自动推导的默认档
+    blemish_radius：祛痘主半径（像素），0 表示沿用「磨皮半径 ×4」的旧口径。
+        调用方知道脸宽时应传 `blemish.blemish_radius_for_face()`，与磨皮半径解耦
+        —— 斑点是 5~20px 级的尺度，与毛孔级的高频分离半径本就不是同一个量。
     """
     s = float(max(0.0, min(1.0, strength)))
     if s <= 0.0 or mask.max() <= 0.0:
+        # 磨皮拉到 0 = 完全不处理（早退语义）：祛痘也一并不做
         return rgb_u8
 
     h, w = rgb_u8.shape[:2]
     r = float(radius) if radius and radius > 0 else max(1.5, min(h, w) * 0.006)
 
-    src = rgb_u8.astype(np.float32)
-    low = _blur(rgb_u8, r)                 # 低频：肤色与明暗
-    high = src - low                       # 高频：毛孔 / 噪点 / 瑕疵
+    # 祛痘先做：斑点尺度比毛孔粗糙一个量级。调用方给了脸宽口径就用它，
+    # 否则回落到「磨皮半径 ×4」的旧口径（保持不带脸宽信息的直接调用方行为不变）
+    amt = blemish.DEFAULT_AMOUNT * (0.65 + 0.35 * s)
+    if blemish_amount is not None:
+        amt = blemish_amount
+    br = float(blemish_radius) if blemish_radius and float(blemish_radius) > 0 else r * 4.0
+    base = blemish.retouch_blemishes(rgb_u8, mask, amt, radius=br)
+
+    src = base.astype(np.float32)
+    low = _blur(base, r)                   # 低频：肤色与明暗
+    high = src - low                       # 高频：毛孔 / 噪点 / 残留瑕疵
 
     # 只压高频，且保留 keep_texture 比例的原始纹理
     keep = float(max(0.0, min(1.0, keep_texture)))
     smoothed = low + high * (keep + (1.0 - keep) * (1.0 - s))
+
+    # 「更精致」：把最细的一层高频（毛孔级微对比）小幅度回注回去。
+    # 系数必须小（0.20）—— 这是 clarity 而不是锐化，放大就会变成脏点被强调
+    fine = high - blemish.blur_f(high, max(1.0, r * 1.6))
+    smoothed = smoothed + fine * (keep * 0.20)
 
     # 掩码羽化（否则皮肤与头发/嘴唇的交界会出现一圈硬边）
     alpha = _feather(mask, max(1, int(round(r))))

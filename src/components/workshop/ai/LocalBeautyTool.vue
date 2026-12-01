@@ -111,7 +111,7 @@ async function onCancel() {
         <label class="ai-label">保留皮肤质感 {{ texture }}%</label>
         <input v-model.number="texture" type="range" min="0" max="90" :disabled="busy" />
         <p class="ai-note" style="margin: 4px 0 0">
-          越高越接近原皮肤纹理；调到 0 会明显「塑料脸」，不建议。
+          越高越接近原皮肤纹理（毛孔感更清晰）；调到 0 会明显「塑料脸」，不建议。默认会先祛痘、去红印，不需要单独开关。
         </p>
       </div>
 
@@ -131,7 +131,7 @@ async function onCancel() {
           </button>
         </div>
         <p class="ai-note" style="margin: 4px 0 0">
-          以原图肤色为基准：先把滤镜/调色带偏的肤色拉回来，再按档位提亮与加苹果肌血色；逐脸按发长收敛（长发更白更红润，其余保留原肤色）。只改皮肤区，五官与背景不动。
+          以原图肤色为基准：先把滤镜/调色带偏的肤色拉回来，再按档位提亮与加苹果肌血色；逐脸按发长收敛（长发连嫩红一起生效，其余只去掉嫩红、白度照档位）。只改皮肤区（含鼻部），五官与背景不动。
         </p>
       </div>
     </div>
@@ -145,6 +145,7 @@ async function onCancel() {
     </div>
 
     <p class="ai-note ai-note-block">
+      默认先祛痘去红印、再磨皮并回注毛孔质感；
       只对识别出的皮肤区域做柔化，五官、头发、衣物与背景像素原样保留，分辨率不变；
       全程本机完成；输出为新 JPG，不覆盖原图。未检出人脸的照片会原样输出并提示。
     </p>

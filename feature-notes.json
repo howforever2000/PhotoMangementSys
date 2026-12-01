@@ -8932,6 +8932,86 @@
         "1280",
         "工作台"
       ]
+    },
+    {
+      "id": "FEAT-226",
+      "name": "人像美颜默认祛痘去红印 + 毛孔质感回注（效果1：磨皮与质感）",
+      "status": "done",
+      "date": "2026-12-01",
+      "created_at": "2026-12-01T10:00:00+08:00",
+      "updated_at": "2026-12-01T10:00:00+08:00",
+      "module": "python/ai_studio/blemish.py（新建）、python/ai_studio/skinretouch.py、python/ai_studio/ops_local.py、python/tests/test_blemish.py",
+      "purpose": "用户口径「人脸美颜的效果1：磨皮和质感，应该能够祛痘祛红印，同时磨皮保留皮肤的质感（比如毛孔感）但更精致」，并明确「直接默认做，不加滑条」。",
+      "implementation": "新建 `blemish.py`：`retouch_blemishes` 先算 Lab 残差 `L-L_loc` / `a-a_loc`，再对残差做一次斑点尺度低通（半径 0.6·r）得到 `coh_L`/`coh_a`，只有「连成片」的偏移才进修正分支；三极性判据 红印 a*（RED_THRESH=3.0）/ 暗斑 L*（DARK_THRESH=4.5）/ 白头 L*（BRIGHT_THRESH=7.0），smoothstep 成柔和 alpha，向局部均值回归；半径 `blemish_radius_for_face = clip(face_w*0.06, 6, 28)`。`skinretouch.smooth_skin` 处理顺序改为「先祛痘 → 再高频分离磨皮 → 按 keep·0.20 回注最细一层高频（clarity）」，并新增 `blemish_amount` / `blemish_radius` 关键字参数；`ops_local.smooth_image` 用 `blemish.blemish_radius_for_face(face_w)` 传参，与磨皮半径解耦。`op_catalog.json` 参数集合**未改**（用户要求无滑条）。",
+      "highlights": [
+        "1px 周期 ±5 L* 纹理的高频保留 100%：判据窗口（0.6·r，r≥6px）装不下毛孔，1px 纹理在低通里趋 0，所以**不可能**被当成痘印抹掉 —— 这是「祛痘」与「保留毛孔感」能同时成立的结构性原因。",
+        "三类斑块都收得住：红印 a*+30 相对周围皮肤收 46.5%、暗斑 L*−30 回升 38.7%、斑块区高频（细节能量）压到 56.4%。",
+        "结构上限约 43% 是刻意的软过渡，不是 BUG：修正量 = 偏移 × alpha × amount（amount=0.65），轻微偏移只做部分修正（a*+6 只收 7.7%），避免「刚过阈值就整块补掉」的硬跳变。",
+        "零回归：amount=0 / mask 全 0 / 磨皮 strength=0 三种情况均逐字节不变，不破坏既有早退语义。"
+      ],
+      "tests": "`test_blemish.py` 21 项全绿；`test_skintone.py` 34 项全绿；全量 python 测试通过。",
+      "related_files": [
+        "python/ai_studio/blemish.py",
+        "python/ai_studio/skinretouch.py",
+        "python/ai_studio/ops_local.py",
+        "python/ai_studio/op_catalog.json",
+        "python/tests/test_blemish.py",
+        "python/tests/test_skintone.py",
+        "src/components/workshop/ai/LocalBeautyTool.vue",
+        ".dsh/knowledge/local-enhance.md",
+        ".dsh/features/workshop.md"
+      ],
+      "keywords": [
+        "祛痘",
+        "红印",
+        "毛孔",
+        "质感",
+        "blemish",
+        "retouch_blemishes",
+        "keep_texture",
+        "blemish_radius_for_face",
+        "磨皮",
+        "default"
+      ]
+    },
+    {
+      "id": "FEAT-227",
+      "name": "肤色「白皙」档对齐美图秀秀：补光透亮 + 相对收彩度",
+      "status": "done",
+      "date": "2026-12-01",
+      "created_at": "2026-12-01T10:00:00+08:00",
+      "updated_at": "2026-12-01T10:00:00+08:00",
+      "module": "python/ai_studio/skintone.py、python/tests/test_skintone.py、src/utils/aiPresets.ts",
+      "purpose": "用户口径「人脸肤色可以参考美图秀秀 白皙 的调节效果」；旧实现满幅白皙只有约 +4.03 L* / ΔC −1.15，量级偏轻且缺「透亮/白净」层次。",
+      "implementation": "新增三把只在小白皙侧（brighten>0）生效的旋钮：`WHITEN_GAIN=1.3`（提亮增益）、`WHITEN_SHADOW_BOOST=0.55`（按 `clip(1-L/L_FULL, 0, 1)` 加权的中低明度补光＝透亮）、`WHITE_CHROMA_RATIO=0.18`（按像素自身彩度相对收，越红收得越多）；加性偏置 `WHITEN_CHROMA` 由 −1.6 调到 −2.2。相对收只缩「逐像素旋转后的自身色度」，不缩加性平移（缩了目标色度不再精确命中）；`t_w = max(0, brighten/TONE_SPAN)` 保证压暗侧完全不经过新逻辑；高光保护 `L_SAFE=78` 与暗部保护一行未改。前端 `SKIN_PRESETS.fair` 改为 `{hue_shift:3, chroma:-2.2, brighten:3.4, blush:0.7}`。",
+      "highlights": [
+        "单滑条契约不变：brighten=4 → dL **+5.42** / dC **−5.30**（改前 +4.03 / −1.15），量级抬到「滑条有明显反应」，而 op_catalog 的 0~4 量程与前端档位一行未改。",
+        "本地美颜「白皙」档同步：dL **+4.61** / dC **−4.71**（预设 brighten 3.4 + chroma −2.2）。",
+        "「净」而不是「灰」：高彩度区（C≈25）ΔC **−6.61** 明显大于低彩度区（C≈8）的 **−3.51** —— 相对收只缩像素自身色度，本来淡的区域不会被统一平移压灰。",
+        "「透」有实测支撑：阴影/中间调提亮倍率 1.18（L≈34 阴影 +6.29 vs L≈66 中间调 +5.33），高光 L≥78 仍逐字节不动。",
+        "侧向零污染：黝黑侧 brighten=−4 与改动前完全一致（dL −3.99 / hue −2.0°），brighten=0 逐字节不变。"
+      ],
+      "tests": "`test_skintone.py` 34 项全绿（新增 `TestMeituWhiten` 7 项）；全量 python 测试通过；`npx vue-tsc --noEmit` exit 0。",
+      "related_files": [
+        "python/ai_studio/skintone.py",
+        "python/tests/test_skintone.py",
+        "src/utils/aiPresets.ts",
+        "src/components/workshop/ai/LocalBeautyTool.vue",
+        ".dsh/knowledge/local-enhance.md",
+        ".dsh/features/workshop.md"
+      ],
+      "keywords": [
+        "白皙",
+        "美白",
+        "美图秀秀",
+        "WHITEN_GAIN",
+        "WHITEN_SHADOW_BOOST",
+        "WHITE_CHROMA_RATIO",
+        "WHITEN_CHROMA",
+        "skintone",
+        "肤色",
+        "透亮"
+      ]
     }
   ],
   "updated": "2026-11-30T15:11:52.060Z"

@@ -23,6 +23,7 @@ from PIL import Image
 
 from . import (
     autograde,
+    blemish,
     colortransfer,
     eyebright,
     faceparse,
@@ -315,9 +316,17 @@ def smooth_image(
     for face in analysis:
         x1, y1, x2, y2 = face.box
         # 半径挂钩脸宽（不是图幅）：高分辨率原图不再被过度抹平
-        r = skinretouch.radius_for_face(face.bbox[2] - face.bbox[0])
+        face_w = face.bbox[2] - face.bbox[0]
+        r = skinretouch.radius_for_face(face_w)
+        # 祛痘半径走自己的口径（6~28px），与磨皮半径解耦：两者判的是不同尺度的内容
+        br = blemish.blemish_radius_for_face(face_w)
         patch = skinretouch.smooth_skin(
-            arr[y1:y2, x1:x2], face.mask, strength=strength, radius=r, keep_texture=texture
+            arr[y1:y2, x1:x2],
+            face.mask,
+            strength=strength,
+            radius=r,
+            keep_texture=texture,
+            blemish_radius=br,
         )
         result = skinretouch.paste_region(
             result, patch, face.box, skinretouch._feather(face.mask, max(1, int(round(r))))

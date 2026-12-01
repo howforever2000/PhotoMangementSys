@@ -219,7 +219,7 @@
   {
    "id": "skin_smooth",
    "label": "分区磨皮",
-   "desc": "只磨皮肤区，五官与眼饰强制排除；形变之后执行才对得上掩码",
+   "desc": "只磨皮肤区，五官与眼饰强制排除；默认先祛痘去红印（按局部偏色/偏暗判别，不吃毛孔），再压高频并回注毛孔质感；形变之后执行才对得上掩码",
    "backend": "local",
    "stage": 3,
    "module": "ai_studio.ops_local",
@@ -702,7 +702,7 @@
   {
    "id": "local_beauty",
    "label": "本地美颜",
-   "desc": "只磨皮肤、不动五官，五官与背景像素原样保留（本机、免费）",
+   "desc": "默认先祛痘去红印、再只磨皮肤并保留毛孔质感，五官与背景像素原样保留（本机、免费）",
    "icon": "local_beauty",
    "runtime": "python",
    "backend": "local",

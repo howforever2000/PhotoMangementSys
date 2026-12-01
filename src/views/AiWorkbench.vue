@@ -52,7 +52,8 @@ import WorkbenchFilmstrip from "../components/workshop/ai/WorkbenchFilmstrip.vue
 import WorkbenchGrid from "../components/workshop/ai/WorkbenchGrid.vue";
 import { pickPhotos, pickDirectory } from "../composables/useOpenDialog";
 import { clampMode, type CompareMode } from "../utils/compareMode";
-import { opById } from "../utils/toolCatalog";import { useWorkbenchStore, type WbEngine } from "../stores/workbench";
+import { opById } from "../utils/toolCatalog";
+import { useWorkbenchStore, type WbEngine } from "../stores/workbench";
 import { useWorkshopUiStore } from "../stores/workshopUi";
 import { useAiStudioStore } from "../stores/aiStudio";
 import { useAlbumStore } from "../stores/album";
