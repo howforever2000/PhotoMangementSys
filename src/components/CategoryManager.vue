@@ -14,7 +14,7 @@
  * 复用：contentStore（list/save/delete/preview/rebuild/thumb 管线）、PhotoLightbox 不需要；
  * 样张用 get_photo_thumbs 批量取（FEAT-044 缓存命中 0 IO）。
  */
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { getThumbs } from "../utils/thumbQueue";
 import { useThemeStore } from "../stores/theme";
@@ -29,6 +29,7 @@ import {
   matchToRel,
   relToMatch,
 } from "../utils/matchScore";
+import { loadToolParams, saveToolParams } from "../utils/toolParamsMemory";
 
 const props = defineProps<{ categories: CategoryOverview[] }>();
 const emit = defineEmits<{ (e: "close"): void; (e: "changed"): void }>();
@@ -39,6 +40,55 @@ const contentStore = useContentStore();
 
 /** 常用图标（点选即填入，避免用户敲 emoji） */
 const ICONS = ["🏷️", "🐾", "🐱", "🐶", "🍜", "🌸", "🏞️", "☁️", "🏛️", "🚗", "🌅", "❄️", "🌊", "🌃", "📱", "🥂", "🧒", "🏃", "🎂", "✈️"];
+
+/* -------------------- 「AI 匹配度」档位记忆（仅新建分类使用） -------------------- */
+// 位置说明：这段必须在本文件第一次 `emptyForm()`（建 `form` 初值）之前执行，
+// 否则里面的 `const` 还在暂时性死区，新建时读记忆会直接 ReferenceError。
+// 为什么记：用户一旦调好「严格 50」，之后每新建一个分类都要再调一次，纯重复劳动。
+// 为什么只做「新建初值」而不复用 useRememberedParams：那是给「一个组件的 reactive 参数集
+// 整体记忆 + 内置复位」用的绑定层，而这里只有「新建时的初值」一件事，轻量读写更直白。
+// 记忆里只放 match 一个数（白名单 REMEMBERED_FIELDS.category_match 已限定），
+// 名称 / 图标 / 关键词属于「上次做的东西」，不该跟着沿用。
+const MATCH_MEMORY_BUCKET = "category_match";
+// 默认值 = MATCH_DEFAULT，**不能再套一层 relToMatch**：MATCH_DEFAULT 已经是 0~100 的
+// UI 刻度，而 relToMatch 的入参是内部 rel（relToMatch(30) 会被 ×1000 再夹成 100）。
+// 记忆桶里存的就是 0~100 刻度，默认值与存储值同量纲才好较。
+const MATCH_MEMORY_DEFAULT = { match: MATCH_DEFAULT };
+const MATCH_MEMORY_OPTS = { clamp: { match: [0, MATCH_MAX] as const } };
+
+/** 读出用户上次调过的匹配度（0~100）；越界 / 类型不对 / 没存过 → 默认值 */
+function loadRememberedMatch(): number {
+  const { match } = loadToolParams(MATCH_MEMORY_BUCKET, MATCH_MEMORY_DEFAULT, MATCH_MEMORY_OPTS);
+  return Number(match);
+}
+
+let matchSaveTimer: number | undefined;
+/** 待落盘的档位：存值而不在 flush 时回读表单，避免「拖完立刻 pick 别的分类」写错值 */
+let pendingMatch: number | null = null;
+
+/**
+ * 把当前匹配度写入记忆（防抖 300ms）
+ *
+ * 为什么防抖：拖滑条一次会连续触发几十次 input，每次都同步写 localStorage 会卡 UI
+ * 并反复序列化整份 JSON；300ms 足够表达「停手即记住」。
+ * 为什么卸载前补落一次：用户可能拖完立刻关弹窗 / 切走，计时器会被丢掉，正好丢最后一次改动。
+ */
+function saveMatchSoon(match: number): void {
+  pendingMatch = match;
+  window.clearTimeout(matchSaveTimer);
+  matchSaveTimer = window.setTimeout(flushMatchSave, 300);
+}
+
+function flushMatchSave(): void {
+  window.clearTimeout(matchSaveTimer);
+  matchSaveTimer = undefined;
+  if (pendingMatch === null) return; // 没动过档位就不写，不凭空留一条「没调过」的记录
+  saveToolParams(MATCH_MEMORY_BUCKET, { match: pendingMatch });
+  pendingMatch = null;
+}
+
+// 弹窗关闭即卸载本组件，补落防抖里还没写的那次
+onBeforeUnmount(flushMatchSave);
 
 /* -------------------- 编辑态 -------------------- */
 /** 当前编辑的分类 id（null = 新建草稿） */
@@ -65,7 +115,8 @@ function emptyForm(): CategoryInput {
     icon: "🏷️",
     keywords: [],
     exclude_keywords: [],
-    threshold: matchToRel(MATCH_DEFAULT),
+    // 新建时沿用上次调好的档位：把内部 rel 值从记忆的 0~100 换回来（换算语义不变）
+    threshold: matchToRel(loadRememberedMatch()),
     sort_order: 0,
     enabled: true,
   };
@@ -78,9 +129,19 @@ const THRESHOLD_PRESETS = MATCH_PRESETS;
 const matchValue = computed({
   get: () => relToMatch(form.value.threshold),
   set: (v: number) => {
-    form.value.threshold = matchToRel(Number(v));
+    const match = clampMatch(Number(v));
+    form.value.threshold = matchToRel(match);
+    // 只有用户真的动了档位才记：pick() 打开已有分类走的是表单整体赋值，不经过本 setter，
+    // 所以「看一眼别人的分类」不会污染记忆值。
+    saveMatchSoon(match);
   },
 });
+
+/** 滑条值的整数化（step=5，但键盘/手改仍可能给出小数或越界） */
+function clampMatch(v: number): number {
+  if (!Number.isFinite(v)) return MATCH_DEFAULT;
+  return Math.min(MATCH_MAX, Math.max(0, Math.round(v)));
+}
 
 const list = computed(() =>
   [...props.categories].sort((a, b) => {
@@ -93,6 +154,9 @@ const list = computed(() =>
 
 function pick(c: CategoryOverview) {
   editingId.value = c.id;
+  // 注意：这里必须用分类自己的 threshold，绝不能拿「新建时记忆的档位」覆盖它。
+  // 记忆值只服务「新建草稿的初值」；若在这里混入，用户打开一个「宽松 10」的分类
+  // 会看到上次新建时用的 50，改一下保存就把该分类原本的匹配标准改坏了。
   form.value = {
     name: c.name,
     icon: c.icon,
