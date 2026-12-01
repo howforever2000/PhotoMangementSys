@@ -25,10 +25,11 @@
  * 已落地的入口：那年今日按天（?type=day）、最近导入（?type=recent）；
  * 后续任何「给用户一组照片看」的需求都从这里长出去。
  */
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { onBeforeUnmount, onMounted, ref, toRef, watch } from "vue";
 import { useRouter } from "vue-router";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { useNotify } from "../composables/useNotify";
+import { useRememberedParams } from "../composables/useRememberedParams";
 import { getThumbs } from "../utils/thumbQueue";
 import PhotoLightbox from "./PhotoLightbox.vue";
 import PhotoZoomBar from "./PhotoZoomBar.vue";
@@ -166,7 +167,25 @@ function cellTip(r: CollectionPhoto): string {
 }
 
 /* -------------------- 格子缩放 / 灯箱 / 返回 -------------------- */
-const cellSize = ref(150);
+/** 档位跨会话记住；桶 grid_collection 独立于主图库 / 人物矩阵（收藏页常看小图快翻） */
+const CELL_SIZE_DEFAULT = 150;
+const { params: rememberedCell, resetToDefault } = useRememberedParams(
+  "grid_collection",
+  { cellSize: CELL_SIZE_DEFAULT },
+  { clamp: { cellSize: [80, 320] } },
+);
+const cellSize = toRef(rememberedCell, "cellSize");
+
+/**
+ * 双击复位（落值 + 清记忆由本宿主的记忆层做，缩放条只管喊一声）
+ *
+ * 已经等于默认值时不必真跑复位：resetToDefault 会先打开「抑制下一次自动保存」的
+ * 开关，指望随之而来的 watch 回调把它消耗掉；而值没有真的变化就不会有那次回调，
+ * 开关会一直挂着，等用户下次拖动时把那次改动静默吞掉（看起来像「没记住」）。
+ */
+function resetCell() {
+  if (cellSize.value !== CELL_SIZE_DEFAULT) resetToDefault();
+}
 
 /** PhotoZoomBar 模板引用（Ctrl+滚轮复用同一套档位步进） */
 const zoomBarRef = ref<InstanceType<typeof PhotoZoomBar> | null>(null);
@@ -202,7 +221,12 @@ function goBack() {
       <span class="pcp-count">{{ items.length }} 张</span>
       <span v-if="subtitle" class="pcp-sub">{{ subtitle }}</span>
       <span class="pcp-spacer"></span>
-      <PhotoZoomBar ref="zoomBarRef" v-model="cellSize" :disabled="!items.length" />
+      <PhotoZoomBar
+        ref="zoomBarRef"
+        v-model="cellSize"
+        :disabled="!items.length"
+        @reset="resetCell"
+      />
     </div>
 
     <!-- 加载骨架 -->

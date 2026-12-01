@@ -11,6 +11,13 @@
  * 尺寸档位用固定步长而非连续滑块：
  * - 缩略图缓存只有 256px，超过 320px 就是纯插值糊图，给到更大尺寸是欺骗用户；
  * - 步进档位让「点一下就大一档」比拖滑块更可控，也更容易命中缓存尺度。
+ *
+ * 复位做成双击而不是加一颗「恢复默认」按钮：尺寸条的横向宽度很宝贵
+ * （88px 滑条 + 左右两颗按钮已经占满），再挤第三颗按钮滑条就没法拖了；
+ * 而这里要修的是「手滑调远、想回原位」的偶发场景，不值得常驻一个按钮位。
+ * 复位动作本身由父组件用自己的记忆层执行（本组件只 emit reset）——
+ * 三个宿主的默认尺寸各不相同（180 / 140 / 150），组件无从得知「默认」是多少，
+ * 也不该替宿主决定要不要清掉已存的记忆。
  */
 import { computed } from "vue";
 
@@ -30,7 +37,10 @@ const props = withDefaults(
   { min: 80, max: 320, step: 20, disabled: false },
 );
 
-const emit = defineEmits<{ (e: "update:modelValue", v: number): void }>();
+const emit = defineEmits<{
+  (e: "update:modelValue", v: number): void;
+  (e: "reset"): void;
+}>();
 
 /** 归一到步长网格并夹在 [min, max] 内（防止外部传入越界值导致布局崩） */
 function normalize(v: number): number {
@@ -64,6 +74,16 @@ function stepGear(dir: number) {
 /** 倍率文案：以 160px 为基准（≈ 常见笔记本窗口一屏 7-8 列的观感） */
 const ratioText = computed(() => `${Math.round((current.value / 160) * 100)}%`);
 
+/**
+ * 双击复位：用户把档位调到很远之后，逐档点回去要按十几次。
+ * 尺寸的「默认值」只有宿主知道自己当初用的是多少（180 / 140 / 150 各不相同），
+ * 本组件只负责喊一声 reset，由父组件调 resetToDefault 落值 + 清记忆。
+ */
+function requestReset() {
+  if (props.disabled) return;
+  emit("reset");
+}
+
 defineExpose({ stepGear, nudge, normalize });
 </script>
 
@@ -89,7 +109,9 @@ defineExpose({ stepGear, nudge, normalize });
       :value="current"
       :disabled="disabled"
       aria-label="缩略图尺寸"
+      title="双击恢复默认尺寸（Ctrl + 滚轮也可缩放）"
       @input="emit('update:modelValue', normalize(Number(($event.target as HTMLInputElement).value)))"
+      @dblclick="requestReset"
     />
     <button
       class="pzb-btn"
@@ -97,7 +119,12 @@ defineExpose({ stepGear, nudge, normalize });
       title="放大缩略图"
       @click="stepGear(1)"
     >＋</button>
-    <span class="pzb-value" :title="`格子边长 ${current}px`">{{ ratioText }}</span>
+    <!-- 读数也是双击热区：滑条本身只有 88px 宽，拖到 320 之后拇指正好压在读数旁 -->
+    <span
+      class="pzb-value"
+      :title="`格子边长 ${current}px · 双击恢复默认尺寸`"
+      @dblclick="requestReset"
+    >{{ ratioText }}</span>
     <slot name="extra" />
   </div>
 </template>
@@ -147,5 +174,8 @@ defineExpose({ stepGear, nudge, normalize });
   min-width: 34px;
   text-align: right;
   font-variant-numeric: tabular-nums;
+  /* 双击是复位热区：不关掉选字，双击会先选中百分比再触发复位，看起来像误触 */
+  user-select: none;
+  cursor: pointer;
 }
 </style>

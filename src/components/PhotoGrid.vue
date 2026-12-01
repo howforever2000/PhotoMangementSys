@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRef, watch } from "vue";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -26,6 +26,7 @@ import PhotoDeleteDialog, { type DeleteMode } from "./PhotoDeleteDialog.vue";
 import SelectAllCheckbox from "./SelectAllCheckbox.vue";
 import PhotoZoomBar from "./PhotoZoomBar.vue";
 import { usePhotoActions } from "../composables/usePhotoActions";
+import { useRememberedParams } from "../composables/useRememberedParams";
 import type { PhotoMarkState } from "../types/photo";
 
 /**
@@ -334,8 +335,33 @@ const ctxMenu = ref<{ x: number; y: number; entries: ContextMenuEntry[] } | null
  */
 const photoActions = usePhotoActions();
 
-/** FEAT-095（R1）：网格格子尺寸（缩略图缩放条驱动） */
-const cellSize = ref(180);
+/** 格子尺寸默认值：既是复位目标，也是「本就不需要复位」的判据 */
+const CELL_SIZE_DEFAULT = 180;
+
+/**
+ * FEAT-095（R1）：网格格子尺寸（缩略图缩放条驱动）
+ *
+ * 跨会话记住上次档位：桶 grid_photo 与人物矩阵 / 收藏页各自一份，
+ * 三处调的是不同观看场景（全景浏览 vs 认人 vs 翻旧照片），共用一份会互相串。
+ * clamp 与 PhotoZoomBar 的 min/max 一致，避免旧记录把格子推到糊图区。
+ */
+const { params: rememberedCell, resetToDefault } = useRememberedParams(
+  "grid_photo",
+  { cellSize: CELL_SIZE_DEFAULT },
+  { clamp: { cellSize: [80, 320] } },
+);
+const cellSize = toRef(rememberedCell, "cellSize");
+
+/**
+ * 双击复位（落值 + 清记忆由本宿主的记忆层做，缩放条只管喊一声）
+ *
+ * 已经等于默认值时不必真跑复位：resetToDefault 会先打开「抑制下一次自动保存」的
+ * 开关，指望随之而来的 watch 回调把它消耗掉；而值没有真的变化就不会有那次回调，
+ * 开关会一直挂着，等用户下次拖动时把那次改动静默吞掉（看起来像「没记住」）。
+ */
+function resetCell() {
+  if (cellSize.value !== CELL_SIZE_DEFAULT) resetToDefault();
+}
 
 /** PhotoZoomBar 模板引用（Ctrl+滚轮复用同一套档位步进） */
 const zoomBarRef = ref<InstanceType<typeof PhotoZoomBar> | null>(null);
@@ -908,7 +934,12 @@ function onKey(e: KeyboardEvent) {
       <h3 class="pg-title">照片浏览</h3>
       <span v-if="!loading" class="pg-count">{{ visiblePhotos.length }} / {{ photos.length }} 张</span>
       <!-- FEAT-095（R1）：缩略图缩放条 -->
-      <PhotoZoomBar ref="zoomBarRef" v-model="cellSize" :disabled="!photos.length" />
+      <PhotoZoomBar
+        ref="zoomBarRef"
+        v-model="cellSize"
+        :disabled="!photos.length"
+        @reset="resetCell"
+      />
       <button
         v-if="photos.length"
         class="btn pg-action pg-action-select"

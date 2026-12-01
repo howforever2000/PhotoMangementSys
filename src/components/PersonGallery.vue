@@ -6,7 +6,15 @@
  * 支持：行内重命名 / 合并到其他人物（二次确认）。
  * 人物注册表/人物浏览的唯一入口（相册页扫描面板已不再展示注册表）。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch, type Directive } from "vue";
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  toRef,
+  watch,
+  type Directive,
+} from "vue";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { PersonInfo, PersonPhotoItem } from "../types/photo";
@@ -20,6 +28,7 @@ import SelectAllCheckbox from "./SelectAllCheckbox.vue";
 import { useAlbumStore } from "../stores/album";
 import { useThemeStore } from "../stores/theme";
 import { usePhotoActions } from "../composables/usePhotoActions";
+import { useRememberedParams } from "../composables/useRememberedParams";
 import type { PhotoMarkState } from "../types/photo";
 
 const theme = useThemeStore();
@@ -364,8 +373,26 @@ function closePhotos() {
 
 /* ---- FEAT-095（R1）：矩阵预览框缩放 ----
  * 缩略图缓存固定 256px，放大只做 CSS 拉伸（不触发重新生成），
- * 故上限取 320px —— 再大只是糊图。上限集中在 PhotoZoomBar 内维护。 */
-const cellSize = ref(140);
+ * 故上限取 320px —— 再大只是糊图。上限集中在 PhotoZoomBar 内维护。
+ * 档位跨会话记住，桶 grid_person 与主图库 / 收藏页分开：认人时习惯更小的格子。 */
+const CELL_SIZE_DEFAULT = 140;
+const { params: rememberedCell, resetToDefault } = useRememberedParams(
+  "grid_person",
+  { cellSize: CELL_SIZE_DEFAULT },
+  { clamp: { cellSize: [80, 320] } },
+);
+const cellSize = toRef(rememberedCell, "cellSize");
+
+/**
+ * 双击复位（落值 + 清记忆由本宿主的记忆层做，缩放条只管喊一声）
+ *
+ * 已经等于默认值时不必真跑复位：resetToDefault 会先打开「抑制下一次自动保存」的
+ * 开关，指望随之而来的 watch 回调把它消耗掉；而值没有真的变化就不会有那次回调，
+ * 开关会一直挂着，等用户下次拖动时把那次改动静默吞掉（看起来像「没记住」）。
+ */
+function resetCell() {
+  if (cellSize.value !== CELL_SIZE_DEFAULT) resetToDefault();
+}
 
 /** PhotoZoomBar 模板引用（Ctrl+滚轮复用同一套档位步进） */
 const zoomBarRef = ref<InstanceType<typeof PhotoZoomBar> | null>(null);
@@ -885,7 +912,12 @@ const vFocus: Directive<HTMLElement> = {
         <h2 class="pg-detail-title">{{ displayName(viewingPerson) }} 的照片</h2>
         <span class="pg-detail-count">{{ viewingPhotos.length }} / {{ personTotal }} 张</span>
         <!-- FEAT-095（R1）：矩阵格子缩放 -->
-        <PhotoZoomBar ref="zoomBarRef" v-model="cellSize" :disabled="!viewingPhotos.length" />
+        <PhotoZoomBar
+          ref="zoomBarRef"
+          v-model="cellSize"
+          :disabled="!viewingPhotos.length"
+          @reset="resetCell"
+        />
         <span class="pg-spacer"></span>
         <template v-if="selectMode">
           <!-- FEAT-096：三态全选复选框（空圈 → 打勾；全选后再点即取消全选） -->
