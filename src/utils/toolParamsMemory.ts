@@ -25,6 +25,13 @@
  * 锁在上一次的档位上。白名单是本需求的**唯一真相点**：以后增减字段只改这里，
  * 面板与存储层都不用动。
  *
+ * 起初这里只覆盖工坊那 6 个单步工具，后来同一套「记住上次调好的滑条」的需求
+ * 扩到了别处，白名单相应变宽：图库三处页面的缩略图格子尺寸（主图库 / 人物矩阵 /
+ * 收藏页，各自独立一份）、AI 修图工作台的模型强度与文生图采样步数、分类管理里
+ * 「AI 匹配度」的档位（新建分类时沿用上次调过的值）。口径始终没变：
+ * prompt / 输出目录 / 素材路径这类「上次做的东西」与枚举风格档不进白名单，
+ * 只有「换个值就等于换一次效果」的滑条量才记。
+ *
  * ══════════════════════════════════════════════════════════════════════════
  * 为什么恢复时必须校验 + 夹取
  * ──────────────────────────────────────────────────────────────────────────
@@ -62,6 +69,22 @@ export const REMEMBERED_FIELDS: Record<string, readonly string[]> = {
   local_beauty: ["level", "texture"],
   /** 智能修图：渲染步数 + 上采样倍率（prompt / 风格 / 反思不记） */
   smart_edit: ["renderSteps", "upsampleScale"],
+
+  // ── 图库缩略图格子尺寸 ────────────────────────────────────────────────
+  // 三处页面**各自独立**一份（用户明确要求收藏页 / 人物页可以与主图库分开调）,
+  // 所以是三个桶而不是一个共用桶 —— 桶 id 就是页面的身份，合并会把两处互相串。
+  /** 主图库缩略图格子尺寸（px）—— 主图库的尺寸滑条在用 */
+  grid_photo: ["cellSize"],
+  /** 人物/分类矩阵的格子尺寸（px）—— 人物页矩阵的尺寸滑条在用 */
+  grid_person: ["cellSize"],
+  /** 收藏页的格子尺寸（px）—— 收藏页的尺寸滑条在用 */
+  grid_collection: ["cellSize"],
+
+  // ── 其它「上次调好就一直用」的档位 ───────────────────────────────────
+  /** 分类管理「AI 匹配度」档位（0~100）—— 用户新建分类时沿用上次调过的值 */
+  category_match: ["match"],
+  /** AI 修图工作台「模型理解」引擎：强度 0~100 + 文生图采样步数 1~30（prompt / 输出目录不记） */
+  workbench_ai: ["strength", "renderSteps"],
 };
 
 /** 恢复参数时的额外约束：数值夹取范围、枚举允许值（都由调用方按当前控件给） */
@@ -119,14 +142,19 @@ export function normalizeToolParams(
   for (const key of REMEMBERED_FIELDS[toolId] ?? []) {
     // 面板没有的字段不认（schema 改过名 / 白名单写错都能自愈）
     if (!(key in defaults) || !(key in rec)) continue;
-    const v = coerceOne(rec[key], defaults[key], opts.clamp?.[key], opts.allowed?.[key]);
+    const v = coerceScalar(rec[key], defaults[key], opts.clamp?.[key], opts.allowed?.[key]);
     if (v !== undefined) out[key] = v;
   }
   return out;
 }
 
-/** 单字段校验：不合格返回 undefined（调用方保留默认值） */
-function coerceOne(
+/**
+ * 单字段校验：不合格返回 undefined（调用方保留默认值）
+ *
+ * 对外导出：其它记忆层（如 AI 修图工作台）要复用同一份「按默认值类型校验 + 夹取 +
+ * 枚举过滤」的规则，不能再抄一份 —— 校验口径只留一处实现，改一次全都对（CS1）。
+ */
+export function coerceScalar(
   v: unknown,
   def: unknown,
   clampRange?: readonly [number, number],

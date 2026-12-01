@@ -13,9 +13,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  REMEMBERED_FIELDS,
   TOOL_PARAMS_KEY,
   TOOL_PARAMS_VERSION,
   clearToolParams,
+  coerceScalar,
   differsFromDefaults,
   loadToolParams,
   normalizeToolParams,
@@ -130,4 +132,105 @@ test("全是默认值 → 判定为「没调过」（不落记录）", () => {
   assert.equal(differsFromDefaults("local_beauty", { ...BEAUTY_DEFAULTS, texture: 70 }, BEAUTY_DEFAULTS), true);
   // 白名单外的字段变了也不算「调过」（肤色永远回默认，不该触发落盘）
   assert.equal(differsFromDefaults("local_beauty", { ...BEAUTY_DEFAULTS, skin: "fair" }, BEAUTY_DEFAULTS), false);
+});
+
+// ─────────────────────────────────────────────────────────────────────
+// 新增白名单：图库缩略图尺寸 / 分类匹配度 / AI 工作台
+// ─────────────────────────────────────────────────────────────────────
+
+const GRID_DEFAULTS = { cellSize: 160, gap: 8 };
+const CATEGORY_DEFAULTS = { match: 70, mode: "ai" };
+const WORKBENCH_DEFAULTS = {
+  strength: 50,
+  renderSteps: 20,
+  prompt: "a cat",
+  outputDir: "/tmp/out",
+};
+
+test("图库三处缩略图尺寸各自一桶，互不干扰", () => {
+  // 用户明确要求收藏页 / 人物页可以与主图库分开调，所以同名字段必须分桶存
+  const s = mkStorage();
+  saveToolParams("grid_photo", { cellSize: 120 }, s);
+  saveToolParams("grid_person", { cellSize: 200 }, s);
+  saveToolParams("grid_collection", { cellSize: 260 }, s);
+  assert.equal(loadToolParams("grid_photo", GRID_DEFAULTS, {}, s).cellSize, 120);
+  assert.equal(loadToolParams("grid_person", GRID_DEFAULTS, {}, s).cellSize, 200);
+  assert.equal(loadToolParams("grid_collection", GRID_DEFAULTS, {}, s).cellSize, 260);
+});
+
+test("cellSize 越界按 clamp 夹取", () => {
+  const s = mkStorage();
+  saveToolParams("grid_photo", { cellSize: 9999 }, s);
+  const opts = { clamp: { cellSize: [80, 320] as const } };
+  assert.equal(loadToolParams("grid_photo", GRID_DEFAULTS, opts, s).cellSize, 320);
+});
+
+test("分类匹配度存非数字 → 回默认值", () => {
+  assert.equal(normalizeToolParams("category_match", { match: "abc" }, CATEGORY_DEFAULTS).match, 70);
+});
+
+test("AI 工作台只记强度与步数，prompt / 输出目录不落盘", () => {
+  const s = mkStorage();
+  saveToolParams(
+    "workbench_ai",
+    { strength: 80, renderSteps: 8, prompt: "a dog", outputDir: "/tmp/x" },
+    s,
+  );
+  const blob = JSON.parse(s.dump()[TOOL_PARAMS_KEY]);
+  assert.deepEqual(blob.tools.workbench_ai, { strength: 80, renderSteps: 8 }, "prompt / outputDir 不许落盘");
+  // 读回也不该凭空多出这两个字段
+  const got = loadToolParams("workbench_ai", WORKBENCH_DEFAULTS, {}, s);
+  assert.equal(got.strength, 80);
+  assert.equal(got.renderSteps, 8);
+});
+
+test("coerceScalar：数字夹取 / 布尔类型不符 → undefined / 字符串按 allowed 过滤", () => {
+  // 数字：范围内原样、越界夹到边界
+  assert.equal(coerceScalar(150, 160), 150);
+  assert.equal(coerceScalar(9999, 160, [80, 320]), 320);
+  assert.equal(coerceScalar(-5, 160, [80, 320]), 80);
+  // 数字：类型不对或非有限数 → undefined
+  assert.equal(coerceScalar("150", 160), undefined);
+  assert.equal(coerceScalar(Number.NaN, 160), undefined);
+  // 布尔：类型不符一律 undefined
+  assert.equal(coerceScalar(true, false), true);
+  assert.equal(coerceScalar(1, false), undefined);
+  assert.equal(coerceScalar("true", false), undefined);
+  // 字符串：命中 allowed 保留，未命中 undefined，空串 undefined
+  assert.equal(coerceScalar("0.5", "0.2", undefined, ["0", "0.2", "0.5"]), "0.5");
+  assert.equal(coerceScalar("0.9", "0.2", undefined, ["0", "0.2", "0.5"]), undefined);
+  assert.equal(coerceScalar("", "0.2"), undefined);
+});
+
+test("白名单字段名必须在默认对象里存在（防字段名漂移）", () => {
+  // 白名单写错字段名不会报错，只会静悄悄地永不生效；这张表把「默认对象」也钉住
+  const table: { toolId: string; defaults: Record<string, unknown> }[] = [
+    { toolId: "auto_grade", defaults: { strength: 50 } },
+    {
+      toolId: "film_sim",
+      defaults: { lut: "kodak", strength: 50, look: "classic", grade: "warm", gradeStrength: 50, grain: 10, vignette: 10 },
+    },
+    { toolId: "color_transfer", defaults: { strength: 50 } },
+    { toolId: "face_reshape", defaults: { slim: "0.15", eyes: "0.2", eyeBright: 10, nose: 0 } },
+    { toolId: "local_beauty", defaults: { level: "0.6", texture: 35 } },
+    { toolId: "smart_edit", defaults: { renderSteps: 20, upsampleScale: 2 } },
+    { toolId: "grid_photo", defaults: { cellSize: 160 } },
+    { toolId: "grid_person", defaults: { cellSize: 160 } },
+    { toolId: "grid_collection", defaults: { cellSize: 160 } },
+    { toolId: "category_match", defaults: { match: 70 } },
+    { toolId: "workbench_ai", defaults: { strength: 50, renderSteps: 20 } },
+  ];
+  // 每个桶都要在这张表里被覆盖到，否则新增桶会漏测
+  assert.deepEqual(
+    table.map((r) => r.toolId).sort(),
+    Object.keys(REMEMBERED_FIELDS).sort(),
+    "白名单里的每个桶都必须在这张表里有默认值",
+  );
+  for (const { toolId, defaults } of table) {
+    const fields = REMEMBERED_FIELDS[toolId] ?? [];
+    assert.ok(fields.length > 0, `${toolId} 白名单不该为空`);
+    for (const key of fields) {
+      assert.ok(key in defaults, `${toolId}.${key} 在默认对象里不存在（字段名漂移）`);
+    }
+  }
 });
