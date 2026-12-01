@@ -18,6 +18,15 @@
     云端步一律摘掉并记入 `dropped` / `warnings`，让用户明确知道「预览里没有这一步」。
   - 本机资源未就绪的步由 `recipecatalog.drop_unready` 摘掉（复用既有降级策略，缺资源不整单失败）。
   - 可读错误一律抛 `PreviewError`（接口层转 HTTP 400），不向接口层抛裸异常栈。
+
+两种分辨率口径（`maxEdge`，输出侧的长边上限）：
+  - **默认口径 `1280`**：滑杆级交互口径。一次拖滑杆会连发十几次请求，长边 1280 的
+    data URL 只有几十~上百 KB，过桥（IPC）快、前端 LRU 也扛得住。缺省/非法值一律回落它。
+  - **原图分辨率口径 `0`**：`maxEdge <= 0` 表示**完全不缩放**，直接按原尺寸输出 JPEG。
+    留给「用户显式要求看清真实细节」的场合（100% 放大开关、局部细节确认）。
+    代价是单张 data URL 会到几 MB，因此**前端必须自己控制触发频率**——这个口径
+    不是给滑杆拖动用的，服务层不替调用方做频率限制。
+  两种口径只影响**输出缩放**；算子执行分辨率两种都是原分辨率（见下文），两者不是一回事。
 """
 from __future__ import annotations
 
@@ -44,11 +53,14 @@ class PreviewError(ValueError):
 
 
 def _clamp_edge(raw: Any) -> int:
-    """maxEdge 夹到 [320, 2048]；缺失或非法值回落 1280（滑杆预览统一档位）。"""
+    """maxEdge 三支语义：缺失/非法 → 1280；`<= 0` → 0（原图不缩放）；其它 → 夹到 [320, 2048]。"""
     try:
         v = int(raw)
     except (TypeError, ValueError):
         return MAX_EDGE_DEFAULT
+    # 0/负数 = 显式声明「按原图分辨率输出」，不能被 320 下限或 2048 上限夹住。
+    if v <= 0:
+        return 0
     return max(MAX_EDGE_MIN, min(MAX_EDGE_MAX, v))
 
 
@@ -141,7 +153,12 @@ def _step_warnings(events: List[Dict[str, Any]]) -> List[str]:
 
 
 def _fit_long_edge(img: Image.Image, max_edge: int) -> Image.Image:
-    """长边缩到 max_edge（只缩不放）：预览放大只会更慢更糊，且不增加信息。"""
+    """长边缩到 max_edge（只缩不放）：预览放大只会更慢更糊，且不增加信息。
+
+    `max_edge <= 0` = 原图分辨率口径，原样返回（连一次 resize 都不做）。
+    """
+    if max_edge <= 0:
+        return img
     w, h = img.size
     m = max(w, h)
     if m <= max_edge:
@@ -188,6 +205,11 @@ def render(
     `_MIN_FACE_PX=48` 判的是脸宽像素，不是占图比例。预览先缩到 1280 会让
     原本合格的脸掉到闸门以下，被静默跳过 → 表现为「形变/磨皮在预览里不起作用」。
     性能由「摘掉重模型步」和前端防抖/LRU 兜住，不能动执行分辨率。
+
+    两种分辨率口径（`max_edge` 只决定**输出缩放**，与上面的执行分辨率无关）：
+      - `None` / 缺省 / 非法 → `MAX_EDGE_DEFAULT`(1280)：滑杆级交互口径，快、data URL 小。
+      - `<= 0`（前端传 0）→ 不缩放，按原图尺寸输出 JPEG：用户显式要求看清真实细节时用。
+        单张 data URL 会到几 MB，**前端必须自己控制触发频率**，别挂在滑杆 input 上。
     """
     t0 = time.perf_counter()
     src_path = str(path or "").strip()
@@ -196,7 +218,9 @@ def render(
     edge = _clamp_edge(max_edge)
     log(
         f"预览开始 path={src_path} recipe={recipe_id or '-'} "
-        f"plan={'yes' if plan is not None else 'no'} maxEdge={edge}"
+        f"plan={'yes' if plan is not None else 'no'} "
+        # maxEdge=0 打日志时写成 full，避免排障时把「原图口径」误读成「宽度 0」
+        f"maxEdge={'full' if edge <= 0 else edge}"
     )
 
     src = _load_source(src_path)

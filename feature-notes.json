@@ -8891,7 +8891,7 @@
     {
       "id": "FEAT-225",
       "name": "工作台对比框支持「原图 / 对比 / 效果」整幅切换（分辨率不变）",
-      "status": "done",
+      "status": "reverted",
       "date": "2026-11-27",
       "created_at": "2026-11-30T15:11:52.060Z",
       "updated_at": "2026-11-30T15:11:52.060Z",
@@ -8902,7 +8902,8 @@
         "收敛规则": "无效果图时 availableModes 只给 origin、clampMode 一律回落 origin（残留 effect 会让画面整块空白）；有效果图时非法值回落默认档 split。",
         "组件": "WorkbenchCompare.vue 新增受控 prop mode（默认 split）+ emit update:mode；activeMode 由 clampMode 派生，竖线可见性/ew-resize 光标/applyX/startSplit/onDividerDown/键盘左右键/效果层 clipPath 全部只在 split 生效；缩放（Ctrl+滚轮、− 100% ＋）三种模式都保留。分段控件为 role=group + aria-pressed + disabled（无效果图时只有「原图」可点），@pointerdown.stop @wheel.stop 防止点按钮被当成拖线。",
         "页面": "AiWorkbench.vue 新增 cmpMode ref + cmpActive（同源 clamp）+ compareHint computed 接管底部说明文案；v-model:mode 绑定；切照片不重置模式（切到无效果图的照片由 clampMode 兜住）。",
-        "刻意不做": "不新增后端调用、不改 useWorkbenchPreview / preview.py / Rust、不改 maxEdge（仍 1280）、不改工作集/导出/相册导入。"
+        "刻意不做": "不新增后端调用、不改 useWorkbenchPreview / preview.py / Rust、不改 maxEdge（仍 1280）、不改工作集/导出/相册导入。",
+        "撤掉（2026-12-01，用户要求）": "用户原话「去掉这个原图对比效果 只要原样即可」—— 三颗分段按钮被否，对比框恢复「只有拖动竖线」。已删除 utils/compareMode.ts 与 compareMode.test.ts；WorkbenchCompare.vue 的 mode prop / update:mode emit / activeMode / isSplit / modeOptions / .wbc-modes 控件与样式全部移除，判定回到只用 hasSplit；AiWorkbench.vue 的 cmpMode / cmpActive / compareHint 与 v-model:mode 一并移除，.cmp-hint 恢复原来的嵌套三元。组件文件头注释已写明「不要再把整图切换加回来」，防止以后又重做。"
       },
       "highlights": [
         "分辨率零改动：本次只换「显示哪一层」，预览链路与 maxEdge 1280 一行未动，无新增请求。",
@@ -9066,7 +9067,56 @@
         "AI 匹配度",
         "SchemaForm"
       ]
+    },
+    {
+      "id": "FEAT-229",
+      "name": "工作台即时预览支持原图分辨率开关（默认 1280）+ 撤掉对比框整图切换",
+      "status": "done",
+      "date": "2026-12-01",
+      "module": "src/views/AiWorkbench.vue、src/composables/useWorkbenchPreview.ts、src/components/workshop/ai/WorkbenchCompare.vue；删除 src/utils/compareMode.ts、src/utils/compareMode.test.ts",
+      "purpose": "用户原话「去掉这个原图对比效果 只要原样即可，我说的原图是指的即时预览支持原图渲染后的效果而不只是支持 1280p」。两件事：① 上一版加的「原图 / 对比 / 效果」三段切换被否掉，对比框恢复成只有一根可拖的竖线；② 即时预览要能按原图分辨率出图，加开关，默认关 = 仍走 1280。",
+      "implementation": {
+        "删掉的模式概念": "整文件删除 utils/compareMode.ts 与 compareMode.test.ts（10 项测试随之消失）。WorkbenchCompare.vue 移除 mode prop / update:mode emit / activeMode / isSplit / modeOptions / availableModes·clampMode·COMPARE_MODES·modeTag import / 整块 .wbc-modes 分段控件与样式；.split 类、ew-resize 光标、applyX/startSplit/onDividerDown、方向键、after 层 v-if 与 clipPath、.wbc-div 的 v-if、role=slider 与三个 aria-value 全部回到「只看 hasSplit」。角标恢复两枚（原图 / 效果）。",
+        "保留不动": "FEAT-181 的缩放（Ctrl+滚轮以光标为锚点、− 100% ＋ 三键、白线反向缩放 --z 抵消）一行未改；放大后拖画面=平移、拖白线=对比的分工也不变。",
+        "防止回退": "组件文件头注释换成「只做竖线分割，不要再加整图切换 —— 整图切换曾被加过又按用户要求撤掉」，把结论写进代码而不是只写在提交信息里。",
+        "页面侧": "AiWorkbench.vue 删 cmpMode / cmpActive / compareHint 与 v-model:mode；.cmp-hint 恢复原来的嵌套三元（viewerZoom>1 说平移、否则说拖竖线、无效果图说点胶片条）。",
+        "原图分辨率开关": "previewFullRes = ref(false) 默认关。落在 .cmp-cap 的 .cmp-right 里、「即时预览」label 右边，同一 label.pv-toggle 样式，文案「原图分辨率」，title「改用原图尺寸重算预览（更清晰，但更慢、占用内存更多）」；v-if=wb.engine!=='ai' + :disabled=!previewOn（关掉预览就没有请求可放大，顺带用 :has(input:disabled) 整行淡出）。",
+        "请求侧": "previewReq 的两条分支（plan / recipeId+paramsOverride）都带上 maxEdge: previewFullRes ? 0 : undefined。约定 0 = 原图分辨率、undefined = 默认 1280。useWorkbenchPreview 抽出 maxEdgeOf()，用 ?? 而不是 || —— 0 是有意义的值，|| 会把它悄悄改回 1280，开关就变成假的。缓存键同样带归一化后的 maxEdge，两档不会互相命中。",
+        "尺寸回传": "useWorkbenchPreview 新增 size ref：dispatch 成功时存 res.width，命中缓存时从同一 key 的 sizeCache 还原（data URL 本身没有尺寸），reset() 清 0。previewNote 由写死的「即时预览 · 1280px」改成按实际宽度显示，size 未知时回落「即时预览」。",
+        "边界": "只改前端。preview.py / Rust / op_catalog.json 未动（maxEdge=0 的 Python 侧语义由并行的另一条分支实现）；工作集 / 导出 / 相册导入未动。"
+      },
+      "highlights": [
+        "开关是真的接到请求上：浏览器级实测 ai_preview 收到的 maxEdge 默认 1280、打开后是 0（不是被 ?? 兜回 1280），关回去后不再产生 0 请求。",
+        "底部标注变成真实尺寸徽标：默认显示「即时预览 · 1280px」，打开后显示「即时预览 · 4000px」（实测），用户不用猜开关有没有生效。",
+        "模式代码彻底清干净：全仓 grep compareMode / COMPARE_MODES / clampMode / cmpMode 零命中，组件里连「mode」这个词都不再出现。",
+        "26 条浏览器断言全过：三段控件不存在、竖线可拖（pos 52→63）、角标两枚、role=slider 三个 aria-value 齐全、hint 回到原文案、开关默认关 / 置灰 / 文案 / title / 请求参数 / 标注尺寸全对，无 pageerror 与 console error。"
+      ],
+      "tests": [
+        "node --experimental-strip-types --experimental-test-isolation=none --test \"src/utils/*.test.ts\" → tests 372 / pass 372 / fail 0（compareMode.test.ts 已删，其 10 项随之消失）",
+        "npx vue-tsc --noEmit → exit 0",
+        "npx vite build → ✓ built in 2.28s，exit 0",
+        "node _verify_compare_revert.cjs（真实 Edge + vite dev，26 条断言）→ PASS 26 / FAIL 0，VERIFY OK；截图 _cmp_revert.png / _cmp_fullres_on.png"
+      ],
+      "related_files": [
+        "src/views/AiWorkbench.vue",
+        "src/composables/useWorkbenchPreview.ts",
+        "src/components/workshop/ai/WorkbenchCompare.vue",
+        "src/utils/previewCache.ts"
+      ],
+      "keywords": [
+        "即时预览",
+        "原图分辨率",
+        "maxEdge",
+        "1280",
+        "previewFullRes",
+        "对比框",
+        "竖线",
+        "撤销整图切换",
+        "compareMode",
+        "WorkbenchCompare",
+        "工作台"
+      ]
     }
   ],
-  "updated": "2026-12-01T10:22:41.060Z"
+  "updated": "2026-12-01T13:05:00.000Z"
 }

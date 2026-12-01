@@ -51,7 +51,6 @@ import WorkbenchTune from "../components/workshop/ai/WorkbenchTune.vue";
 import WorkbenchFilmstrip from "../components/workshop/ai/WorkbenchFilmstrip.vue";
 import WorkbenchGrid from "../components/workshop/ai/WorkbenchGrid.vue";
 import { pickPhotos, pickDirectory } from "../composables/useOpenDialog";
-import { clampMode, type CompareMode } from "../utils/compareMode";
 import { opById } from "../utils/toolCatalog";
 import { useWorkbenchStore, type WbEngine } from "../stores/workbench";
 import { useWorkshopUiStore } from "../stores/workshopUi";
@@ -211,6 +210,14 @@ const currentVerdict = computed(() => {
 
 /* ---------------- 即时预览（本机算子才开） ---------------- */
 const previewOn = ref(true);
+/**
+ * 预览是否按**原图分辨率**算（默认关 = 长边 1280，速度与内存都友好）。
+ * 为什么要这个开关：1280px 在缩略/适应窗口下够看，但用户想在对比框里放大看
+ * 皮肤细节、发丝、噪点时，预览本身已经被缩到 1280 就永远看不出全量出片的真实效果。
+ * 默认关是因为原图分辨率会按原图尺寸重算（24MP 一张预览几百毫秒到几秒、
+ * 且解码后内存翻十倍），只该在用户明确要看细节时打开。
+ */
+const previewFullRes = ref(false);
 
 /**
  * 本次出片的参数载体（预览 / 样片 / 全量共用一处，避免三处各拼一份）：
@@ -247,9 +254,12 @@ const previewReq = computed(() => {
   const opts = editOptions.value;
   // 所有步都不处理 → 没有可执行计划，交给空态而不是让后端报「计划为空」
   if ("plan" in opts && !opts.plan.steps.length) return null;
-  // 预览只跑本机算子，`steps`（文生图步数）在预览链路里没有消费者，不往请求里塞
-  if ("plan" in opts) return { path: p, plan: opts.plan };
-  return { path: p, recipeId: opts.recipeId, paramsOverride: opts.paramsOverride };
+  // 预览只跑本机算子，`steps`（文生图步数）在预览链路里没有消费者，不往请求里塞。
+  // `maxEdge`：0 = 原图分辨率，undefined = 走默认长边 1280（见 useWorkbenchPreview）。
+  // 两条分支都要带上，否则「配方 + 覆盖参数」分支打开开关后仍是 1280。
+  const maxEdge = previewFullRes.value ? 0 : undefined;
+  if ("plan" in opts) return { path: p, plan: opts.plan, maxEdge };
+  return { path: p, recipeId: opts.recipeId, paramsOverride: opts.paramsOverride, maxEdge };
 });
 
 /** 产物图（批量跑出来的） */
@@ -265,25 +275,6 @@ const afterSrc = computed(() => {
 const slider = ref(52);
 /** 对比框当前缩放倍率（1 = 适应窗口）；只用于说明文案，缩放状态在组件内 */
 const viewerZoom = ref(1);
-/**
- * 对比框显示模式（原图 / 对比 / 效果）。
- * 为什么放在页面而不是组件里：底部说明文案也依赖它，两处必须读同一个值。
- * 切照片**不重置**——用户选了「效果」就一直按效果看下去；切到没出片的照片时
- * `clampMode` 自己会兜成 origin，页面不用额外处理。
- */
-const cmpMode = ref<CompareMode>("split");
-/** 实际生效的模式（与组件内 `activeMode` 同源，避免控件与文案各说各话） */
-const cmpActive = computed(() => clampMode(cmpMode.value, Boolean(afterSrc.value)));
-
-/** 底部说明：按模式分句，跟分段控件说的是同一件事 */
-const compareHint = computed(() => {
-  if (!afterSrc.value) return "点胶片条切换对比对象";
-  if (cmpActive.value === "origin") return "当前显示原图 · 可切到「效果」查看修改";
-  if (cmpActive.value === "effect") return "当前显示效果 · 可切到「对比」拖竖线";
-  return viewerZoom.value > 1
-    ? "拖动平移 · 拖白线对比 · Ctrl+滚轮缩放"
-    : "拖动竖线对比 · Ctrl+滚轮缩放";
-});
 
 /* ---------------- 入口：带入照片 ---------------- */
 /**
@@ -852,7 +843,11 @@ function setMode(m: WbEngine) {
 
 const previewNote = computed(() => {
   if (!afterSrc.value) return "";
-  return wb.engine !== "ai" && previewOn.value && preview.src.value ? "即时预览 · 1280px" : "";
+  if (!(wb.engine !== "ai" && previewOn.value && preview.src.value)) return "";
+  // 标实际尺寸而不是写死 1280：打开「原图分辨率」后这里会变成原图宽度，
+  // 用户一眼就能确认开关真的生效了。`size` 未知（缓存命中/刚 reset）时只写「即时预览」。
+  const w = preview.size.value;
+  return w > 0 ? `即时预览 · ${w}px` : "即时预览";
 });
 </script>
 
@@ -1020,7 +1015,6 @@ const previewNote = computed(() => {
               <WorkbenchCompare
                 v-model:pos="slider"
                 v-model:zoom="viewerZoom"
-                v-model:mode="cmpMode"
                 :before-src="beforeSrc"
                 :after-src="afterSrc"
                 :aspect="aspect"
@@ -1035,7 +1029,15 @@ const previewNote = computed(() => {
               <span v-if="currentVerdict" class="cmp-verdict" :class="currentVerdict.verdict">
                 {{ verdictLabel(currentVerdict) }}
               </span>
-              <span class="cmp-hint">{{ compareHint }}</span>
+              <span class="cmp-hint">
+                {{
+                  afterSrc
+                    ? viewerZoom > 1
+                      ? "拖动平移 · 拖白线对比 · Ctrl+滚轮缩放"
+                      : "拖动竖线对比 · Ctrl+滚轮缩放"
+                    : "点胶片条切换对比对象"
+                }}
+              </span>
               <span class="cmp-right">
                 <label
                   v-if="wb.engine !== 'ai'"
@@ -1044,6 +1046,16 @@ const previewNote = computed(() => {
                 >
                   <input v-model="previewOn" type="checkbox" />
                   即时预览
+                </label>
+                <!-- 原图分辨率：只在「即时预览」打开时有意义（关掉预览就没有请求可放大），
+                     所以一并置灰，而不是让它看起来能点却什么也不发生。 -->
+                <label
+                  v-if="wb.engine !== 'ai'"
+                  class="pv-toggle"
+                  title="改用原图尺寸重算预览（更清晰，但更慢、占用内存更多）"
+                >
+                  <input v-model="previewFullRes" type="checkbox" :disabled="!previewOn" />
+                  原图分辨率
                 </label>
                 <span
                   v-if="preview.dropped.value.length"
@@ -1899,6 +1911,11 @@ const previewNote = computed(() => {
   accent-color: var(--c-accent);
   width: 12px;
   height: 12px;
+}
+/* 「即时预览」关掉时「原图分辨率」无处可施：整行淡出，免得看着能点却没反应 */
+.pv-toggle:has(input:disabled) {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 .pv-warn {
   font-size: 10px;

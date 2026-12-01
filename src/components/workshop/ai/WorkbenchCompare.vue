@@ -18,28 +18,15 @@
  * 缩放、放大后拖动平移；缩小到 100%（适应窗口）时拖画面仍是拉对比线，放大后
  * 改由白线自己的热区接管（`@pointerdown.stop`），两者不打架。
  *
- * ## 显示模式（原图 / 对比 / 效果）
- * 竖线分割只能比「线两侧」，用户想整体确认有没有修过头时没法一眼看全幅。
- * 于是加一盘分段控件切 `origin` / `split` / `effect` 三种**显示**模式：
- * **只换显示哪一层，不换分辨率**（预览仍按既有的长边 1280px 出图，不新增档位），
- * 也不触发任何重新计算/请求。
- *
- * 为什么「哪层可见 / 竖线可用 / 光标 / 角标」全部从 `activeMode` 派生：
- * 这些判定必须互相自洽。散落成多个 `if` 时，最容易出现「控件显示在效果模式、
- * 画面却还留着竖线」这类自相矛盾；收敛到一处 `clampMode` 就不会。
- * `clampMode` 还兜住「切到一张还没出片的照片」——那边只允许 `origin`，
- * 否则残留的 `effect` 会把中间那块刷成空白。
+ * ## 只做竖线分割，不要再加整图切换
+ * 曾经加过一盘「原图 / 对比 / 效果」分段控件（整幅只显示某一层），用户看了一眼
+ * 就否掉了 —— 对比框要的就是「一条能拖的竖线」。所以**不要再把整图切换加回来**：
+ * 想确认有没有修过头，放大（FEAT-181 的 Ctrl+滚轮）看局部即可。
+ * 下面所有判定都只从 `hasSplit` 派生，不留任何「模式」概念。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 import { useImageZoom } from "../../../composables/useImageZoom";
-import {
-  availableModes,
-  clampMode,
-  COMPARE_MODES,
-  modeTag,
-  type CompareMode,
-} from "../../../utils/compareMode";
 
 const props = withDefaults(
   defineProps<{
@@ -56,16 +43,13 @@ const props = withDefaults(
     previewing?: boolean;
     /** 右下角小标注（如「预览 1280px」） */
     previewNote?: string;
-    /** 显示模式（受控；非法值由 clampMode 收敛，组件不自己存状态） */
-    mode?: CompareMode;
   }>(),
-  { afterSrc: "", aspect: 16 / 9, zoom: 1, previewing: false, previewNote: "", mode: "split" },
+  { afterSrc: "", aspect: 16 / 9, zoom: 1, previewing: false, previewNote: "" },
 );
 
 const emit = defineEmits<{
   "update:pos": [value: number];
   "update:zoom": [value: number];
-  "update:mode": [value: CompareMode];
 }>();
 
 const frame = ref<HTMLElement | null>(null);
@@ -74,14 +58,6 @@ const box = ref<HTMLElement | null>(null);
 const boxSize = ref({ w: 0, h: 0 });
 
 const hasSplit = computed(() => Boolean(props.afterSrc));
-
-/** 实际生效的模式：没效果图时一定是 origin，有的话按用户选择（非法值回落 split） */
-const activeMode = computed<CompareMode>(() => clampMode(props.mode, hasSplit.value));
-const isSplit = computed(() => activeMode.value === "split");
-/** 无效果图时只有「原图」可点；按钮表与顺序都来自 `COMPARE_MODES` */
-const modeOptions = computed(() =>
-  COMPARE_MODES.map((o) => ({ ...o, enabled: availableModes(hasSplit.value).includes(o.value) })),
-);
 
 /* ---------------- 缩放 / 平移（与图像预览共用） ---------------- */
 const {
@@ -148,8 +124,7 @@ function applyX(clientX: number): void {
 }
 
 function startSplit(e: PointerEvent): void {
-  // 只有「对比」模式才拖线：原图/效果模式下整幅拖动不应该改 pos
-  if (!hasSplit.value || !isSplit.value) return;
+  if (!hasSplit.value) return;
   splitDragging = true;
   frame.value?.setPointerCapture?.(e.pointerId);
   applyX(e.clientX);
@@ -163,7 +138,7 @@ function onDividerDown(e: PointerEvent): void {
 
 function onPointerDown(e: PointerEvent): void {
   if (e.button !== 0) return;
-  // 放大后：拖任意处 = 平移（三种模式都保留）；拖白线 = 对比（白线自己 stop 了）
+  // 放大后：拖任意处 = 平移；拖白线 = 对比（白线自己 stop 了）
   if (scale.value > 1) {
     onDragStart(e);
     return;
@@ -215,7 +190,7 @@ onBeforeUnmount(() => {
 
 /** 键盘替代路径：拉不开时用方向键也能比 */
 function onKey(e: KeyboardEvent): void {
-  if (!hasSplit.value || !isSplit.value) return;
+  if (!hasSplit.value) return;
   const step = e.shiftKey ? 10 : 1;
   if (e.key === "ArrowLeft") {
     emit("update:pos", Math.max(0, props.pos - step));
@@ -237,16 +212,16 @@ function onKey(e: KeyboardEvent): void {
     ref="frame"
     class="wbc"
     :class="{
-      split: hasSplit && isSplit && scale === 1,
+      split: hasSplit && scale === 1,
       pannable: scale > 1,
       panning: zoomDragging,
     }"
-    :tabindex="hasSplit && isSplit ? 0 : -1"
-    :role="isSplit ? 'slider' : 'group'"
+    :tabindex="hasSplit ? 0 : -1"
+    role="slider"
     aria-label="前后对比"
-    :aria-valuenow="isSplit ? pos : undefined"
-    :aria-valuemin="isSplit ? 0 : undefined"
-    :aria-valuemax="isSplit ? 100 : undefined"
+    :aria-valuenow="pos"
+    aria-valuemin="0"
+    aria-valuemax="100"
     @pointerdown="onPointerDown"
     @pointermove="onPointerMove"
     @pointerup="onPointerUp"
@@ -256,17 +231,16 @@ function onKey(e: KeyboardEvent): void {
   >
     <div ref="box" class="wbc-box" :style="boxStyle">
       <img class="wbc-img before" :src="beforeSrc" alt="原图" draggable="false" />
-      <!-- 原图模式整幅不给效果层；只有对比模式才按 pos 裁一刀 -->
       <img
-        v-if="hasSplit && activeMode !== 'origin'"
+        v-if="hasSplit"
         class="wbc-img after"
         :src="afterSrc"
         alt="效果"
         draggable="false"
-        :style="isSplit ? { clipPath: `inset(0 0 0 ${pos}%)` } : undefined"
+        :style="{ clipPath: `inset(0 0 0 ${pos}%)` }"
       />
       <span
-        v-if="hasSplit && isSplit"
+        v-if="hasSplit"
         class="wbc-div"
         :style="{ left: `${pos}%` }"
         @pointerdown.stop="onDividerDown"
@@ -275,36 +249,10 @@ function onKey(e: KeyboardEvent): void {
       </span>
     </div>
 
-    <!-- 对比模式沿用左右两个角标；整图模式只留一个，文案由 modeTag 给 -->
-    <span class="wbc-tag l">{{ modeTag(activeMode, hasSplit) }}</span>
-    <span v-if="isSplit" class="wbc-tag r">效果</span>
-    <span v-if="!hasSplit" class="wbc-empty"><slot name="empty">尚未出片</slot></span>
+    <span class="wbc-tag l">原图</span>
+    <span v-if="hasSplit" class="wbc-tag r">效果</span>
+    <span v-else class="wbc-empty"><slot name="empty">尚未出片</slot></span>
     <span v-if="previewing" class="wbc-busy">预览中…</span>
-
-    <!-- 显示模式分段控件（摆在缩放工具条上方，同一条浮层视觉）
-         pointerdown/wheel 必须 stop：否则点按钮会被画布当成「开始拖对比线」 -->
-    <div
-      v-if="beforeSrc"
-      class="wbc-modes"
-      role="group"
-      aria-label="预览显示模式"
-      @pointerdown.stop
-      @wheel.stop
-    >
-      <button
-        v-for="o in modeOptions"
-        :key="o.value"
-        type="button"
-        class="wbc-mode"
-        :class="{ on: activeMode === o.value }"
-        :title="o.hint"
-        :aria-pressed="activeMode === o.value"
-        :disabled="!o.enabled"
-        @click.stop="emit('update:mode', o.value)"
-      >
-        {{ o.label }}
-      </button>
-    </div>
 
     <div v-if="beforeSrc" class="wbc-zoom" @pointerdown.stop @wheel.stop>
       <button
@@ -488,45 +436,6 @@ function onKey(e: KeyboardEvent): void {
   font-size: 9.5px;
   color: rgba(255, 255, 255, 0.72);
   background: rgba(10, 9, 13, 0.55);
-}
-
-/* 显示模式分段控件：与缩放条同一列浮层，压在它上面。
-   配色沿用本文件既有的写死浅色 —— 舞台始终是黑底，跟主题 `--fg` 会在浅色主题下消失。 */
-.wbc-modes {
-  position: absolute;
-  left: 10px;
-  bottom: 40px;
-  z-index: 2;
-  display: flex;
-  gap: 1px;
-  padding: 2px 3px;
-  border-radius: var(--r-pill);
-  background: rgba(10, 9, 13, 0.66);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
-}
-.wbc-mode {
-  height: 20px;
-  padding: 0 8px;
-  border: none;
-  border-radius: var(--r-pill);
-  background: none;
-  color: rgba(255, 255, 255, 0.72);
-  font-size: 10px;
-  line-height: 1;
-  cursor: pointer;
-}
-.wbc-mode:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.12);
-  color: #fff;
-}
-.wbc-mode.on {
-  color: #f2d79b;
-  background: rgba(242, 215, 155, 0.16);
-  box-shadow: inset 0 0 0 1px rgba(242, 215, 155, 0.45);
-}
-.wbc-mode:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
 }
 
 /* 缩放工具条：100% = 适应窗口；点百分比复原 */

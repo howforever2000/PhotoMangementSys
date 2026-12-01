@@ -214,3 +214,4 @@ pip-unpack-*/
 
 # FEAT-219 调色实验产物（lab/ 下的对比图、metrics 等评测输出，体积大可重建，不入库）
 /lab/
+.pi-isolation/
