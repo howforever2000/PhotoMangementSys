@@ -1215,6 +1215,17 @@ fn check_installer_size(path: &Path, size: u64) -> Result<(), String> {
     Ok(())
 }
 
+/// 构造延迟启动安装包的 cmd 命令行原文（`install_update` 与单测共用）
+///
+/// 为什么单独一个函数：这行字符串的**形状**就是 BUG-2026-1201-001 的全部战场 ——
+/// `start` 的第一个参数必须是空的带引号标题（`""`），安装包路径必须整体带引号
+/// （下载目录在 `%LOCALAPPDATA%` 下含空格），两对引号缺一不可。抽成纯函数后，
+/// 单测能直接断言形状，不必真的拉起安装器。
+#[cfg(target_os = "windows")]
+fn build_install_cmd_string(installer: &str) -> String {
+    format!("ping -n 3 127.0.0.1 >nul & start \"\" \"{installer}\"")
+}
+
 /// 拉起安装程序并退出本进程
 ///
 /// 为什么要 `ping` 等 2 秒：NSIS 安装器会检测「应用是否在运行」，本进程不退它就弹
@@ -1273,13 +1284,23 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
         use std::process::Stdio;
+        // 命令行必须以「原文」交给 cmd（BUG-2026-1201-001）：
+        //
+        // `Command::args(["/C", &format!("... start \"\" \"{display}\"")])` 会让 Rust 按
+        // MSVCRT 规则给整段参数补引号、并把内部引号转义成 `\"`。**cmd.exe 不认 `\"`**，
+        // 剥掉外壳引号后 `\"\"` 和 `\"{display}\"` 的引号原样残留，`start` 的令牌被切碎
+        // —— 它把 `\` 当成了要启动的程序，用户侧弹「Windows 找不到 '\' 文件」，
+        // 安装器从未启动（2 秒延迟与应用退出照常发生，看起来就像「点安装就闪退」）。
+        //
+        // 修法：`raw_arg` 是逐字传递（`raw argument`），cmd 收到的就是上面拼好的那行
+        // 原文，`""`（空标题）与 `"C:\...\x y\setup.exe"` 由 cmd 自己解析。路径含引号
+        // 已在上面被拒绝，`&`/`|` 等元字符也进不了白名单文件名，此处拼接是安全的。
+        let line = build_install_cmd_string(&display);
         // 走 proc_cmd：发布版是 GUI 子系统（无控制台），裸 Command 会闪一个黑窗
         let mut cmd = crate::proc_cmd::command("cmd");
-        cmd.args([
-            "/C",
-            &format!("ping -n 3 127.0.0.1 >nul & start \"\" \"{display}\""),
-        ]);
+        cmd.raw_arg("/C").raw_arg(&line);
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         cmd.spawn().map_err(|e| format!("启动安装程序失败: {e}"))?;
         logger::log_info(&format!("[update] 启动安装包 {display}"));
@@ -1364,6 +1385,53 @@ mod tests {
                 "is_newer({latest:?}, {current:?}) 应为 {want}"
             );
         }
+    }
+
+    // ---------------- install_update 命令行（BUG-2026-1201-001 回归防线） ----------------
+
+    /// 命令串形状：空标题引号 + 带空格路径整体引号，一对都不能少
+    ///
+    /// `start` 的第一个带引号参数会被当成窗口标题，所以必须先给一个空的 `""`；
+    /// 路径含空格（`%LOCALAPPDATA%` 下几乎必然），不整体引起来会被 `start` 切碎。
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn install_cmd_string_shape() {
+        let line = build_install_cmd_string(r"C:\Users\a b\AppData\Local\PhotoManagementSys\updates\PhotoManagementSys_5.0.1_x64-setup.exe");
+        assert_eq!(
+            line,
+            r#"ping -n 3 127.0.0.1 >nul & start "" "C:\Users\a b\AppData\Local\PhotoManagementSys\updates\PhotoManagementSys_5.0.1_x64-setup.exe""#
+        );
+        // `start` 之后必须紧跟空标题引号（否则带空格路径的首段会被当成标题吞掉）
+        let after_start = line.split("start ").nth(1).expect("应含 start 段");
+        assert!(after_start.starts_with("\"\" "), "start 后必须是空标题引号: {after_start}");
+        // 安装包路径整体必须在一对引号内
+        assert!(line.ends_with(".exe\""), "路径必须以引号收尾: {line}");
+    }
+
+    /// 源码级断言：命令必须走 `raw_arg` 逐字传给 cmd，不得回到 `args()`
+    ///
+    /// 为什么钉源码而不是钉行为：`args()` 的引号转义发生在 Rust 标准库内部，
+    /// 单测拉真进程才能暴露（本项目已有同类先例——proc_cmd 的「全仓无裸 Command::new」
+    /// 源码断言）。这条测试防的是「有人把 raw_arg 改回 args()」的回归。
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn install_cmd_must_use_raw_arg() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("update.rs");
+        let text = std::fs::read_to_string(&path).expect("应能读取 update.rs 源码");
+        let install = text
+            .split("pub async fn install_update")
+            .nth(1)
+            .expect("应能定位 install_update 函数体");
+        assert!(
+            install.contains("cmd.raw_arg(\"/C\")"),
+            "install_update 必须用 raw_arg 原样传命令串（args() 的 \\\" 转义 cmd 不认）"
+        );
+        assert!(
+            !install.contains("cmd.args("),
+            "install_update 禁止改回 cmd.args()——会把命令串包进引号并转义成 \\\"，start 令牌错乱"
+        );
     }
 
     // ---------------- parse_api_release ----------------

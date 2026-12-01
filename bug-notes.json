@@ -6936,7 +6936,68 @@
       "fix": "男档不再折算白度（只去嫩红），白皙侧改降饱和；实测满幅白皙 dL +4.64、dC −1.29。",
       "updated_at": "2026-11-26T22:45:00+08:00",
       "fixed_at": "2026-11-26T22:45:00+08:00"
+    },
+    {
+      "id": "BUG-2026-1201-001",
+      "date": "2026-12-01",
+      "status": "resolved",
+      "title": "点「立即安装」弹「Windows 找不到 '\\' 文件」：args() 给 cmd 的整段参数包引号并把内部引号转义成 \\\"，cmd 不认该转义，start 令牌错乱",
+      "module": "src-tauri/src/update.rs::install_update（应用内更新·一键安装，FEAT-212）",
+      "symptom": [
+        "应用内「下载更新」完成后点「立即安装」，弹出「Windows 找不到 '\\' 文件。请确定拼写是否正确后再试一次……」",
+        "安装器从未启动；约 2 秒后应用照常退出（ping 延迟与 app.exit 时序都正常走了）",
+        "日志显示「[update] 启动安装包 C:\\Users\\...\\updates\\PhotoManagementSys_5.0.1_x64-setup.exe」，路径本身完全正确"
+      ],
+      "root_cause": {
+        "summary": "std::process::Command::args([\"/C\", \"ping ... & start \\\"\\\" \\\"<安装包>\\\"\"]) 按 MSVCRT 规则把整段参数再包一层引号、并把内部引号转义成 \\\"；而 cmd.exe 只认 ^ 和 \"，不认 \\\" —— 剥掉外壳引号后 \\\" 原样残留，start 的令牌被切碎：第一个令牌 \\ 被当成要启动的程序，于是弹「找不到 '\\'」。",
+        "detail": [
+          "铁证：路径本身没毛病（日志与 download.path 一致），坏在「怎么把命令行交给 cmd」这一步",
+          "std 文档明示：args()/arg() 的每段会被按 MSVCRT 规则转义拼接；raw_arg 是唯一逐字（raw）传递的通道",
+          "cmd 引号语义与 MSVCRT 完全不同：上一版实测（PowerShell .NET 复刻 args() 产物 '/C \"ping ... & echo [\\\"\\\"] [\\\"C:\\x y\\setup.exe\\\"]\"'），cmd 剥外壳引号后回显 [\\\"\\\"] [\\\"C:\\x y\\setup.exe\\\"] —— \\\" 字面残留、引号全没成对",
+          "为什么以前没暴露：app_data 目录名带空格时必现；仓库知识库条目写的是「含空格也不受影响」——作者的机器目录恰好无空格，手工测试没覆盖到，带空格真机一点就炸",
+          "链路：args() 整段加引号+\\\" 转义 → cmd 剥壳引号、\\\" 字面残留 → start 令牌错乱拿到 \\ → 弹「找不到 '\\'」，安装器从未启动"
+        ]
+      },
+      "evidence_log": [
+        "[修复前复现] PowerShell .NET 按旧串做 StartInfo.Arguments='/C \"ping -n 1 127.0.0.1 >nul & echo AFTER_START=[\\\"\\\"] [\\\"C:\\x y\\setup.exe\\\"]\"'：stdout=AFTER_START=[\\\"\\\"] [\\\"C:\\x y\\setup.exe\\\"]，cmd 把 \\\" 原样透传 —— 引号保护全部失效",
+        "[修复后复现] raw_arg 产物（/C ping -n 1 127.0.0.1 >nul & start \"\" /B cmd /C copy /y NUL \"<tmp>\\raw-ok.txt\"）exit=0、标记文件生成；args() 产物（同串包引号+\\\" 转义）exit=1、动作未发生",
+        "cargo test --lib update::：12 用例 11 通过 1 忽略（live 网络自测），含新增 install_cmd_string_shape / install_cmd_must_use_raw_arg",
+        "知识库 .dsh/knowledge/update-checker.md 旧条目声称「安装包路径含空格也不受影响」，本次实测推翻（app_data 目录名带空格 = 本 bug 必现条件）"
+      ],
+      "solution": {
+        "summary": "命令行改用 CommandExt::raw_arg 以「原文」逐字传给 cmd；命令串拼装抽成纯函数 build_install_cmd_string 供单测断言形状。",
+        "steps": [
+          "update.rs：新增 #[cfg(windows)] build_install_cmd_string(installer) → \"ping -n 3 127.0.0.1 >nul & start \\\"\\\" \\\"<installer>\\\"\"",
+          "install_update：cmd.args([\"/C\", line]) → cmd.raw_arg(\"/C\").raw_arg(&line)，并注释 args() 与 cmd 转义规则不兼容的完整因果",
+          "测试：install_cmd_string_shape（空标题引号 + 路径整体引号，一对不能少）+ install_cmd_must_use_raw_arg（源码断言钉死 raw_arg、禁止改回 args()）",
+          "保留：ping -n 3 两秒延迟、spawn 后立即返回 Ok、600ms 后 app.exit(0) 的时序一个没动（NSIS 检测应用运行的前提不变）"
+        ]
+      },
+      "lessons": [
+        "把一行 shell 原文交给 cmd 只有两个安全通道：cmd /C \"整行\"（Rust 里 raw_arg 逐字传）或 Powershell -Command —— 绝不能走 args()/arg()，MSVCRT 的 \\\" 转义 cmd 不认",
+        "「start 第一个带引号参数是窗口标题」是 start 的铁则；任何 start 命令都要先给 \"\" 占位，否则带空格路径的首段会被当成标题吞掉",
+        "std::process::Command 的文档默认暗含 Unix 语义，Windows 上的引号处理要专门读 CommandExt；「特殊字符只有 \\ 和 \"」说的是 MSVCRT 规则，与 cmd 的规则是两套",
+        "文档/知识库条目里的「实测过」也要复核测试矩阵：作者机器路径无空格时测不出这条，条目里的断言要跟着真实失败案例更新"
+      ],
+      "related_files": [
+        "src-tauri/src/update.rs",
+        "src-tauri/src/proc_cmd.rs",
+        ".dsh/knowledge/update-checker.md"
+      ],
+      "keywords": [
+        "立即安装",
+        "找不到\\",
+        "raw_arg",
+        "cmd转义",
+        "start空标题",
+        "应用内更新",
+        "install_update"
+      ],
+      "created_at": "2026-12-01T10:05:36+08:00",
+      "fix": "install_update 改用 CommandExt::raw_arg 把命令行原文逐字传给 cmd（args() 的 \\\" 转义 cmd 不认，start 令牌错乱弹「找不到 '\\'」）；命令串抽纯函数并加两条回归测试。",
+      "updated_at": "2026-12-01T10:05:36+08:00",
+      "fixed_at": "2026-12-01T10:05:36+08:00"
     }
   ],
-  "updated": "2026-11-26T22:45:00+08:00"
+  "updated": "2026-12-01T10:05:36+08:00"
 }
