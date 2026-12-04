@@ -22,6 +22,10 @@ mod crypto;
 mod db;
 // FEAT-143：重复照片检测与清理
 mod dedupe;
+// FEAT-237：疑似废片识别（按勾选规则筛入库指标，判定不解码图片）
+mod junk;
+// FEAT-237：废片指标补分析（对缺指标的老照片只补跑分析，不重扫全库）
+mod junk_run;
 mod devdata;
 mod devpath;
 mod devtools;
@@ -702,6 +706,11 @@ pub fn run() {
             // FEAT-143：重复照片检测（全库：内容哈希 + CLIP 向量相似）
             dedupe::commands::dedupe_scan,
             dedupe::commands::dedupe_cancel,
+            // FEAT-237b：疑似废片判定（一次点击：先判定 → 按需补测 → 增量结果 → 终判）
+            junk_run::junk_run,
+            junk_run::junk_run_cancel,
+            junk_run::junk_run_running,
+            junk_run::junk_missing_metrics_count,
             // FEAT-151：入库体检（只读诊断：入库率 / 缩略图 / 向量 / 失效文件 / 缓存体积）
             album_health::commands::album_health_report,
             // FEAT-142：HEIC 解码能力探针 + 大图预览

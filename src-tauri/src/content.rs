@@ -663,6 +663,10 @@ fn build_records(
             shutter_num: ex.shutter_num,
             tone_type: None,
             avg_luma: None,
+            person_partial: None,
+            eyes_closed_ratio: None,
+            face_blur_avg: None,
+            sharpness: None,
             lat: ex.lat,
             lon: ex.lon,
             // 本函数同时产出 AI 字段与 EXIF（影调不在此路径）→ 声明 AI+EXIF 所有权
@@ -772,10 +776,11 @@ fn build_records_combined(
 
         // 影调匹配（按路径；未命中留 None）
         let tone = tone_map.get(&r.path);
-        let (tone_type, avg_luma) = if let Some(t) = tone {
-            (t.tone_type.map(|e| format!("{:?}", e)), t.avg_luma)
+        let (tone_type, avg_luma, sharpness) = if let Some(t) = tone {
+            // FEAT-237b：落库口径走 ToneType::key()（kebab-case），与影调筛选同源
+            (t.tone_type.map(|e| e.key().to_string()), t.avg_luma, t.sharpness)
         } else {
-            (None, None)
+            (None, None, None)
         };
 
         let mut parts: Vec<String> = Vec::new();
@@ -832,6 +837,11 @@ fn build_records_combined(
             shutter_num: ex.shutter_num,
             tone_type,
             avg_luma,
+            // FEAT-237：废片质量指标随 AI 腿产出（owns.ai=true 时覆盖，未跑腿时 None + COALESCE）
+            person_partial: Some(r.person_partial),
+            eyes_closed_ratio: Some(r.eyes_closed_ratio),
+            face_blur_avg: Some(r.face_blur_avg),
+            sharpness,
             lat: ex.lat,
             lon: ex.lon,
             // P2：AI 分支**必定**产出 AI 字段；
@@ -858,7 +868,7 @@ fn build_records_combined(
             aperture_num: ex.aperture_num,
             shutter_num: ex.shutter_num,
             tone_type: tone
-                .map(|t| t.tone_type.map(|e| format!("{:?}", e)))
+                .map(|t| t.tone_type.map(|e| e.key().to_string()))
                 .unwrap_or(None),
             avg_luma: tone.map(|t| t.avg_luma).unwrap_or(None),
             category: opt_nonempty(&r.category),
@@ -928,7 +938,7 @@ fn opt_nonempty(s: &str) -> Option<String> {
 /// 影调看本轮是否命中。**AI 字段组恒为 `false`**。
 ///
 /// 影调沿用与 AI 分支同一套匹配口径（按 `path` 索引），保证两条路径写出的
-/// `tone_type` 字符串完全一致（都是 `format!("{:?}")`，即 `LowKey`/`MidKey`/`HighKey`）。
+/// `tone_type` 字符串完全一致（都走 `ToneType::key()`，即 `low-key`/`mid-key`/`high-key`）。
 fn build_records_from_exif_tone(
     album_id: i64,
     user_id: i64,
@@ -970,8 +980,12 @@ fn build_records_from_exif_tone(
                 focal_num: None,
                 aperture_num: None,
                 shutter_num: None,
-                tone_type: t.tone_type.map(|e| format!("{:?}", e)),
+                tone_type: t.tone_type.map(|e| e.key().to_string()),
                 avg_luma: t.avg_luma,
+                person_partial: None,
+                eyes_closed_ratio: None,
+                face_blur_avg: None,
+                sharpness: t.sharpness,
                 lat: None,
                 lon: None,
                 // 纯影调路径：AI 字段一概不碰（含 content），只拥有影调。
@@ -1011,8 +1025,12 @@ fn build_records_from_exif_tone(
             focal_num: ex.focal_num,
             aperture_num: ex.aperture_num,
             shutter_num: ex.shutter_num,
-            tone_type: tone.and_then(|t| t.tone_type.map(|e| format!("{:?}", e))),
+            tone_type: tone.and_then(|t| t.tone_type.map(|e| e.key().to_string())),
             avg_luma: tone.and_then(|t| t.avg_luma),
+            person_partial: None,
+            eyes_closed_ratio: None,
+            face_blur_avg: None,
+            sharpness: tone.and_then(|t| t.sharpness),
             lat: ex.lat,
             lon: ex.lon,
             // 以 EXIF 为轴的路径：EXIF 全字段直接覆盖；
@@ -1643,6 +1661,10 @@ pub mod commands {
             shutter_num: ex.shutter_num,
             tone_type: None,
             avg_luma: None,
+            person_partial: None,
+            eyes_closed_ratio: None,
+            face_blur_avg: None,
+            sharpness: None,
             lat: ex.lat,
             lon: ex.lon,
             // 只声明 EXIF 归属：AI / 影调字段一律不碰
@@ -2240,7 +2262,7 @@ pub mod commands {
                         focal_num: ex.and_then(|e| e.focal_num),
                         aperture_num: ex.and_then(|e| e.aperture_num),
                         shutter_num: ex.and_then(|e| e.shutter_num),
-                        tone_type: tone.and_then(|t| t.tone_type.map(|e| format!("{:?}", e))),
+                        tone_type: tone.and_then(|t| t.tone_type.map(|e| e.key().to_string())),
                         avg_luma: tone.and_then(|t| t.avg_luma),
                         category: None,
                         sub_category: None,
@@ -3512,6 +3534,7 @@ mod tests {
             } else {
                 crate::tone::ToneType::MidKey
             }),
+            sharpness: Some(150.0),
         }
     }
 
@@ -3541,8 +3564,8 @@ mod tests {
         let tones = vec![sample_tone("/a/1.jpg", 200.0), sample_tone("/a/2.jpg", 100.0)];
         let recs = build_records_from_exif_tone(3, 1, &[], &tones);
         assert_eq!(recs.len(), 2, "只勾影调也必须落库");
-        assert_eq!(recs[0].tone_type.as_deref(), Some("HighKey"));
-        assert_eq!(recs[1].tone_type.as_deref(), Some("MidKey"));
+        assert_eq!(recs[0].tone_type.as_deref(), Some("high-key"));
+        assert_eq!(recs[1].tone_type.as_deref(), Some("mid-key"));
         // EXIF 字段全空（本次没读）
         assert!(recs[0].iso.is_none());
         assert!(recs[0].shoot_time.is_none());
@@ -3564,8 +3587,8 @@ mod tests {
         let recs = build_records_from_exif_tone(1, 1, &[], &tones);
         assert_eq!(
             recs[0].tone_type.as_deref(),
-            Some(format!("{:?}", crate::tone::ToneType::LowKey).as_str()),
-            "必须与 build_records_combined 的 format!({{:?}}) 口径一致"
+            Some("low-key"),
+            "影调口径必须与 build_records_combined 一致（ToneType::key()，不得用 Debug 格式化）"
         );
     }
 

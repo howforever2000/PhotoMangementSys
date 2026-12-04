@@ -344,7 +344,9 @@ const ADOPT_WAIT_MAX: u32 = 3;
 ///     “清单加载失败/端点不存在”，排查起来白费半小时（本次实测踩到）。
 /// v9：人脸质量闸门（几何/尺寸/清晰度 + 边缘质量只准并入不准新建）。
 ///     —— **行为变更也要抬**：模型与端点都没变，但不重启服务就还是旧行为。
-const VCR_API_VERSION: u64 = 13;
+/// v14：FEAT-237 废片质量指标随 /classify_batch 回传（person_partial /
+///     eyes_closed_ratio / face_blur_avg）+ 可选闭眼小模型。
+const VCR_API_VERSION: u64 = 14;
 /// FEAT-051：ensure 单飞锁 —— 并发命令共享一次「探测/重启/启动」流程，
 /// 邓免多进程同时拚 8765 端口（winerror 10048）
 static ENSURE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -507,6 +509,12 @@ pub struct VisionResult {
     pub person_ids: Vec<String>,
     /// 检测到的人数
     pub person_count: usize,
+    /// FEAT-237：人物框贴画面边缘（半截人物）。Python 侧按最大 det 框判定
+    pub person_partial: bool,
+    /// FEAT-237：闭眼脸占比（0~1）；< 0 = 未测（无人脸 / 闭眼模型缺失）
+    pub eyes_closed_ratio: f64,
+    /// FEAT-237：检出人脸的平均清晰度（对齐 112 Laplacian 方差）；< 0 = 未测
+    pub face_blur_avg: f64,
     /// 推理耗时（毫秒）
     pub elapsed_ms: f64,
     /// 单张失败原因（如无法读取图片）
@@ -547,18 +555,47 @@ pub async fn classify_paths(
     app: &tauri::AppHandle,
     cancel: Option<Arc<AtomicBool>>,
 ) -> Result<Vec<VisionResult>, String> {
+    let client = build_client()?;
+    prepare_for_batches(&client, app, true).await?;
+    classify_paths_prepared(&client, paths, batch_size, app, cancel).await
+}
+
+/// 建 HTTP 客户端（与 `classify_paths` 同参数，给「预检一次 + 跑多批」的调用方用）
+pub(crate) fn build_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))
+}
+
+/// 整轮预检：服务就绪 + 人脸通道就绪（含人物库模型口径）
+///
+/// 为什么要把 ensure 从「每批一次」提到「整轮一次」：`ensure_service_ready` 内含
+/// `/health` 探测，`ensure_face_channel_ready` 至少要一次 `/face/warmup` 往返，
+/// 冷加载时日志实测 1.1~1.3s。若调用方按几十张一批循环（废片补测就是这样），
+/// 这个开销会被乘上几百倍 —— 真正跑模型的轮次里，预检必须只做一次。
+pub(crate) async fn prepare_for_batches(
+    client: &reqwest::Client,
+    app: &tauri::AppHandle,
+    wait_models: bool,
+) -> Result<(), String> {
+    ensure_service_ready(client, app, wait_models).await?;
+    ensure_face_channel_ready(client).await
+}
+
+/// 已预检过的批量识别：**不再做 ensure**，其余行为与 `classify_paths` 完全一致
+/// （同样的 8 张一批、同样的 `classify-progress` 事件、同样的批间取消检查）
+pub(crate) async fn classify_paths_prepared(
+    client: &reqwest::Client,
+    paths: &[String],
+    batch_size: usize,
+    app: &tauri::AppHandle,
+    cancel: Option<Arc<AtomicBool>>,
+) -> Result<Vec<VisionResult>, String> {
     let photos = paths.to_vec();
     if photos.is_empty() {
         return Ok(Vec::new());
     }
-
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))?;
-
-    ensure_service_ready(&client, app, true).await?;
-    ensure_face_channel_ready(&client).await?;
 
     let batch = batch_size.max(1);
     let mut results: Vec<VisionResult> = Vec::with_capacity(photos.len());
@@ -715,6 +752,9 @@ pub async fn classify_single(path: &str, app: &tauri::AppHandle) -> Result<Visio
         top3: Vec::new(),
         person_ids: Vec::new(),
         person_count: 0,
+        person_partial: false,
+        eyes_closed_ratio: -1.0,
+        face_blur_avg: -1.0,
         elapsed_ms: 0.0,
         error: Some("服务未返回结果".into()),
     })
@@ -2548,6 +2588,9 @@ fn parse_item(item: &serde_json::Value) -> VisionResult {
             top3: Vec::new(),
             person_ids: Vec::new(),
             person_count: 0,
+            person_partial: false,
+            eyes_closed_ratio: -1.0,
+            face_blur_avg: -1.0,
             elapsed_ms: 0.0,
             error: Some(err.to_string()),
         };
@@ -2611,6 +2654,18 @@ fn parse_item(item: &serde_json::Value) -> VisionResult {
             .get("person_count")
             .and_then(|v| v.as_u64())
             .unwrap_or(0) as usize,
+        person_partial: item
+            .get("person_partial")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        eyes_closed_ratio: item
+            .get("eyes_closed_ratio")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(-1.0),
+        face_blur_avg: item
+            .get("face_blur_avg")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(-1.0),
         elapsed_ms: item.get("elapsed_ms").and_then(|v| v.as_f64()).unwrap_or(0.0),
         error: None,
     }

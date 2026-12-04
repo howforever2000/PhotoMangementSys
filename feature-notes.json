@@ -9116,7 +9116,500 @@
         "WorkbenchCompare",
         "工作台"
       ]
+    },
+    {
+      "id": "FEAT-230",
+      "name": "相册管理页去壳重做：撤掉 AppHeader、读数条压成单行",
+      "status": "done",
+      "date": "2026-12-01",
+      "module": "src/views/AlbumList.vue、新增 src/components/ui/ReadoutStrip.vue；design/redesign-2026-12/js/pages/albums.js + css/pages.css（效果图侧同构）",
+      "purpose": "用户原话「按照方案修改代码 / 顶部和侧边去除四大组件的导航栏 / 只专注组件界面本身」。这一页不再套 AppHeader（顶部四模块导航胶囊 + 左侧 232px 导航轨都不出现），页面只承担自己的组件界面：页头、读数条、左筛选、封面墙、批量工具条。",
+      "implementation": {
+        "页头自建": "删掉 AppHeader，改为页内 header.page-head：← 主页 + 「相册库」标题 + 一句说明。三个主操作（批量导入 / 批量管理 / 新建相册）仍留在 .main-head 工具条里，不在页头再放一份 —— 同一动作出现两次，用户会以为它们在作用不同对象。",
+        "读数条换组件": "StatBand（竖排大数字 + 进度线 + 柱阵，最小高 96px）换成新增的 ReadoutStrip（标签 / 读数 / 脚注同基线，47px）。statItems + yearBars 一并删除；readoutItems 是新口径：相册 / 照片 / 占用 / 待入库，每格一句脚注。",
+        "左栏吸顶": "top 70px → 6px。旧值是按「顶栏 54 + 数据带 96 + 间距」算的，页头撤掉后 70px 会让筛选栏悬在半空。",
+        "读数夹上限": "scannedPhotos = min(scan_library_totals.paths, 各册 photo_count 之和)。两者口径不同（去重路径是全库、photo_count 是各册之和），不夹会并列出现「照片 2636 / 已入库 17142」。"
+      },
+      "highlights": [
+        "无壳是真的：浏览器实测 document.querySelector(\".mh\") === null，页面里没有任何 AppHeader / 四模块导航。",
+        "读数条高度从 96px 降到 47px，一屏多出约 50px 给封面墙（1440×900 下墙高三行 214/190/190px，12 册全部一屏可见）。",
+        "页头 / 读数条 / 左栏三处左边缘对齐同一套 --gutter，读数条横向 0 溢出。"
+      ],
+      "tests": [
+        "npx vue-tsc --noEmit → exit 0",
+        ".visual/verify-albums-bare.cjs（真实 Edge + vite dev + Tauri 桩，12 个相册）→ PAGEERROR/CONSOLE ERROR 均为 none；hasAppHeader=false；读数四格文本与左栏三组齐全；wallCells=12",
+        "响应式 1280/1024/900：document 横向溢出均为 0；左栏在 900px 处 position 由 sticky 转 static（切顶部横向条）"
+      ],
+      "related_files": [
+        "src/views/AlbumList.vue",
+        "src/components/ui/ReadoutStrip.vue",
+        "design/redesign-2026-12/js/pages/albums.js",
+        "design/redesign-2026-12/css/pages.css"
+      ],
+      "keywords": [
+        "相册管理",
+        "AlbumList",
+        "去壳",
+        "bare",
+        "AppHeader",
+        "四模块导航",
+        "ReadoutStrip",
+        "StatBand",
+        "读数条",
+        "页内筛选",
+        "封面墙",
+        "吸顶"
+      ]
+    },
+    {
+      "id": "FEAT-231",
+      "name": "扫描入库：补回顶部导航、面板铺满视口、材质只绑主面板",
+      "status": "done",
+      "date": "2026-12-02",
+      "module": "src/views/ScanHub.vue、src/views/TestScan.vue、src/components/scan/ScanShell.vue、src/components/scan/ScanTabIcon.vue（新）、src/components/GlobalScanPanel.vue、src/components/DedupePanel.vue、src/components/AlbumHealthPanel.vue、src/components/ui/ReadoutStrip.vue",
+      "purpose": "用户反馈三件事：① 实际效果与效果图差别大；② 页面没有顶部的主页导航栏；③ 不需要所有卡片都绑材质，主要界面绑即可，大部分用普通更好看。改前 /scan 删掉了整条 AppHeader（全站唯一没有「← 主页」出口的模块页），面板按内容定高、1440×900 下底部空出近 200px，且每张卡片都挂 glass-*（液态下满屏磨砂，文字发灰）。",
+      "implementation": {
+        "顶部导航": "ScanHub 与 TestScan 都补回 AppHeader（← 主页 + 扫描入库 + 搜索 + 账户），但**不带分区 tabs** —— 分区 tab 仍在 ScanShell 内部，两层各管一件事，避免同一排导航画两遍。",
+        "面板铺满": "页面壳改 100vh flex：顶栏一行，画布给面板剩余高度；ScanShell 的 .scan-panel 改 flex:1 + min-height:0。全局扫描正文里读数条 auto、上排两卡 flex:1、结果卡固定 clamp(160px,21vh,210px)，结果表与源列表各自在卡内滚动。",
+        "材质边界": "只有 ScanShell 主面板保留 .glass-surface/.glass-card；GlobalScanPanel 三张卡、DedupePanel 的工具栏/操作条、AlbumHealthPanel 的工具栏、TestScan 的引导卡与内容卡全部改用全站纸片类 .slip（不模糊、不吃 mat-* 开关）。切材质时只有主面板变化。",
+        "任务卡空态": "没有任务时也渲染 0% 进度环（外加刻度圈）+ 当前相册/说明 + 四通道（EXIF/影调/人物·文档/语义，按勾选点亮）+ 四项读数 + 卡底三步引导；有任务时引导让位给队列（最多 3 行 + 其余提示）。通道是并行语义，不用效果图的“阶段尺”说法。",
+        "扫描源卡": "列表不再写死 168px：flex:1 + 卡内滚动 + 常显细滚动条（默认窗口 1280×800 只放得下 3 行，没有滚动条会被误读成“只有 3 个相册”）；行加设备图标、行高收到 38px，1440×900 下 5 个相册全可见且「开始扫描」不用滚动。",
+        "读数条": "ReadoutStrip 新增 layout='stacked'（标签在上 / 24px 大读数 / 脚注在下），扫描入库使用；相册管理仍用默认 inline 版，不受影响。",
+        "断点": "两栏断点从 1280 改到 1080 —— 应用默认窗口就是 1280×800，旧断点会让默认窗口直接堆叠成单栏，看不到效果图的两栏版式。"
+      },
+      "highlights": [
+        "1440×900：面板 818px 占满（顶栏 54 + 留白 28），5 个扫描源与「开始扫描」同屏，0 页面滚动。",
+        "1280×800（默认窗口）：保持两栏，源列表卡内滚动、脚注主操作固定可见，页面无横向溢出。",
+        "材质切换实测：plain 与 liquid 下三张内层卡片的 backgroundColor/backgroundImage/boxShadow/backdropFilter 逐字节相同，只有主面板变化。"
+      ],
+      "tests": [
+        "npx vue-tsc --noEmit → exit 0",
+        "npm run build → ✓ 3.29s（ScanHub 63.12 kB / gzip 22.33 kB）",
+        "Playwright + Edge + Tauri 桩（1440×900 与 1280×800，四个分区）：idle / running（注入 4 册任务）/ 重复清理 / 入库体检 / 分组工具，PAGEERROR 0；1440 下源列表 scrollHeight == clientHeight（5 行全显），结果表 4 行全显。"
+      ],
+      "related_files": [
+        "src/views/ScanHub.vue",
+        "src/views/TestScan.vue",
+        "src/components/scan/ScanShell.vue",
+        "src/components/scan/ScanTabIcon.vue",
+        "src/components/GlobalScanPanel.vue",
+        "src/components/DedupePanel.vue",
+        "src/components/AlbumHealthPanel.vue",
+        "src/components/ui/ReadoutStrip.vue"
+      ],
+      "keywords": [
+        "扫描入库",
+        "图片扫描",
+        "ScanHub",
+        "ScanShell",
+        "GlobalScanPanel",
+        "材质绑定",
+        "slip",
+        "纸片",
+        "AppHeader",
+        "顶部导航",
+        "ReadoutStrip",
+        "stacked",
+        "扫描通道",
+        "1280×800"
+      ]
+    },
+    {
+      "id": "FEAT-232",
+      "name": "相册管理左栏三态：按地点省/市两级、手动排序自建大组",
+      "status": "done",
+      "date": "2026-12-02",
+      "module": "src/views/AlbumList.vue、src/views/ManualSort.vue、新增 src/utils/locationPath.ts + 单测、新增 src/utils/manualGroups.ts + 单测、.visual/verify-albums-location.cjs",
+      "purpose": "用户原话「按地点的话，相册管理这里应该呈现地点(省份，市区）分二级而不是年份 / 手动排序的话就是自己分类的大组」。改前左栏第三组固定是「年份」：切到按地点看不出省/市层级，切到手动排序还摆着一张跟分类无关的年份表。",
+      "implementation": {
+        "左栏第三组按模式换维度": "date → 年份（原样）；location → 地点（省行可展开出市行）；manual → 分类（一级大组 + 未分组）。三者互斥，切换排序时清空另一模式的筛选（setSortMode 里清 yearFilter / locFilter），避免「看不见的条件还在生效」。",
+        "地点字符串解析": "albums.location 是单字符串，后端三条写入路径格式不同：离线反查「四川省 · 达州市」/ 直辖市只有「北京市」、联网兜底「中国 · 四川省 · 达州市 · 宣汉县」、用户手填任意文本。新增 utils/locationPath.ts 做宽松解析：先找带省后缀的段（丢掉国家段、兼容 Nominatim 逆序），没有就把第一段当省、第二段当市；判不出市就是 null。",
+        "地点墙归并（本次踩到的坑）": "墙原来按**原始字符串**分组，同一座城的「四川省 · 达州市」与「中国 · 四川省 · 达州市 · 宣汉县」会并排成两段，还带着「中国 ·」前缀。改为按解析后的「省 · 市」归并 + 中文排序，同城三种写法并成一段；未知地点排最后。",
+        "筛选口径": "省行 = 整个省，市行 = 该市（matchesLocation 落到同一条解析结果上）；「全部地点」清空。左栏计数按相册数、从全量普通相册统计，不随筛选缩水（与年份区同口径）。另修正：地点墙原先取 normalAlbums，「入库」筛选在按地点模式不生效，现在取 visibleAlbums。",
+        "手动模式分类大组": "分组树由 ManualSort 在 loadTree 后 emit（tree-change）给 AlbumList，一次 IPC、两边同一份，不会出现左栏过期；计数含全部子组（manualGroups.ts）。点击调用 ManualSort defineExpose 的 jumpToFolder / jumpToRoot，跳转前先展开全部祖先 —— 分组内容是 v-show 折叠，祖先收起时目标 display:none，scrollIntoView 不会动。",
+        "未分组高亮": "activeManualGroupId 用三态（undefined = 还没点过），进页面时不假装「当前在未分组」，点过之后才给金色下划线。",
+        "边界": "只改前端，不动 Rust / SQLite；location 仍单字段；归档/隐藏虚拟相册照旧置顶且不受筛选影响；地点墙卡片形态与密排参数未动。"
+      },
+      "highlights": [
+        "左栏权威读数：按地点时是「全部地点 8 / 北京市 1 / 四川省 3（成都市 1、达州市 2）/ 香港特别行政区 1 / 浙江省 2 / 未知地点 1」，点省点市右侧同步收窄，main-head 显示「📍 四川省 / 达州市」。",
+        "同城归并：联网兜底写法「中国 · 四川省 · 达州市 · 宣汉县」与离线写法在墙上合并成一段「📍 四川省 · 达州市」（3 张），不再出现带国家前缀的第三段。",
+        "手动模式左栏是「未分组 2 / 旅行 3 / 家人 3」，点「家人」右侧滚到二级组并高亮（跨级计入子组香港的 1 册）。",
+        "解析器有 10 条单测钉住三种后端格式 + 直辖市 + 逆序 + 未知；大组计数有 4 条单测。"
+      ],
+      "tests": [
+        "node --experimental-strip-types src/utils/locationPath.test.ts → 10 pass / 0 fail；manualGroups.test.ts → 4 pass / 0 fail",
+        "npx vue-tsc --noEmit → exit 0；npx tsc -p tsconfig.test.json --noEmit → exit 0",
+        "npm run build → ✓ built in 3.09s（exit 0）",
+        "node .visual/verify-albums-location.cjs（Playwright + Edge + Tauri 桩 + vite dev /albums）→ 7 组断言全过、FAIL 0、pageerror/console error 均为 none；截图 .visual/albums-location/{location-province,location-cities,location-city,manual-groups,manual-jump}.png"
+      ],
+      "related_files": [
+        "src/views/AlbumList.vue",
+        "src/views/ManualSort.vue",
+        "src/utils/locationPath.ts",
+        "src/utils/locationPath.test.ts",
+        "src/utils/manualGroups.ts",
+        "src/utils/manualGroups.test.ts",
+        ".visual/verify-albums-location.cjs"
+      ],
+      "keywords": [
+        "相册管理",
+        "左栏筛选",
+        "按地点",
+        "省份",
+        "市区",
+        "两级",
+        "地点分组",
+        "手动排序",
+        "分类大组",
+        "locationPath",
+        "splitLocation",
+        "未知地点",
+        "folder-highlight",
+        "tree-change"
+      ],
+      "created_at": "2026-12-02T22:10:00+08:00",
+      "updated_at": "2026-12-02T22:10:00+08:00"
+    },
+    {
+      "id": "FEAT-233",
+      "name": "入库体检改版：问题清单多选（默认全选）+ 一键交接扫描",
+      "status": "done",
+      "date": "2026-12-02",
+      "module": "src/components/AlbumHealthPanel.vue、src/components/health/HealthAlbumCard.vue、src/components/GlobalScanPanel.vue、src/components/SelectAllCheckbox.vue、src/components/ui/ReadoutStrip.vue、.visual/verify-health-select.cjs",
+      "purpose": "用户原话「这个界面支持多选全选勾选有问题的相册，默认全选 然后全部去自动扫描界面，然后勾选上了，可以跳转去扫描页面」，并给了一张体检面板参考图要求「参考这张同时优化前端」。",
+      "implementation": {
+        "版式（参考图）": "问题清单板 = 表头（标题 + 册数/抽样口径 + 筛选 chips）+ 内部滚动列表 + 固定底栏（全选 / 已选读数 / 重新体检 / 主 CTA）。读数条改 ReadoutStrip stacked（标签在上、24px 读数），体检口径长句收进表头 meta 的 title，不再单占一块。",
+        "卡片": "一册一行两栏：左（勾选框 · 状态点徽标 · 名称 · 问题短标签 · 路径 · 入库/缩略图/向量三条竖排覆盖率），右（主按钮 + 缺口一句 + 打开相册）。去掉旧版 3px 左色带与五连事实行；缺口张数改由右侧提示承担，完整数字放 title。",
+        "默认全选": "报告载入 / 重新体检后 checkedIds 重置为「全部问题册」（bad + warn）；正常册默认不勾，点「正常」档后可用全选补勾。",
+        "筛选": "只看问题 chip（toggle）+ 需处理 / 有缺口 / 正常三档 chips（数字即数量）。具体档位优先于「只看问题」；在档位下点「只看问题」= 回到问题清单。全选只作用于当前筛选结果，筛选外的已选保留。",
+        "交接": "主 CTA 走 /scan?tab=global&albums=id,id,...；GlobalScanPanel 等相册列表到位后取交集勾上，随后立刻从 URL 删掉 albums —— 否则用户手动改勾选、切分区再回来会被同一条参数覆盖。运行中不覆盖当前勾选，只提示。单册「去扫描」走同一条链路（只带这一册）。",
+        "视觉细节": "状态用点 + 词而非整块彩底；三条覆盖率只染 5px 条（绿/琥珀/红），数字保持前景色（浅底小字绿琥珀不足 4.5:1）；已选只给极淡强调底 + 勾选框本身，克制「全列描金边」；缺口数字千分位。",
+        "边界": "体检仍只读：不在这里启动扫描，也不做删除/重建；不改 Rust / SQLite；真正开始扫描仍由用户在全局扫描确认扫描内容后点。"
+      },
+      "highlights": [
+        "默认即带走：进体检页 7 个问题册已勾好，底栏一句「已选 7 册」，点一下就落到扫描页且扫描源已勾 7 个（实测 checked=7，README 参数已清）。",
+        "全选口径正确：筛到「需处理」时全选只动这 3 册，筛选外的 4 册仍保留（已选 7 → 3 档内 3/3，全局仍 7）。",
+        "参数只生效一次：跳转后 URL 为 /scan?tab=global（albums 已被清掉），刷新/切分区不会覆盖用户手改的勾选。",
+        "布局不再随内容定高：问题清单板填满面板，列表内部滚动，底栏固定在视口内 —— 滚到最后一册时 CTA 仍在眼前（footerY=819 / 900）。",
+        "设计检测 0 命中：impeccable detect 对本次改动的四个文件返回 []（去掉了覆盖率条的 width 过渡）。"
+      ],
+      "tests": [
+        "node --experimental-strip-types --experimental-test-isolation=none --test \"src/utils/*.test.ts\" → 386 pass / 0 fail",
+        "npx vue-tsc --noEmit → exit 0；npm run build → ✓ built in 2.52s",
+        "node .visual/verify-health-select.cjs（Playwright + Edge + Tauri 桩 + vite dev）→ 9 组断言 FAIL 0、pageerror/console error 均为 none：默认 7 选中、档位筛选、全选/取消、单册取消、去扫描交接 6 册、单册交接 1 册、1280 窄窗无横向溢出",
+        "impeccable detect --json（AlbumHealthPanel / HealthAlbumCard / SelectAllCheckbox / ReadoutStrip）→ []"
+      ],
+      "related_files": [
+        "src/components/AlbumHealthPanel.vue",
+        "src/components/health/HealthAlbumCard.vue",
+        "src/components/GlobalScanPanel.vue",
+        "src/components/SelectAllCheckbox.vue",
+        "src/components/ui/ReadoutStrip.vue",
+        ".visual/verify-health-select.cjs",
+        ".visual/health-redesign/health-default.png"
+      ],
+      "keywords": [
+        "入库体检",
+        "问题清单",
+        "多选",
+        "全选",
+        "默认全选",
+        "去扫描",
+        "交接",
+        "albums",
+        "query",
+        "GlobalScanPanel",
+        "HealthAlbumCard",
+        "ReadoutStrip",
+        "stacked",
+        "SelectAllCheckbox",
+        "覆盖率",
+        "FEAT-233"
+      ],
+      "created_at": "2026-12-02T22:26:00+08:00",
+      "updated_at": "2026-12-02T22:26:00+08:00"
+    },
+    {
+      "id": "FEAT-234",
+      "name": "人物列表命名优先排序 + 删照片级联清人物注册表",
+      "status": "done",
+      "date": "2026-12-02",
+      "module": "src-tauri/src/persons.rs（list_persons / delete_faces_by_paths）、src-tauri/src/photos.rs（delete_photos_to_trash / delete_photo_files）、src/components/PhotoDeleteDialog.vue",
+      "purpose": "人物墙是给用户找人的：900+ 个未命名的 Pxxx 聚类把命过名的那十几个挤到后面，要翻页才找得到；同时删光某人的照片后头像仍留在墙上（点进去 0 张），删除弹窗在「浅色背景 + 深色模式」下深底深字全看不见。",
+      "implementation": {
+        "排序": "list_persons 的 ORDER BY 改为 CASE WHEN name IS NULL OR TRIM(name) = '' OR name = id THEN 1 ELSE 0 END ASC, face_count DESC, id ASC —— 已命名在前，组内仍按张数降序、id 升序稳定；判定与前端 displayName() 同口径",
+        "删除级联": "delete_photos_to_trash 与 delete_photo_files 的成功项在释放 content 锁后调用 persons::delete_faces_by_paths(ok_paths)：删 faces 行 + 清 face_overrides + recompute_person 重算张数/质心，一张脸不剩的人物整行删除",
+        "弹窗可读性": ".pdd-dialog 不再按 theme.isDark 内联底色，改用 --popup-bg / --popup-fg 同一套令牌（theme.ts 按实际玻璃底色成对下发）；删掉无用的 useThemeStore 依赖"
+      },
+      "highlights": [
+        "排序放在后端：人物墙 / 概览「近期人物」/ AI 描述读同一个命令，前端各自排序会漂移",
+        "删除口径统一：回收站删除与永久删除都级联 persons.db（此前只有 purge_photo_data 做了）",
+        "弹窗底色与字色同源，浅底+深色模式下不再撞成深底深字"
+      ],
+      "tests": [
+        "cargo check --lib 通过",
+        "cargo test --lib list_persons：真人库 928 人（6 个已命名）验证「命名在前 + 组内张数降序」",
+        "npx vue-tsc --noEmit 通过"
+      ],
+      "related_files": [
+        "src-tauri/src/persons.rs",
+        "src-tauri/src/photos.rs",
+        "src/components/PhotoDeleteDialog.vue",
+        "bug-notes.json"
+      ],
+      "keywords": [
+        "人物",
+        "排序",
+        "命名优先",
+        "list_persons",
+        "回收站删除",
+        "人物头像残留",
+        "弹窗文字不可见",
+        "popup-bg"
+      ],
+      "created_at": "2026-12-02T22:50:00+08:00",
+      "updated_at": "2026-12-02T22:50:00+08:00"
+    },
+    {
+      "id": "FEAT-235",
+      "name": "全局扫描左右分栏重排：左扫描源 / 右当前任务 + 速度；移除底部结果表",
+      "status": "done",
+      "date": "2026-12-02",
+      "module": "src/components/GlobalScanPanel.vue、新增 src/utils/scanSpeed.ts + 单测、.visual/verify-scan-layout.cjs",
+      "purpose": "用户原话「这个界面 其实不需要最下面的部分 参考原来的左右排版 左边放可勾选对象 右边放目前任务并显示速度」。改前是「上排两卡 + 下排本次扫描结果表」：列表只有 4~6 行、结果表把窗口底部切掉一半，运行态还要靠高度下限防叠字。",
+      "implementation": {
+        "结构": "整块改为一个左右分栏板（.gs-board）：页头 = 说明 + 添加扫描源 / 性能设置 / 开始扫描；左栏 = 全选 / 反选 / 过滤 + 相册列表（吃满栏高、内部滚动）+ 扫描内容；右栏 = 当前任务（进度环 + 当前相册 + 扫描通道 + 五项读数 + 全量队列）。底部「本次扫描结果」表整块删除，逐册状态改由右栏队列承担。",
+        "速度": "新增 utils/scanSpeed.ts（nextScanSpeed，纯函数 + 6 条单测）：500ms 采样窗口 + 0.4 指数平滑；processed = 已完成册的 processed 之和 + 当前相册 currentProgress.current；暂停立即归零，继续后重新采样。读数格显示「…」= 还没攒够样本、「—」= 没在跑、数字 + 张/秒 = 实时速度。",
+        "任务动作": "暂停 / 继续 / 停止 / 清除记录全部收进右栏页头，只作用于这条任务；开始扫描改为页头主按钮，选不够相册时禁用。",
+        "队列": "右栏队列列全部相册（不再只列前 3 条后让用户去底部表），行内保留入库 / 失败与状态徽标，失败原因放 title；队列自己滚动，不挤压上方任务详情。",
+        "版面": "左栏 0.9fr / 右栏 1.1fr（按用户反馈再收窄左栏、放宽右栏）；两栏各自滚动，页面不再被「结果卡」占掉一条。≤1080px 时上下堆叠，左列表给 240~340px 高度上限。",
+        "兼容": "体检交接（?tab=global&albums=…）逻辑未动，验证脚本选择器改为 .gs-start-btn；旧的「上排两卡 / 结果表 / 启动引导」死 CSS 一并清掉（约 5.5KB）。"
+      },
+      "highlights": [
+        "左栏变成主角：1272×817 可显示 9 行相册（改前 4 行），1590×1021 显示 14 行；页面不再出现「结果表只露半截」。",
+        "5 档视口（1590×1021 / 1440×900 / 1280×800 / 1272×817 / 1366×768）实测：正文 scrollHeight == clientHeight、读数与队列重叠 0。",
+        "速度读数在运行态出现在右栏五项读数里；平滑逻辑有 6 条单测（首样本 / 窗口内不更新 / 张每秒 / 平滑 / 计数回退 / 暂停重置）。",
+        "清除记录从底部结果卡移到任务页头：任务结束后仍在同一位置，不用滚到底。"
+      ],
+      "tests": [
+        "node --experimental-strip-types --experimental-test-isolation=none --test \"src/utils/*.test.ts\" → 392 pass / 0 fail（新增 scanSpeed 6 条）",
+        "npx vue-tsc --noEmit → exit 0；npm run build → ✓ built in 3.35s",
+        "node .visual/verify-scan-layout.cjs（Tauri 桩 + 运行态）→ 5 档视口 kvOverQueue 0、bodyScroll 无溢出、速度读数存在、ERRORS none",
+        "node .visual/verify-health-select.cjs → 9 组断言 FAIL 0（默认全选、档位筛选、全选/取消、单册取消、交接 6 册、单册 1 册、1280 窄窗）"
+      ],
+      "related_files": [
+        "src/components/GlobalScanPanel.vue",
+        "src/utils/scanSpeed.ts",
+        "src/utils/scanSpeed.test.ts",
+        ".visual/verify-scan-layout.cjs",
+        ".visual/health-redesign/scan-running-1272x817.png",
+        ".visual/health-redesign/scan-idle-1272x817.png"
+      ],
+      "keywords": [
+        "全局扫描",
+        "左右分栏",
+        "扫描源",
+        "当前任务",
+        "速度",
+        "张/秒",
+        "队列",
+        "移除结果表",
+        "GlobalScanPanel",
+        "scanSpeed",
+        "布局重排",
+        "FEAT-235"
+      ],
+      "created_at": "2026-12-02T23:10:00+08:00",
+      "updated_at": "2026-12-02T23:15:00+08:00"
+    },
+    {
+      "id": "FEAT-236",
+      "name": "重复清理 + 扫描分组工具按效果图重设计：判据条/组列表+对比卡、规则+预览双栏",
+      "status": "done",
+      "date": "2026-12-03",
+      "module": "src/components/DedupePanel.vue、src/views/TestScan.vue、src/assets/tokens.css、删除 src/components/dedupe/DupeGroupCard.vue",
+      "purpose": "用户提供 design/redesign-2026-12/scan-tool-mockup 四张效果图（亮/暗 × 重复清理/分组工具），要求按图优化前端且功能适配（不丢任何真实功能）。改前两分区是竖排大卡+平铺按钮，与效果图「判据条 + 双栏卡 + 行式控件 + 预览树」版式差距大。",
+      "implementation": {
+        "信号色令牌": "tokens.css 新增 §5.10：--lime #82dd2d（保留面）/ --red #ff5a50（可删面）/ --badge-ink #1a1206。白字压红底实测 3.07:1 不达标，徽标统一用深墨；主题无关，明暗共用。",
+        "重复清理": "重写 DedupePanel：① 查重判据 slip（哈希/向量开关 + 相似阈值滑条 + 清空/开始/停止）② .dupe-grid 双栏 —— 左卡组列表一行一组（勾选 / 40×32 缩略 / 名称+副行 / 可释放体积 / 状态），行内展开手风琴显示文件夹粒度卡（FolderCell：保留文件夹带「保留」锁徽整卡不可勾，其余文件夹才可勾选，BUG-2026-1101-005 硬保护不动；「设为保留」换代表）；右对比卡保留 vs 可删（可删按体积降序 ‹› 轮换），4/3 图 + 删侧灰化+红斜纹，lime/red 徽标，双侧尺寸/体积/目录 + 按 kind 的差异说明，⤢ 进灯箱 ③ 报告细节（阈值/耗时/阶段/向量/同址合并）压成一行脚注 ④ 读数条改 stacked 五格。",
+        "分组工具": "重写 TestScan 内容区：步骤条压成一行（四步语义与状态推导不变，只标注当前/已完成），每步唯一主操作收进「分组规则」卡脚条按 currentStep 切换；rule-row 行式控件（目录输入+选择文件夹 iconbtn、递归子目录 seg-mini 开/关、预览方式 seg-mini（联动明细表）、目录名 {年份}/{地点} 与冲突处理同名跳过 static）；右卡「分组结果预览」树：年→地点两级（年倒序、地点按张数降序），无拍摄时间照片单列红色「未分类」档如实标注不移动；「导出预览清单」复制到剪贴板（项目只装 dialog 插件，不引入 tauri-plugin-fs）；扫描结果明细表收进可折叠卡；组织报告统一 dp-card-head；读数五格重映射：待分组照片/已识别时间/已识别GPS/将建文件夹/无法归档（alert）。",
+        "状态口径": "组织移动主按钮仅第 4 步出现（照片在而目录被清空时不误显示）；脚条「N 个年份」统一用 previewTree.length（不含未知年份，与树一致）；删掉不再使用的 scanning/resolving/organizing 旗标。",
+        "清理": "DupeGroupCard.vue 零引用（其 cellSelected/dims/命名逻辑已并入 DedupePanel）→ git rm；删除 TestScan 旧引导卡/递归开关/结果条等死 CSS。"
+      },
+      "highlights": [
+        "旧硬规则一条不少：保留那张与保留文件夹其它副本永不进待删集合（utils/dedupeGroups.ts 未改动）；两档删除（仅删记录 / 移入回收站）语义保留。",
+        "功能入口无删减：判据开关、阈值、清空结果、扫描、停止、灯箱、分页、性能设置、后台任务卡（FEAT-064）、组织报告、明细表、两种空态全部保留。",
+        "浏览器桩实测：注入 80 张假照片，预览树 2024(外滩40+未知20)/2023(青海15)/未分类5、目标文件夹 3、步骤推导与脚条读数、按时间/按地点切换全部正确；HMR 后交互无控制台错误。"
+      ],
+      "tests": [
+        "npx vue-tsc --noEmit → exit 0（两轮，含 HMR 修正后）",
+        "npx vite build → ✓ built in 2.86s",
+        "vite dev + 内置浏览器 /scan?tab=dedupe 与 /scan/test：无控制台错误（仅预期内「无 Tauri API」警告）；空态、步骤条、预览树、seg 切换、脚条上下文文案逐项验证",
+        "真实查重/扫描数据流（缩略图队列、删除后端命令）需 Tauri 运行时，浏览器无法覆盖 —— 验证边界如实说明"
+      ],
+      "related_files": [
+        "src/components/DedupePanel.vue",
+        "src/views/TestScan.vue",
+        "src/assets/tokens.css",
+        "design/redesign-2026-12/scan-tool-mockup/scan-tool.html",
+        "src/utils/dedupeGroups.ts"
+      ],
+      "keywords": [
+        "重复清理",
+        "扫描分组工具",
+        "DedupePanel",
+        "TestScan",
+        "效果图重设计",
+        "双栏",
+        "对比卡",
+        "预览树",
+        "rule-row",
+        "seg-mini",
+        "未分类",
+        "剪贴板导出",
+        "stacked读数",
+        "lime/red徽标",
+        "FEAT-236"
+      ],
+      "created_at": "2026-12-03T12:26:46+08:00",
+      "updated_at": "2026-12-03T12:26:46+08:00"
+    },
+    {
+      "id": "FEAT-237",
+      "name": "疑似废片识别：扫描 Hub 新分区「废片清理」+ 入库顺带落质量指标 + 闭眼小模型",
+      "status": "done",
+      "date": "2026-12-03",
+      "module": "src-tauri/src/junk.rs（新）、python/vcr/services/eye_service.py（新）、src/components/JunkPanel.vue（新）、src/stores/junk.ts（新）、src/types/junk.ts（新）",
+      "purpose": "用户原话「加一个新功能--疑似废片识别（除开截图，文字类）有主体（一般人物）没有对焦上，太暗了没有细节的，全图没有对焦上只有低频，派人物，眼睛没有睁开等等 或者人物只出现半截的（可以抽象成废片规则，用户自己勾选）」。落位决策（用户确认）：放图片扫描 Hub 新分区（复用重复清理的删除管线），不放智慧相册；判定与采集解耦——入库扫描顺带落指标、废片判定只读指标（秒级重跑，规则改了不用重扫）。",
+      "implementation": {
+        "指标采集": "入库组合扫描顺带落 4 个指标到 photo_content_scan 新列（person_partial/eyes_closed_ratio/face_blur_avg 随 AI 腿，sharpness 随影调腿）；upsert 走 owns 组覆盖 + COALESCE（新增 cargo 测试 junk_metric_upsert_follows_owns_groups 锁语义）",
+        "sharpness": "tone.rs 影调腿同一趟直方图顺带产出 256px 灰度图的 Laplacian 方差（4 邻域离散拉普拉斯，与 cv2 口径同语义）",
+        "闭眼": "python 新 eye_service.py：SCRFD 5 点裁左右眼 32×32 patch（BGR、(x-127)/255），open-closed-eye-0001（45KB，Apache-2.0，OpenVINO Model Zoo 直链）双眼取平均 closed 概率 ≥0.6 判闭眼；模型缺失/异常一律 -1.0「未测」降级，绝不阻塞人脸主链路",
+        "半截人物": "pipeline._person_partial：最大人框（主体）任一边距画面边缘 ≤ 框短边 5% 判半截；路人小框贴边不算",
+        "判定": "junk.rs 服务层单条 SQL 读指标 + 内存筛选，五条规则（blurry<30 / too_dark<35 / face_blurry<40 / eyes_closed≥0.5 / person_partial）可勾选组合；排除 category=document（paper/screenshot）与 screenshot；结果纯内存不落库（与 dedupe 同哲学）；单飞 AtomicBool+RunGuard；missing_metrics 提示「先去扫描入库」",
+        "补指标分析": "junk_backfill.rs（新）：对「缺指标」的老照片只补跑分析、不重扫全库。两条腿并发（tokio::join!）——影调腿 tone::analyze_paths_parallel（本地 CPU 多线程，线程数取 scan_perf::effective_threads，即扫描性能设置那个旋钮）+ AI 腿 vision::classify_paths（HTTP → Python 照片级并发 PHOTO_PARALLEL=6 + 加速默认开启，见 config.accel_setting 的 auto 分支）。写库只走 db.update_junk_metrics 窄口径 UPDATE（COALESCE 语义：传 None 保留旧值），绝不碰 AI/EXIF 列。每批 emit junk-backfill-progress（collect/analyze/store/done），支持 junk_backfill_cancel 停止（批次边界收手，已补上的保留）；完成后前端自动重跑判定。候选口径：sharpness/avg_luma 为 NULL 或（face_blur_avg 为 NULL 且 person_count>0），排除截图/文字类",
+        "前端": "scanModuleTabs 新分区 junk「废片清理🎞️」（插在重复清理与入库体检之间）；JunkPanel 复用 ScanShell+ReadoutStrip+视口懒加载缩略图；规则跨会话记住；默认全勾；删除走 delete_photos_to_trash（缩略图/content/persons 级联清除由该链路既有逻辑覆盖）；补分析入口（规则条「补指标 N」+ 缺指标警示栏）、进度条（确定/不确定两态）、停止按钮，完成后自动重跑判定",
+        "模型下载": "model_dl.rs 注册 eye-closed（扫描区，46KB，expect_bytes=46_164）；modelOfflinePackage.ts 注释同步推导依据（识别链路 5 项+闭眼=979,278,291 字节，圆整仍 979MB）",
+        "VCR_API_VERSION": "13→14（Rust vision.rs 与 python/server.py 成对抬），旧 Python 进程会被宿主自动重启"
+      },
+      "highlights": [
+        "判定与采集解耦：指标入库时顺带落（廉价），判定是「按规则筛选」可随时重跑——规则可改是这个功能的本质需求",
+        "闭眼模型零成本复用决策：用户要求「小模型可以加」，选型 OpenVINO Model Zoo 原始 ONNX 45KB（比 68 点 landmark+EAR 更准且更小，MRL 测试集 95.84%）",
+        "闭眼/清晰度指标在人脸质量闸门**之前**算（闸门会丢掉半截/闭眼的脸，而它们正是废片规则要抓的对象）",
+        "指标未测（None/-1.0）绝不误伤：任何规则都不会因「没测过」命中废片"
+      ],
+      "tests": [
+        "cargo check 通过；cargo test --lib 297 passed（含 8 个新增：junk_metric_upsert_follows_owns_groups / hit_reasons_matches_each_rule / metrics_missing_only_for_checked_rules / screenshot_and_document_excluded / test_laplacian_variance_orders_sharpness / update_junk_metrics_never_touches_ai_columns / update_junk_metrics_coalesce_keeps_untested / list_missing_junk_metrics_scope）",
+        "npx vue-tsc --noEmit 通过",
+        "impeccable detect 0 findings",
+        "Python 模块导入冒烟：ClassifyResult 新字段默认值正确（False/-1.0/-1.0）"
+      ],
+      "related_files": [
+        "src-tauri/src/junk.rs",
+        "src-tauri/src/junk_backfill.rs",
+        "src-tauri/src/tone.rs",
+        "src-tauri/src/db/content.rs",
+        "src-tauri/src/content.rs",
+        "src-tauri/src/vision.rs",
+        "src-tauri/src/model_dl.rs",
+        "python/vcr/services/eye_service.py",
+        "python/vcr/services/pipeline.py",
+        "python/vcr/schemas.py",
+        "python/vcr/config.py",
+        "python/vcr/model_registry.py",
+        "python/server.py",
+        "src/components/JunkPanel.vue",
+        "src/stores/junk.ts",
+        "src/types/junk.ts",
+        "src/utils/scanModuleTabs.ts",
+        "src/views/ScanHub.vue",
+        "src/utils/modelOfflinePackage.ts"
+      ],
+      "keywords": [
+        "废片",
+        "废片清理",
+        "疑似废片识别",
+        "闭眼检测",
+        "半截人物",
+        "失焦",
+        "过暗",
+        "清晰度",
+        "sharpness",
+        "拉普拉斯方差",
+        "eye_service",
+        "open-closed-eye-0001",
+        "JunkPanel",
+        "junk_scan",
+        "质量指标",
+        "FEAT-237"
+      ],
+      "created_at": "2026-12-03T15:20:00+08:00",
+      "updated_at": "2026-12-03T15:35:00+08:00"
+    },
+    {
+      "id": "FEAT-237b",
+      "name": "废片判定重构：「判定即补测」一条流水线 + 后台执行 + 真进度条/真停止",
+      "status": "done",
+      "date": "2026-12-04",
+      "module": "src-tauri/src/junk_run.rs（新，取代 junk_backfill.rs）／src-tauri/src/junk.rs／src-tauri/src/db/content.rs／src-tauri/src/tone.rs／src-tauri/src/vision.rs／src/components/JunkPanel.vue／src/stores/junk.ts／src/types/junk.ts",
+      "purpose": "用户现场反馈：废片清理要「补指标 20643」才能判定、没有进度条、点停止也不停。根因是判定与补测被拆成两个按钮两次点击，且补测的取消位没接进 analyze 阶段、进度只在写库阶段发。本次把两者合并成一次点击：先毫秒级判一遍（立刻有结果），再按勾选规则补测缺的指标，边补边重判（命中数往上长），全程一条真进度条 + 随时可停，任务在后台跑（切页面不中断）。",
+      "implementation": {
+        "合并入口": "新命令 junk_run（async）：judge（读库判定 38~62ms，两万张）→ plan（按规则算缺什么）→ 两条腿并发补测 → 终判。旧的 junk_scan / junk_backfill_metrics 两个命令删除，前端只调一个 run()。",
+        "按需取腿": "junk::plan_backfill 把「指标缺失状态」按勾选规则翻译成 needs_tone / needs_face：只勾失焦/过暗时不碰 AI；人脸三条只对 person_count>0 的照片跑（用户库 20643 张里仅 6646 张有人 → 砍掉 68% AI 负载）。",
+        "两条腿分道并发": "tone_worker 与 face_worker 是两个 tauri::async_runtime 任务，互不等待；主循环每 2.5s 重判一次并推增量结果。旧实现用 tokio::join! 把两条腿串在一轮里，人脸每批都要白等影调。",
+        "真取消": "junk_run_cancel 置位 Arc<AtomicBool>，两条腿在每个批边界读它；AI 腿内部 classify_paths 每 8 张再检查一次。旧版取消位只在写库循环里，join! 之前点了停止等于没点（日志实证 16:19:11 收到停止请求后任务继续跑）。",
+        "预检只做一次": "新增 vision::prepare_for_batches + classify_paths_prepared（跳过 ensure）。classify_paths 每次都 ensure_service_ready + ensure_face_channel_ready（冷加载实测 1.1~1.3s），分批循环里每批调一次会把开销乘几百倍。",
+        "不卡主线程": "整条流水线是 async 命令；Tauri 非 async 命令跑在主线程，旧版 junk_scan 同步执行会连带冻住整个界面事件循环。DB 锁只在「读一批状态」「写一批结果」两个短窗口持有。",
+        "进度可读": "RunProgress 带 stage/done/total/filled/message/report + 两条腿细分（tone_done/tone_total/face_done/face_total），前端一条进度条 + 一行「影调 a/b · 人脸 c/d · 已补 n 张」。",
+        "批量写库": "新增 db.update_junk_metrics_batch：一批一个事务、一次加锁（旧版逐条 UPDATE，两万张就是两万次锁抖动）。口径仍是 COALESCE，只动 6 个指标列。",
+        "影调调度": "tone::analyze_paths_parallel 改为 AtomicUsize 动态取号（原静态分片，遇到大图/慢图会只剩一个线程收尾）。",
+        "影调口径统一": "ToneType::key() 统一 kebab-case（low-key/mid-key/high-key），并加幂等迁移把历史 PascalCase 行改掉——影调筛选是 tone_type = ? 等值查询，两套值并存时筛选恒命中 0 行。",
+        "命中列表渲染": "结果行加 content-visibility: auto + contain-intrinsic-size，千行级别不再整表布局。"
+      },
+      "highlights": [
+        "一次点击 = 先出结果再补全：首屏结果 60ms 内可见，命中数随补测往上长",
+        "可停止真的能停：最迟一个批次（影调 64 张 / 人脸 32 张）内收手，已补指标保留",
+        "后台执行：进度监听放在 Pinia store（跨组件卸载存活），切页面回来仍然连续",
+        "release 实测（本机 Intel Ultra 5 245K，14 核）：影调腿 8 线程 7.5ms/张（133 张/s）→ 20643 张约 2.6 分钟；AI 腿 8 张/批约 265ms（≈30 张/s）→ 6646 张约 3.7 分钟；两条腿并发，五条规则全勾时整轮约 4 分钟"
+      ],
+      "tests": [
+        "cargo test --lib junk：plan_backfill_only_queues_requested_legs（只排需要的那条腿；无人脸照片不进人脸队列）",
+        "cargo test --lib db::content：junk_metrics_batch_write_is_coalesced（只跑一条腿不得把另一条腿写成空）",
+        "cargo test --lib db::content：migrate_tone_type_kebab_is_idempotent（只改历史行，二次为 0）",
+        "cargo test --lib content：p2_tone_only_path_still_writes_records / p2_tone_type_string_matches_other_branch（两条写入口径统一为 kebab）",
+        "全量 lib 测试 300 passed / 0 failed；npx vue-tsc --noEmit 无报错"
+      ],
+      "related_files": [
+        "src-tauri/src/junk_run.rs",
+        "src-tauri/src/junk.rs",
+        "src-tauri/src/db/content.rs",
+        "src-tauri/src/tone.rs",
+        "src-tauri/src/vision.rs",
+        "src-tauri/src/content.rs",
+        "src-tauri/src/lib.rs",
+        "src/components/JunkPanel.vue",
+        "src/stores/junk.ts",
+        "src/types/junk.ts"
+      ],
+      "keywords": [
+        "废片",
+        "junk",
+        "判定即补测",
+        "补指标",
+        "进度条",
+        "停止",
+        "后台执行",
+        "异步命令",
+        "主线程",
+        "sharpness",
+        "tone_type",
+        "kebab-case",
+        "批量写库",
+        "按需取腿"
+      ],
+      "created_at": "2026-12-04T22:40:00+08:00",
+      "updated_at": "2026-12-04T22:40:00+08:00"
     }
   ],
-  "updated": "2026-12-01T13:05:00.000Z"
+  "updated": "2026-12-04T14:40:00.000+00:00"
 }

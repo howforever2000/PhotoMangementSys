@@ -31,6 +31,21 @@ pub enum ToneType {
     HighKey,
 }
 
+impl ToneType {
+    /// 落库/筛选统一用的字符串口径（kebab-case）。
+    ///
+    /// FEAT-237b：**不得用 `format!("{:?}")`** —— Debug 给的是 `LowKey`，
+    /// 而影调筛选是 `tone_type = ?` 的等值查询、前端传 `low-key`，
+    /// 两套值并存时筛选恒命中 0 行（已用幂等迁移把历史行改成 kebab-case）。
+    pub fn key(self) -> &'static str {
+        match self {
+            ToneType::LowKey => "low-key",
+            ToneType::MidKey => "mid-key",
+            ToneType::HighKey => "high-key",
+        }
+    }
+}
+
 /// 单张照片的影调分析结果
 #[derive(Debug, Clone, Serialize)]
 pub struct PhotoTone {
@@ -44,6 +59,9 @@ pub struct PhotoTone {
     pub avg_luma: Option<f64>,
     /// 影调类型；无法统计时为 None
     pub tone_type: Option<ToneType>,
+    /// FEAT-237：全图清晰度（256px 灰度图的 Laplacian 方差）；解码失败为 None。
+    /// 相对指标：绝对值随缩放变化，判定用固定阈值只在本口径内成立。
+    pub sharpness: Option<f64>,
 }
 
 /// 扫描相册目录内所有图片的影调信息（递归子目录，跳过隐藏文件/目录）
@@ -79,10 +97,13 @@ pub fn analyze_paths(paths: &[std::path::PathBuf]) -> Vec<PhotoTone> {
 /// 为什么值得并行：影调是**纯 CPU + 独立 IO** 的任务（下采样解码 → 直方图），
 /// 单张之间零共享状态、零顺序依赖，天然易并行。
 ///
-/// 与 `analyze_paths` 的**结果完全等价**：
-/// - 同样先按 `file_name` 排序（多线程分片会打乱顺序，必须重排才能对齐单线程口径）
-/// - 分片方式同 `read_exif_paths_parallel`：`chunk = ceil(n / threads)`，
-///   各线程处理互不重叠的连续区间，最后按分片顺序拼接
+/// 与 `analyze_paths` 的**结果完全等价**：同样按 `file_name` 排序后返回
+/// （多线程完成顺序被打乱，必须重排才能对齐单线程口径）。
+///
+/// 调度纪律（FEAT-237b）：用 `AtomicUsize` 做**动态取号**，不再静态切分片。
+/// 静态分片的病是拖尾：一张 HEIC 大图的解码成本可能是普通 JPEG 的十倍，
+/// 切到最后只剩一个线程在干活，其余七个早已空等 —— 补测两万张时这段尾巴不小。
+/// 动态取号让先跑完的线程直接抓下一张，负载自然平衢。
 ///
 /// `threads` 由调用方按需给出；传 0 或 1 时退化为单线程，
 /// 避免小相册（几十张）为起线程付出调度开销。
@@ -96,18 +117,35 @@ pub fn analyze_paths_parallel(paths: &[std::path::PathBuf], threads: usize) -> V
         return analyze_paths(paths);
     }
 
-    let chunk = n.div_ceil(threads);
+    let next = std::sync::atomic::AtomicUsize::new(0);
     let mut tones: Vec<PhotoTone> = std::thread::scope(|scope| {
-        let handles: Vec<_> = paths
-            .chunks(chunk)
-            .map(|part| scope.spawn(move || analyze_paths(part)))
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                let next = &next;
+                scope.spawn(move || {
+                    let mut out: Vec<PhotoTone> = Vec::with_capacity(n.div_ceil(threads));
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= n {
+                            break;
+                        }
+                        let p = &paths[i];
+                        let name = p
+                            .file_name()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        out.push(analyze_photo(p, &name));
+                    }
+                    out
+                })
+            })
             .collect();
         let mut all: Vec<PhotoTone> = Vec::with_capacity(n);
         for h in handles {
             match h.join() {
                 Ok(mut v) => all.append(&mut v),
-                // 单张分析内部已经把「解码失败」收敛为 None 字段、不 panic，
-                // 线程 join 失败只可能是 OOM 等极端情况：跳过该分片而非整册失败。
+                // 单张分析内部已把「解码失败」收敛为 None 字段、不 panic，
+                // 线程 join 失败只可能是 OOM 等极端情况：跳过而不是整册失败。
                 Err(_) => {}
             }
         }
@@ -117,7 +155,7 @@ pub fn analyze_paths_parallel(paths: &[std::path::PathBuf], threads: usize) -> V
     tones
 }
 
-/// 分析单张图片：下采样解码 → 灰度直方图 → 平均亮度 → 影调类型
+/// 分析单张图片：下采样解码 → 灰度直方图 → 平均亮度 → 影调类型 → 清晰度
 fn analyze_photo(path: &Path, name: &str) -> PhotoTone {
     let mut tone = PhotoTone {
         file_name: name.to_string(),
@@ -125,6 +163,7 @@ fn analyze_photo(path: &Path, name: &str) -> PhotoTone {
         histogram: Vec::new(),
         avg_luma: None,
         tone_type: None,
+        sharpness: None,
     };
 
     let rgb = match decode_sampled(path) {
@@ -132,11 +171,14 @@ fn analyze_photo(path: &Path, name: &str) -> PhotoTone {
         None => return tone,
     };
 
-    // 统计灰度直方图（BT.601 加权亮度：0.299R + 0.587G + 0.114B，整数定点运算）
+    // 统计灰度直方图（BT.601 加权亮度：0.299R + 0.587G + 0.114B，整数定点运算），
+    // 同一趟顺带产出 256px 灰度图（清晰度复用，不再二次遍历）
     let mut hist = [0u64; 256];
+    let mut gray = Vec::with_capacity((rgb.width() * rgb.height()) as usize);
     for p in rgb.pixels() {
         let luma = (299 * p[0] as u32 + 587 * p[1] as u32 + 114 * p[2] as u32) / 1000;
         hist[luma as usize] += 1;
+        gray.push(luma as f64);
     }
 
     let total: u64 = hist.iter().sum();
@@ -155,7 +197,45 @@ fn analyze_photo(path: &Path, name: &str) -> PhotoTone {
     tone.histogram = hist.iter().map(|&c| c as u32).collect();
     tone.avg_luma = Some(avg_luma);
     tone.tone_type = Some(classify(avg_luma));
+    tone.sharpness = Some(laplacian_variance(&gray, rgb.width() as usize, rgb.height() as usize));
     tone
+}
+
+/// Laplacian 方差（清晰度）：256px 灰度图上的 4 邻域离散拉普拉斯响应的方差。
+///
+/// 为什么用方差而不是均值：失焦图整体低频、响应集中在 0 附近 → 方差极小；
+/// 清晰图边缘密集、响应绝对值大 → 方差大。这是经典 CV 口径
+/// （Pech-Pacheco 2000，与 Python 侧 cv2.Laplacian(...).var() 同语义）。
+///
+/// 值域与「废片」判定：256px 下实测清晰照片通常 > 100，失焦/运动模糊 < 30；
+/// 阈值收敛判定在 Rust 宿主 junk 模块，本函数只负责算。
+fn laplacian_variance(gray: &[f64], w: usize, h: usize) -> f64 {
+    if w < 3 || h < 3 {
+        return 0.0;
+    }
+    let mut sum = 0.0;
+    let mut sum_sq = 0.0;
+    let mut n = 0.0;
+    for y in 1..h - 1 {
+        let row = y * w;
+        for x in 1..w - 1 {
+            let i = row + x;
+            // 4 邻域拉普拉斯：L = 4*c - up - down - left - right
+            let l = 4.0 * gray[i]
+                - gray[i - w]
+                - gray[i + w]
+                - gray[i - 1]
+                - gray[i + 1];
+            sum += l;
+            sum_sq += l * l;
+            n += 1.0;
+        }
+    }
+    if n <= 0.0 {
+        return 0.0;
+    }
+    let mean = sum / n;
+    sum_sq / n - mean * mean
 }
 
 /// 平均亮度法判断影调类型：L̄ < 85 → 低调；L̄ > 170 → 高调；否则 → 中间调
@@ -229,6 +309,23 @@ mod tests {
         assert_eq!(classify(240.0), ToneType::HighKey);
     }
 
+    /// FEAT-237：清晰度指标 —— 平坦图方差≈0，边缘密集图方差大
+    #[test]
+    fn test_laplacian_variance_orders_sharpness() {
+        // 平坦图（全 128）：拉普拉斯响应全 0 → 方差 0
+        let flat = vec![128.0; 64 * 64];
+        assert_eq!(laplacian_variance(&flat, 64, 64), 0.0);
+        // 棋盘图（每像素黑白交替）：4 邻域响应极大 → 方差远大于 0
+        let mut chess = vec![0.0; 64 * 64];
+        for y in 0..64 {
+            for x in 0..64 {
+                chess[y * 64 + x] = if (x + y) % 2 == 0 { 0.0 } else { 255.0 };
+            }
+        }
+        let v = laplacian_variance(&chess, 64, 64);
+        assert!(v > 10_000.0, "棋盘图方差应极大，实际 {v}");
+    }
+
     #[test]
     fn test_scan_fixture_tone_dir() {
         // 测试图片目录：项目根 test_fixture_photos（不存在则跳过）
@@ -265,3 +362,6 @@ mod tests {
         assert!(!tones.iter().any(|t| t.file_name.contains("hidden")));
     }
 }
+
+
+

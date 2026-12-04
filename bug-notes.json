@@ -6997,7 +6997,359 @@
       "fix": "install_update 改用 CommandExt::raw_arg 把命令行原文逐字传给 cmd（args() 的 \\\" 转义 cmd 不认，start 令牌错乱弹「找不到 '\\'」）；命令串抽纯函数并加两条回归测试。",
       "updated_at": "2026-12-01T10:05:36+08:00",
       "fixed_at": "2026-12-01T10:05:36+08:00"
+    },
+    {
+      "id": "BUG-2026-1202-001",
+      "date": "2026-12-02",
+      "status": "resolved",
+      "title": "人物照片删光后头像仍在：回收站删除只级联 content.db，没清 persons.db 的 faces",
+      "module": "src-tauri/src/photos.rs::delete_photos_to_trash / delete_photo_files、src-tauri/src/persons.rs::delete_faces_by_paths",
+      "symptom": [
+        "人物页点开某人（P514，15 张）全选 → 删除文件（移入回收站），返回人物墙该人物卡片/头像仍在",
+        "再点进去只能看到 0 张图（或标题按旧 faces 行仍显示 15 / 15 张），头像也还能画出来",
+        "同一条链路在相册 / 时间线 / 人物右键删除都能复现，不只是人物页"
+      ],
+      "root_cause": {
+        "summary": "回收站删除只级联删了主库扫描记录（content），persons.db 是独立库，faces 行与 persons.face_count 没人清 → 空人物继续被 list_persons 返回。",
+        "detail": [
+          "delete_photos_to_trash 的成功分支只有 db.delete_content_by_paths(ok_paths)；purge_photo_data 才调了 persons::delete_faces_by_paths",
+          "persons.face_count 是缓存列：只有 delete_faces_by_paths → recompute_person 才会重算张数、把一张脸都不剩的人物整行删掉",
+          "前端 refreshAfterFaceChange 已经在删除后 load() 重拉列表，问题不在 UI；列表里那个人是后端真返回的",
+          "delete_photo_files（永久删除）同样漏了这一步，两个删除入口口径不一致"
+        ]
+      },
+      "evidence_log": [
+        "代码对照：purge_photo_data 有 persons::delete_faces_by_paths(&paths)，delete_photos_to_trash / delete_photo_files 都没有",
+        "用户截图：P514「15 / 15 张」全选删除后，人物墙仍保留该头像",
+        "cargo test --lib list_persons：真人库 928 人，删除后重算逻辑由既有 recompute_person 单测覆盖"
+      ],
+      "solution": {
+        "summary": "两个删除入口在内容库清理后、**锁外**调用 persons::delete_faces_by_paths(ok_paths)，统一级联清人脸并重算质心/张数。",
+        "steps": [
+          "delete_photos_to_trash：成功路径把 delete_content_by_paths 收进块作用域释放 content 锁，再调 delete_faces_by_paths(&ok_paths)",
+          "delete_photo_files：同样在释放 content 锁后补一次 faces 级联（与回收站同一口径）",
+          "两处都只处理成功项（ok_paths），失败项保留原状可重试；结果写日志 [trash] / [delete_photo_files] 人物人脸级联清理"
+        ]
+      },
+      "lessons": [
+        "删除/清理链路里每个独立库（content.db、persons.db、向量、缩略图）都要各自级联，不能假设一个 delete_content_by_paths 全包",
+        "跨库调用要放在**锁外**：persons.db 与 content.db 是两把锁，嵌套会放大锁序风险与持锁时间",
+        "人物是否该存在的事实源是 faces 表，persons.face_count 只是缓存列；删除后必须走 recompute_person 而不是改计数"
+      ],
+      "related_files": [
+        "src-tauri/src/photos.rs",
+        "src-tauri/src/persons.rs"
+      ],
+      "keywords": [
+        "人物",
+        "头像残留",
+        "回收站删除",
+        "delete_photos_to_trash",
+        "delete_faces_by_paths",
+        "persons.db",
+        "级联删除"
+      ],
+      "created_at": "2026-12-02T22:30:00+08:00",
+      "fix": "delete_photos_to_trash / delete_photo_files 成功项级联 persons::delete_faces_by_paths（锁外调用），空人物由 recompute_person 整行删除",
+      "updated_at": "2026-12-02T22:30:00+08:00",
+      "fixed_at": "2026-12-02T22:30:00+08:00"
+    },
+    {
+      "id": "BUG-2026-1202-002",
+      "date": "2026-12-02",
+      "status": "resolved",
+      "title": "「处理这张照片」弹窗文字全隐形：底色跟深浅模式、字色跟实际背景，浅底+深色模式撞成深底深字",
+      "module": "src/components/PhotoDeleteDialog.vue",
+      "symptom": [
+        "人物页选中照片点删除，弹窗里只剩 👁/🔁/🧹/🗑 四个 emoji 和右下角「取消」",
+        "标题「处理这张照片（15 张）」、说明文字、四个选项的名称与解释全都看不见",
+        "截图做对比度拉伸后才看到文字轮廓 —— 字在，但和底色几乎同色"
+      ],
+      "root_cause": {
+        "summary": "弹窗底色按 theme.isDark（用户选的深/浅模式）内联下发，文字 color: inherit 继承 body 的 --color-text（theme.ts 按**实际背景**/玻璃等效色推导）；浅色背景 + 深色模式时两者反向，成为深底深字。",
+        "detail": [
+          "pdd-dialog 的 background 是内联 style：isDark ? rgba(30,34,46,.96) : #fff",
+          "Teleport 到 body 后没有祖先 color 上下文，文字继承 body 的 --color-text；FEAT-105 起这个变量按实际页面背景下发，与 mode 无关",
+          "theme.ts 已经为弹层准备了一对同向令牌 --popup-bg / --popup-fg（底色取文字色的反向实色），main.css 的 .dialog 也在用；PhotoDeleteDialog 自建样式没接这套令牌",
+          "ConfirmDialog 之所以没暴露：它的底色与标题/正文都显式跟着 mode 走，两侧同向"
+        ]
+      },
+      "evidence_log": [
+        "截图采样：弹窗外背景（50% 黑遮罩下）≈ (116,111,103) → 原色约 (232,222,206) 属浅底；弹窗内 ≈ (34,37,48) 属深底",
+        "把弹窗区域做 min/max 对比度拉伸后，四行选项文案与「取消」清晰可辨 → 字形正常，只有颜色重合",
+        "npx vue-tsc --noEmit 通过（去掉 useThemeStore 依赖后无未用变量）"
+      ],
+      "solution": {
+        "summary": "弹窗底色与字色改用同一对令牌 --popup-bg / --popup-fg，删掉按 mode 内联的底色与无用的 useThemeStore。",
+        "steps": [
+          "模板去掉 pdd-dialog 的 :style background",
+          ".pdd-dialog 增加 background: var(--popup-bg, #ffffff) 与 color: var(--popup-fg, #1f2733)",
+          "移除 import useThemeStore 与 const theme（本文件不再使用）"
+        ]
+      },
+      "lessons": [
+        "同一个容器上「底色」和「字色」必须来自同一套 token 对，不能一个跟用户模式、一个跟实际背景",
+        "Teleport 到 body 的弹层没有祖先色上下文：要么显式 color，要么用 theme.ts 下发的弹层令牌对",
+        "排查「文字看不见」先做截图像素采样 + 对比度拉伸，一眼区分「没渲染」（布局/数据）与「同色」（token 撞车）"
+      ],
+      "related_files": [
+        "src/components/PhotoDeleteDialog.vue",
+        "src/stores/theme.ts",
+        "src/assets/main.css"
+      ],
+      "keywords": [
+        "弹窗",
+        "文字看不见",
+        "对比度",
+        "popup-bg",
+        "popup-fg",
+        "Teleport",
+        "深色模式",
+        "浅色背景"
+      ],
+      "created_at": "2026-12-02T22:40:00+08:00",
+      "fix": "PhotoDeleteDialog 的 .pdd-dialog 改用 --popup-bg / --popup-fg（同源 token 对），去掉内联 isDark 底色",
+      "updated_at": "2026-12-02T22:40:00+08:00",
+      "fixed_at": "2026-12-02T22:40:00+08:00"
+    },
+    {
+      "id": "BUG-2026-1202-003",
+      "date": "2026-12-02",
+      "status": "resolved",
+      "title": "扫描入库运行态字体重叠：上排卡片被压到内容高度以下，四项读数溢出到队列上",
+      "module": "src/components/GlobalScanPanel.vue（.gs-top / .gs-hero-body / .gs-table 当前行）",
+      "symptom": [
+        "扫描进行中（24 册排队）时，任务卡里「已完成 / 本轮入库 / 失败文件 / 队列」四项读数与下方队列行叠在一起，文字糊成一片",
+        "扫描源列表只剩 2~3 行，最后一行被切半；本次扫描结果卡压在窗口底缘，表头与首行只露一半",
+        "问题只在窗口高度较矮时出现：1590×1021 物理像素（Windows 125% 缩放 ≈ 1272×817 CSS）必现，1440×900 以下越来越重"
+      ],
+      "root_cause": {
+        "summary": "FEAT-231 的 100vh flex 布局给上排容器与卡片都写了 min-height:0（.gs-top / .gs-card / .gs-hero-body），窗口矮于内容时它们被继续压缩，任务卡主体缩到 111px，四项读数以 overflow:visible 绘制到下面的队列区域。",
+        "detail": [
+          ".gs-top 是 .scan-body（flex column）的子项：flex:1 1 0 + min-height:0 → 剩余高度不足时继续瘦身",
+          ".gs-hero-body 同样 flex:1 + min-height:0，内容（环 108 / 名称 / 通道 / 四项读数 ≈186px）被压到 111px 后不裁剪，直接溢出到 .gs-queue",
+          "Playwright 实测 kv 底 > 队列顶：1280×800 67px、1272×817（125% 缩放下的 1590×1021）53px、1366×768 92px",
+          "另有一处同色叠读：当前行背景用 brand-soft，行内「扫描中」徽标背景也是 brand-soft、字色 brand-ink，浅底上几乎读不出字"
+        ]
+      },
+      "evidence_log": [
+        "用户截图 1590×1021（物理）显示四项读数与队列行交错；把截图裁切放大后确认两套文字落在同一 y 区间",
+        "用 Tauri 桩 + 永不返回的 scan_album_combined 复刻运行态，在 5 档视口量 .gs-kv.bottom - .gs-queue.top：1590×1021=0、1440×900=0、1280×800=67、1272×817=53、1366×768=92",
+        "修复后同脚本复测：5 档全部 0；bodyScroll 在 1440×900 轻微滚动（31px）、1280×800 滚动 108px，不再重叠"
+      ],
+      "solution": {
+        "summary": "给上排容器加「内容高度下限」（410px，实测任务卡内容 ≈393px），空间不足时由 .scan-body 出滚动条；扫描源列表给 200px 下限、结果卡收为 clamp(170px, 23vh, 240px)；当前行的「扫描中」徽标改实底墨字。",
+        "steps": [
+          ".gs-top 的 min-height:0 → min-height:410px（保留 flex:1，宽屏仍吃满剩余高度）",
+          ".gs-album-list 的 min-height:0 → 200px（矮窗不再把扫描源压成 2 行）",
+          ".gs-result 由 clamp(160px,21vh,210px) → clamp(170px,23vh,240px)",
+          ".gs-table tr.row-current td 背景降为 7% 琥珀；行内 .gs-st.st-running（表格与队列）改 background:var(--brand) + color:var(--on-brand)"
+        ]
+      },
+      "lessons": [
+        "「100vh flex 铺满」与「窗口矮于内容」是一对矛盾：只写 min-height:0 会让内容被压出叠字，必须给内容区一个实测出来的高度下限，把溢出交给滚动容器",
+        "用户截图是物理像素：Windows 125% 缩放下 1590×1021 对应 CSS 1272×817，验收必须按 CSS 视口量，否则 1590 宽下测不出问题",
+        "同一块底上用同色系做「行高亮 + 状态徽标」会互相吃掉对比度；高亮行里的徽标要用实底 + 反色字"
+      ],
+      "related_files": [
+        "src/components/GlobalScanPanel.vue",
+        ".visual/verify-scan-layout.cjs",
+        ".visual/health-redesign/scan-running-1272x817.png"
+      ],
+      "keywords": [
+        "扫描入库",
+        "字体重叠",
+        "min-height",
+        "flex",
+        "100vh",
+        "四项读数",
+        "队列",
+        "GlobalScanPanel",
+        "125% 缩放",
+        "状态徽标",
+        "对比度"
+      ],
+      "created_at": "2026-12-02T22:42:00+08:00",
+      "fix": "上排 min-height:410px + 列表 min-height:200px + 结果卡 170~240px；空间不够时由 .scan-body 滚动；当前行状态徽标改实底反色",
+      "updated_at": "2026-12-02T23:10:00+08:00",
+      "fixed_at": "2026-12-02T22:42:00+08:00",
+      "followup": "2026-12-02 晚：全局扫描改为左右分栏（FEAT-235），上排两卡与底部结果表已移除，各栏独立滚动；本条的高度下限补丁随之删除，但「不要用 min-height:0 把内容压到互相重叠」的结论仍成立。"
+    },
+    {
+      "id": "BUG-2026-1203-001",
+      "date": "2026-12-03",
+      "status": "resolved",
+      "title": "重复清理与扫描分组工具执行后版面塌陷叠字：结果区/双栏被压扁，空态与结果同屏",
+      "module": "src/components/DedupePanel.vue · src/views/TestScan.vue（.dupe-grid / .rule-grid / EmptyState 条件）",
+      "symptom": [
+        "重复清理跑完全库查重后（1256×807 矮窗）：组列表卡塌陷，分页条、阈值/耗时脚注与组行叠在一起，底部「全库重复照片检测」放大镜空态与结果区同屏出现",
+        "扫描分组工具（同为矮窗）：分组规则卡行式控件、seg 按钮、预览树空文案互相叠压，空态文字叠在卡上",
+        "窗口越矮越重；1440×900 下不明显"
+      ],
+      "root_cause": {
+        "summary": "两个分区组件处在 ScanShell 的 100vh flex 链上，.dupe-grid / .rule-grid 均 flex:1 + min-height:0；窗口矮于内容时被压到接近 0 高，卡片内部行以 overflow:visible 画出卡框，与分页条/脚注/空态叠成一片 —— 与 BUG-2026-1202-003 同构。",
+        "detail": [
+          "DedupePanel 另有一处模板逻辑错误：第二个 EmptyState（未扫描空态）条件是 !store.running，有结果时也成立 → 空态与结果同屏渲染",
+          "EmptyState 自带 72px 大 padding 且 flex:none，矮窗下不收缩，把上方结果区进一步往下挤",
+          "效果图（scan-tool-mockup）无此问题：其宿主不是 100vh 压缩链，flex:1+min-height:0 在那里不会触发压缩"
+        ]
+      },
+      "evidence_log": [
+        "用户截图 1256×807 / 1276×824：重复清理结果区塌陷 + 放大镜空态同屏；分组工具规则卡与空态叠字",
+        "Playwright 桩（dedupe_scan 返回 14 组）复现并量测：修复前 dupe-grid 被压至 0 高区域；修复后 .visual/verify-scan-overlap.cjs 三视口（1256×807 / 1276×824 / 1440×900）gridOverNote / listOverCardFoot / criteriaOverGrid / stripOverGrid / rowsOverRuleFoot 全部为 0，dedupe 有结果时 emptyCount=0",
+        "vue-tsc --noEmit 0 错误"
+      ],
+      "solution": {
+        "summary": "按 BUG-2026-1202-003 的结论给内容区加实测高度下限，溢出交给滚动容器；并修空态互斥条件。",
+        "steps": [
+          "DedupePanel：.dupe-grid min-height:0 → 430px（矮窗由 .scan-body 出滚动条）；.group-list min-height:120px 让行溢出走列表自身滚动；EmptyState 第二个条件加 !hasResult（有结果不再渲染未扫描空态）；:deep(.empty-state) 允许收缩（padding 72→40px）",
+          "TestScan：.rule-grid min-height:0 → 340px；.tree min-height:96px；:deep(.empty-state) 同款收缩",
+          "两页 @media (max-width:1180px) 单栏时 min-height:0 + flex:none（纵向堆叠后内容更高，下限交给自然高度 + 滚动）"
+        ]
+      },
+      "lessons": [
+        "ScanShell 的 100vh flex 链是共享前提：任何直接子区写 flex:1 + min-height:0 之前，先确认「窗口矮于内容」时的压缩行为；必须给实测内容高度下限（BUG-2026-1202-003 结论第二次适用，属系统性坑）",
+        "「空态」组件的条件要写全互斥（!running && !hasResult），只写 !running 会让空态与结果同屏",
+        "固定大 padding 的空态放进 flex 列要允许收缩（:deep 覆写 padding），否则它自己不缩、把邻居挤变形",
+        "Playwright 桩必须补 window.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener，否则 event.js 的 _unlisten 在页面卸载监听时报错，干扰错误归因"
+      ],
+      "related_files": [
+        "src/components/DedupePanel.vue",
+        "src/views/TestScan.vue",
+        ".visual/verify-scan-overlap.cjs",
+        ".visual/health-redesign/dedupe-result-1256x807.png",
+        ".visual/health-redesign/tool-dir-1256x807.png"
+      ],
+      "keywords": [
+        "重复清理",
+        "扫描分组工具",
+        "字体重叠",
+        "版面塌陷",
+        "min-height",
+        "100vh",
+        "DedupePanel",
+        "TestScan",
+        "EmptyState",
+        "空态同屏",
+        "矮窗"
+      ],
+      "created_at": "2026-12-03T13:55:00+08:00",
+      "fix": ".dupe-grid 430px / .rule-grid 340px / .tree 96px / .group-list 120px 高度下限 + 单栏媒体查询放开；EmptyState 条件补 !hasResult；空态允许收缩",
+      "updated_at": "2026-12-03T13:55:00+08:00",
+      "fixed_at": "2026-12-03T13:55:00+08:00"
+    },
+    {
+      "id": "BUG-2026-1203-002",
+      "date": "2026-12-03",
+      "status": "resolved",
+      "title": "重复清理第二次进入/重扫后缩略图不立即显示：thumbQueue 缓存命中不走 onPair 回调",
+      "module": "src/utils/thumbQueue.ts（getThumbs）· src/components/DedupePanel.vue（loadThumbsFor）",
+      "symptom": [
+        "第一次跑重复清理，缩略图正常渐进亮出；切走分区再切回（或退出页面再进来）后，结果还在但所有缩略图卡在首字母占位",
+        "必须等某个动作触发重新入队才可能恢复；视觉上就是「重复扫描后缩略图不能立即显示」"
+      ],
+      "root_cause": {
+        "summary": "getThumbs 对「模块级 ready 缓存命中」的路径只写入返回数组，不调 onPair；而 DedupePanel.loadThumbsFor 只靠 onPair 渐进渲染、忽略了 await 的返回值。组件重挂载后组件级 thumbs 清空、请求全部命中缓存 → 回调永不触发 → 占位图永远不亮。",
+        "detail": [
+          "thumbQueue.ready 是模块级 Map（跨组件存活），DedupePanel.thumbs 是组件级 shallowRef（重挂载即清空）——两层缓存的寿命差是前提",
+          "getThumbs 旧代码：hit 命中 → result.push 后 continue，没有 onPair 调用点",
+          "时间线（stores/timeline.ts ensureThumbs）用 getThumbs 时既挂回调也用返回值兜底语义不同，但同样受益于回调语义统一"
+        ]
+      },
+      "evidence_log": [
+        "Playwright 桩复现（.visual/verify-dedupe-thumb-remount.cjs）：首轮 imgs=8；切走切回后 imgs=0 / placeholders=8 —— FAIL 复现",
+        "修复后同探针：重挂载后 imgs=8 / placeholders=0 —— PASS",
+        "回归：verify-scan-overlap.cjs 三视口重叠全 0、ERRORS (none)；npm test 412/412；vue-tsc 0 错误"
+      ],
+      "solution": {
+        "summary": "两道防线：① getThumbs 缓存命中也派发 onPair（queueMicrotask，与未命中路径同为异步口径）；② loadThumbsFor 把 await getThumbs 的返回值兜底合并进 thumbs（回调链路任何环节失效仍保证落值）。",
+        "steps": [
+          "thumbQueue.getThumbs：收集 hotPairs，need.length 判断与 pump 之后统一 queueMicrotask 派发 onPair",
+          "DedupePanel.loadThumbsFor：await 结果非空时直接写 thumbs.value（覆盖 rAF 帧回调在组件销毁瞬间作废的边界）"
+        ]
+      },
+      "lessons": [
+        "「批量取值 + 可选回调」的 API 两条出口必须语义一致：调用方可能只依赖其中一条（回调 or 返回值），命中/未命中两条路径都要走同一套出口",
+        "模块级缓存与组件级缓存的寿命差是这类「第二次进入不工作」问题的通用形状：排查时先问「第二次进来的数据来源哪层缓存」",
+        "queueMicrotask 派发命中回调，保持「回调异步到达」口径，避免同步回调让调用方渲染节奏不一致"
+      ],
+      "related_files": [
+        "src/utils/thumbQueue.ts",
+        "src/components/DedupePanel.vue",
+        ".visual/verify-dedupe-thumb-remount.cjs",
+        ".visual/health-redesign/dedupe-thumb-remount.png"
+      ],
+      "keywords": [
+        "缩略图",
+        "重复清理",
+        "缓存命中",
+        "onPair",
+        "重挂载",
+        "占位图",
+        "thumbQueue",
+        "getThumbs",
+        "回调",
+        "立即显示"
+      ],
+      "created_at": "2026-12-03T14:20:00+08:00",
+      "fix": "getThumbs 命中路径补 onPair 微任务派发 + loadThumbsFor 返回值兜底合并",
+      "updated_at": "2026-12-03T14:20:00+08:00",
+      "fixed_at": "2026-12-03T14:20:00+08:00"
+    },
+    {
+      "id": "BUG-2026-1204-001",
+      "date": "2026-12-04",
+      "status": "resolved",
+      "title": "废片补测「停止」无效 + 全程无进度 + 判定卡死：取消位没进 analyze 段、进度只在写库段发、判定跑在主线程",
+      "module": "src-tauri/src/junk_backfill.rs（旧）／src-tauri/src/junk.rs（junk_scan）／src/stores/junk.ts",
+      "symptom": [
+        "点「补指标 20643」后进度条长时间停在 0%，不知道在干什么",
+        "点「停止」没有任何效果，任务继续跑；界面上「判定中…」按钮一直灰着",
+        "点了判定没有任何反馈，看起来像卡死（用户误以为要等很久）"
+      ],
+      "root_cause": {
+        "summary": "三个独立缺陷叠在一起：①取消位只被写库循环读取，而 tokio::join!(影调, AI) 必须两条腿全部跑完才轮到写库，analyze 阶段读不到取消位；②进度只在写库阶段每 32 条 emit 一次，analyze 阶段只有一条 0/N；③junk_scan 是同步命令，Tauri 里跑在主线程，还要抢全局 DB 锁——别处占着锁时整个界面一起冻住。",
+        "detail": [
+          "junk_backfill.rs：AI 腿拿到的是新造的 Arc::new(AtomicBool::new(false))，与用户的 BACKFILL_CANCEL 无关",
+          "junk_backfill.rs：BACKFILL_CANCEL 只在 store 循环与 join! 之后检查，analyze 阶段天然无效",
+          "junk_backfill.rs：emit 只在 collect / analyze(0, total) / store 三个阶段，进度条 0% 停十几分钟",
+          "junk.rs：junk_scan 非 async → 主线程执行；且与补测共用单飞锁，补指标在跑时判定直接被拒（日志 16:19:56 实证）"
+        ]
+      },
+      "evidence_log": [
+        "[2026-12-03 16:19:11] [junk.backfill] 收到停止请求（当前批次完成后停止）—— 之后无「完成」日志，任务未在取消点收手",
+        "[2026-12-03 16:19:56] [junk] 拒绝重复判定 | 判定或补分析正在跑（判定被补测拒绝）",
+        "[2026-12-03 15:55:34] junk_scan END 耗时 38ms | 命中 577 / 参评 20643 · 缺指标 20643（判定本身是毫秒级）",
+        "直连 photos.db 核对：24194 行里 avg_luma 有值 24114、sharpness 有值 0、face_blur_avg 有值 0、person_count>0 = 6646（旧库列是后加的，所以整库都「缺指标」）"
+      ],
+      "solution": "判定与补测合并为 junk_run 一条 async 流水线；取消位用 Arc<AtomicBool> 直通两条腿的批边界（AI 腿内部每 8 张再查一次）；进度由主循环每 2.5s 推一次（含两条腿细分）；两条腿改成独立任务并发；预检提到整轮一次；写库改批量事务。详见 FEAT-237b。",
+      "lessons": [
+        "「可取消」必须在**每一个可能长时间阻塞的阶段**都检查取消位，只在收尾阶段检查等于没有",
+        "进度事件要覆盖**整个**流水线，而不是最后一个阶段；否则用户看到的是「停在 0%」",
+        "Tauri 里凡是会等 HTTP / 磁盘 / 多线程解码的命令，一律 async + spawn_blocking，同步命令会冻住整个界面",
+        "先量再改：本次实测 release 下影调腿 7.5ms/张（133 张/s），『两万张要几十分钟』是 debug 构建的错觉"
+      ],
+      "related_files": [
+        "src-tauri/src/junk_run.rs",
+        "src-tauri/src/junk.rs",
+        "src/stores/junk.ts",
+        "src/components/JunkPanel.vue"
+      ],
+      "keywords": [
+        "废片",
+        "补指标",
+        "取消无效",
+        "没有进度条",
+        "主线程阻塞",
+        "junk_backfill",
+        "junk_run",
+        "async 命令"
+      ],
+      "created_at": "2026-12-04T22:40:00+08:00",
+      "fix": "FEAT-237b：junk_run 一条流水线 + 真取消 + 真进度 + 批量写库 + 按需取腿",
+      "updated_at": "2026-12-04T22:40:00+08:00",
+      "fixed_at": "2026-12-04T22:40:00+08:00"
     }
   ],
-  "updated": "2026-12-01T10:05:36+08:00"
+  "updated": "2026-12-04T14:40:00.000+00:00"
 }

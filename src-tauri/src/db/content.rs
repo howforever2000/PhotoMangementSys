@@ -83,6 +83,15 @@ pub struct PhotoContentRecord {
     pub shutter_num: Option<f64>,
     pub tone_type: Option<String>,
     pub avg_luma: Option<f64>,
+    // FEAT-237：废片质量指标（AI 腿顺带产出；None = 未采集/未测）
+    /// 人物框贴画面边缘（半截人物）
+    pub person_partial: Option<bool>,
+    /// 闭眼脸占比（0~1）；None = 未测（无人脸/闭眼模型缺失）
+    pub eyes_closed_ratio: Option<f64>,
+    /// 检出人脸平均清晰度（对齐 112 Laplacian 方差）；None = 未测
+    pub face_blur_avg: Option<f64>,
+    /// 全图清晰度（256px 缩略 Laplacian 方差；影调腿顺带产出）
+    pub sharpness: Option<f64>,
     pub lat: Option<f64>,
     pub lon: Option<f64>,
     /// **P2**：本次写入声明「我产出了哪些字段组」。
@@ -108,11 +117,43 @@ pub struct PhotoContentRecord {
 /// - \i\：AI/人物识别的产物（category / label / top3 / 人物 / content 检索串）
 /// - \exif\：EXIF 解析的产物（拍摄时间 / 地点 / 快门 / ISO / 光圈 / 焦段 / GPS）
 /// - \	one\：影调分析的产物（tone_type / avg_luma）
+///
+/// FEAT-237：废片质量指标不设独立开关，挂在既有组上 ——
+/// person_partial / eyes_closed_ratio / face_blur_avg 随 **ai** 组（Python 侧产出），
+/// sharpness 随 **tone** 组（Rust 影调腿顺带产出）。勾对应腿就覆盖，没勾就 COALESCE。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FieldGroups {
     pub ai: bool,
     pub exif: bool,
     pub tone: bool,
+}
+
+/// FEAT-237b：一行照片的「指标缺失状态」——「判定即补测」的规划输入
+///
+/// 只回答「缺哪几项」，不含任何指标值：用它就能算出这张应该跑哪条腿
+/// （影调腿 / 人脸腿 / 都不跑），避免把整库指标读回内存。
+#[derive(Debug, Clone)]
+pub struct JunkMetricState {
+    pub path: String,
+    /// 检出人数（0 = 无人脸，人脸三条规则对它天然无意义，不必跑人脸腿）
+    pub person_count: i64,
+    pub missing_sharpness: bool,
+    pub missing_luma: bool,
+    pub missing_face_blur: bool,
+    pub missing_eyes_closed: bool,
+    pub missing_person_partial: bool,
+}
+
+/// FEAT-237b：批量写回时的单行补丁（None = 保留原值，与 COALESCE 口径一致）
+#[derive(Debug, Clone)]
+pub struct JunkMetricsPatch<'a> {
+    pub path: &'a str,
+    pub person_partial: Option<bool>,
+    pub eyes_closed_ratio: Option<f64>,
+    pub face_blur_avg: Option<f64>,
+    pub sharpness: Option<f64>,
+    pub avg_luma: Option<f64>,
+    pub tone_type: Option<&'a str>,
 }
 
 impl FieldGroups {
@@ -499,6 +540,20 @@ impl Database {
         let _ = self.conn.execute_batch("ALTER TABLE photo_content_scan ADD COLUMN shutter_num REAL;");
         let _ = self.conn.execute_batch("ALTER TABLE photo_content_scan ADD COLUMN tone_type TEXT;");
         let _ = self.conn.execute_batch("ALTER TABLE photo_content_scan ADD COLUMN avg_luma REAL;");
+        // FEAT-237：废片质量指标（旧库幂等加列）
+        let _ = self.conn.execute_batch("ALTER TABLE photo_content_scan ADD COLUMN person_partial INTEGER;");
+        let _ = self.conn.execute_batch("ALTER TABLE photo_content_scan ADD COLUMN eyes_closed_ratio REAL;");
+        let _ = self.conn.execute_batch("ALTER TABLE photo_content_scan ADD COLUMN face_blur_avg REAL;");
+        let _ = self.conn.execute_batch("ALTER TABLE photo_content_scan ADD COLUMN sharpness REAL;");
+        // FEAT-237b：影调类型口径统一（PascalCase → kebab-case，幂等）
+        // 必须在任何 tone_type 等值筛选（影调下拉）之前跑完，否则筛选命中 0 行。
+        match self.migrate_tone_type_kebab() {
+            Ok(0) => {}
+            Ok(n) => crate::logger::log_info(&format!(
+                "[db.migrate] tone_type 口径统一：{n} 行 PascalCase → kebab-case"
+            )),
+            Err(e) => crate::logger::log_warn(&format!("[db.migrate] tone_type 口径统一失败（不影响启动）: {e}")),
+        }
 
         // P2 FTS5 全文索引：加速内容搜索（label/category/sub_category/person_ids）
         // FTS5 表通过 Porter stemming 分词（中文场景按字分），content 列同步主表
@@ -1883,10 +1938,205 @@ impl Database {
         Ok(n)
     }
 
+    /// FEAT-237：**只写废片质量指标**的窄口径更新（补指标分析专用）
+    ///
+    /// 为什么单独一条 SQL，而不是走 `upsert_photo_contents`：
+    /// 补指标是「对已入库照片补跑分析」，它**不产出任何 AI/EXIF/影调字段**。
+    /// 若复用 upsert，就必须为它声明一整组 `owns`（AI 组会被判为「本次拥有」→
+    /// 把已有 category/label/人物按 excluded 的 None 写空，正是 BUG-2026-0910-007 的
+    /// 事故形态）。这里只 UPDATE 4 个指标列，其余列纹丝不动 —— 单职责、零回归。
+    ///
+    /// 语义：只更新**已存在的行**（补指标不建档，没有入库行的照片本就不参与废片判定）；
+    /// 返回实际更新行数。
+    ///
+    /// 口径：`COALESCE(?n, 旧值)` —— 传 None 的项保留原值。补指标可能只跑了一条腿
+    /// （例如只补影调不补人脸），不该把另一条腿已有的结果写成空。
+    pub fn update_junk_metrics(
+        &self,
+        path: &str,
+        person_partial: Option<bool>,
+        eyes_closed_ratio: Option<f64>,
+        face_blur_avg: Option<f64>,
+        sharpness: Option<f64>,
+        avg_luma: Option<f64>,
+        tone_type: Option<&str>,
+    ) -> Result<usize, DbError> {
+        self.conn
+            .execute(
+                "UPDATE photo_content_scan
+                    SET person_partial = COALESCE(?2, person_partial),
+                        eyes_closed_ratio = COALESCE(?3, eyes_closed_ratio),
+                        face_blur_avg = COALESCE(?4, face_blur_avg),
+                        sharpness = COALESCE(?5, sharpness),
+                        avg_luma = COALESCE(?6, avg_luma),
+                        tone_type = COALESCE(?7, tone_type)
+                  WHERE path = ?1",
+                params![
+                    path,
+                    person_partial.map(|v| if v { 1i64 } else { 0i64 }),
+                    eyes_closed_ratio,
+                    face_blur_avg,
+                    sharpness,
+                    avg_luma,
+                    tone_type,
+                ],
+            )
+            .map_err(DbError::Sqlite)
+    }
+
+    /// FEAT-237b：全量指标缺失状态（「判定即补测」的规划输入）
+    ///
+    /// 与 `list_paths_missing_junk_metrics` 的差别是**口径粒度**：那个方法只回答
+    /// 「这张缺不缺」，本方法回答「这张**具体**缺哪几项」。因为补测要按勾选规则
+    /// 决定跑哪条腿 —— 只勾「全图失焦」时，已经有 avg_luma 的行根本不该进队列。
+    ///
+    /// 截图/文字类直接排除（与判定口径同源，避免两处各写一份排除名单）。
+    pub fn list_junk_metric_states(
+        &self,
+        user_id: i64,
+    ) -> Result<Vec<JunkMetricState>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT path,
+                    COALESCE(person_count, 0) AS pcount,
+                    sharpness IS NULL,
+                    avg_luma IS NULL,
+                    face_blur_avg IS NULL,
+                    eyes_closed_ratio IS NULL,
+                    person_partial IS NULL
+               FROM photo_content_scan
+              WHERE user_id = ?1
+                AND COALESCE(category, '') NOT IN ('document', 'screenshot')
+              ORDER BY path",
+        )?;
+        let rows = stmt
+            .query_map(params![user_id], |r| {
+                Ok(JunkMetricState {
+                    path: r.get(0)?,
+                    person_count: r.get(1)?,
+                    missing_sharpness: r.get(2)?,
+                    missing_luma: r.get(3)?,
+                    missing_face_blur: r.get(4)?,
+                    missing_eyes_closed: r.get(5)?,
+                    missing_person_partial: r.get(6)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// FEAT-237b：批量写回废片质量指标（一批一次加锁、一个事务）
+    ///
+    /// 为什么批量而不是逐条 `update_junk_metrics`：补测按批推进（每批数十张），
+    /// 逐条写会让全局 DB 锁抖动几十次，旁边的扫描/列表查询全被牵连。
+    /// 事务还保证「一批要么全落、要么全不落」，中途被打断不会留下半批脏数据。
+    ///
+    /// 口径与逐条版完全一致：`COALESCE(?n, 旧值)` —— None 保留原值。
+    pub fn update_junk_metrics_batch(
+        &self,
+        rows: &[JunkMetricsPatch<'_>],
+    ) -> Result<usize, DbError> {
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let mut n = 0usize;
+        {
+            let mut stmt = tx.prepare(
+                "UPDATE photo_content_scan
+                    SET person_partial = COALESCE(?2, person_partial),
+                        eyes_closed_ratio = COALESCE(?3, eyes_closed_ratio),
+                        face_blur_avg = COALESCE(?4, face_blur_avg),
+                        sharpness = COALESCE(?5, sharpness),
+                        avg_luma = COALESCE(?6, avg_luma),
+                        tone_type = COALESCE(?7, tone_type)
+                  WHERE path = ?1",
+            )?;
+            for p in rows {
+                n += stmt.execute(params![
+                    p.path,
+                    p.person_partial.map(|v| if v { 1i64 } else { 0i64 }),
+                    p.eyes_closed_ratio,
+                    p.face_blur_avg,
+                    p.sharpness,
+                    p.avg_luma,
+                    p.tone_type,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+
+    /// FEAT-237b：影调类型口径统一（历史值 PascalCase → kebab-case）
+    ///
+    /// 为什么必须迁移：影调筛选是 `tone_type = ?` 的等值查询，前端下拉传的是
+    /// `low-key`，而组合扫描长期写的是 Debug 口径 `LowKey` —— 两套值同时存在时
+    /// 筛选永远命中 0 行。幂等（WHERE tone_type = 'LowKey'），重复启动不再改任何行。
+    pub fn migrate_tone_type_kebab(&self) -> Result<usize, DbError> {
+        let mut n = 0usize;
+        for (from, to) in [("LowKey", "low-key"), ("MidKey", "mid-key"), ("HighKey", "high-key")] {
+            n += self
+                .conn
+                .execute(
+                    "UPDATE photo_content_scan SET tone_type = ?1 WHERE tone_type = ?2",
+                    params![to, from],
+                )
+                .map_err(DbError::Sqlite)?;
+        }
+        Ok(n)
+    }
+
+    /// FEAT-237b：缺指标照片**计数**（SQL 侧 COUNT，不把两万个路径读进内存）
+    ///
+    /// 与 `list_paths_missing_junk_metrics` 同一判据；面板挂载只需要数字，
+    /// 以前用 `list(.., 0).len()` 会白白分配两万条 String。
+    pub fn count_missing_junk_metrics(&self, user_id: i64) -> Result<usize, DbError> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM photo_content_scan
+              WHERE user_id = ?1
+                AND COALESCE(category, '') NOT IN ('document', 'screenshot')
+                AND (sharpness IS NULL
+                     OR avg_luma IS NULL
+                     OR (face_blur_avg IS NULL AND COALESCE(person_count, 0) > 0))",
+            params![user_id],
+            |r| r.get(0),
+        )?;
+        Ok(n.max(0) as usize)
+    }
+
+    /// FEAT-237：取出「缺指标」的照片行（补指标分析的输入）
+    ///
+    /// 判据：`sharpness IS NULL` 或 `avg_luma IS NULL`（影调腿没跑过）
+    /// 或 `face_blur_avg IS NULL 且 person_count > 0`（有人物却没跑人脸腿）。
+    /// 截图/文字类直接排除 —— 它们不参与废片判定。
+    ///
+    /// 为什么不复用 `load_metric_rows`：那边是「全量读 + 内存筛」，这里要的是
+    /// **只回缺指标的那批**（可能是两万张里的一千张），SQL 侧筛完再交给分析更省内存。
+    pub fn list_paths_missing_junk_metrics(
+        &self,
+        user_id: i64,
+        limit: usize,
+    ) -> Result<Vec<String>, DbError> {
+        let lim = if limit == 0 { -1i64 } else { limit as i64 };
+        let mut stmt = self.conn.prepare(
+            "SELECT path FROM photo_content_scan
+              WHERE user_id = ?1
+                AND COALESCE(category, '') NOT IN ('document', 'screenshot')
+                AND (sharpness IS NULL
+                     OR avg_luma IS NULL
+                     OR (face_blur_avg IS NULL AND COALESCE(person_count, 0) > 0))
+              ORDER BY path
+              LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![user_id, lim], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     /// 按绝对路径批量删除内容扫描记录（照片记录删除/文件删除后级联调用）
     /// 返回实际删除的行数。
-    pub fn delete_content_by_paths(&self, paths: &[String]) -> Result<usize, DbError> {
-        let mut n = 0usize;
+    pub fn delete_content_by_paths(&self, paths: &[String]) -> Result<usize, DbError> {        let mut n = 0usize;
         for p in paths {
             n += self
                 .conn
@@ -1964,9 +2214,10 @@ fn upsert_one(tx: &Transaction, rec: &PhotoContentRecord) -> Result<(), DbError>
             (photo_hash, path, parent_dir, album_id, user_id, content,
              category, sub_category, label, confidence, top3_json, person_ids, person_count,
              shoot_time, location, shutter_speed, iso, aperture, focal_length, lat, lon,
-             iso_num, focal_num, aperture_num, shutter_num, tone_type, avg_luma, scanned_at)
+             iso_num, focal_num, aperture_num, shutter_num, tone_type, avg_luma,
+             person_partial, eyes_closed_ratio, face_blur_avg, sharpness, scanned_at)
          VALUES (?1,?2,?3,?4,?5,?6, ?7,?8,?9,?10,?11,?12,?13, ?14,?15,?16,?17,?18,?19,?20,?21,
-                 ?22,?23,?24,?25,?26,?27,?28)
+                 ?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32)
          ON CONFLICT(photo_hash) DO UPDATE SET
              path=excluded.path, parent_dir=excluded.parent_dir, album_id=excluded.album_id,
              -- P2：按「谁产出谁负责」分组覆盖，见 `PhotoContentRecord::owns` 的长注释。
@@ -1978,53 +2229,64 @@ fn upsert_one(tx: &Transaction, rec: &PhotoContentRecord) -> Result<(), DbError>
              --   ② 本次做了、结果就是空（AI 重扫确实没识别出东西）→ 要写空
              -- 统一 COALESCE 会把 ② 误判成 ①，旧标签永远清不掉（勾「全量覆盖」也无效）。
              --
-             -- 参数位：?29=own_ai ?30=own_exif ?31=own_tone
-             content=CASE WHEN ?29 THEN excluded.content
+             -- 参数位：?33=own_ai ?34=own_exif ?35=own_tone（数据列 1..32，?32=scanned_at；
+             --          改列数时同步核对 VALUES 位、CASE WHEN 与 params! 顺序三者一致）
+             content=CASE WHEN ?33 THEN excluded.content
                          ELSE COALESCE(NULLIF(excluded.content, ''), photo_content_scan.content) END,
-             category=CASE WHEN ?29 THEN excluded.category
+             category=CASE WHEN ?33 THEN excluded.category
                            ELSE COALESCE(excluded.category, photo_content_scan.category) END,
-             sub_category=CASE WHEN ?29 THEN excluded.sub_category
+             sub_category=CASE WHEN ?33 THEN excluded.sub_category
                                ELSE COALESCE(excluded.sub_category, photo_content_scan.sub_category) END,
-             label=CASE WHEN ?29 THEN excluded.label
+             label=CASE WHEN ?33 THEN excluded.label
                         ELSE COALESCE(excluded.label, photo_content_scan.label) END,
-             confidence=CASE WHEN ?29 THEN excluded.confidence
+             confidence=CASE WHEN ?33 THEN excluded.confidence
                              ELSE COALESCE(excluded.confidence, photo_content_scan.confidence) END,
-             top3_json=CASE WHEN ?29 THEN excluded.top3_json
+             top3_json=CASE WHEN ?33 THEN excluded.top3_json
                             ELSE COALESCE(excluded.top3_json, photo_content_scan.top3_json) END,
-             person_ids=CASE WHEN ?29 THEN excluded.person_ids
+             person_ids=CASE WHEN ?33 THEN excluded.person_ids
                              ELSE COALESCE(excluded.person_ids, photo_content_scan.person_ids) END,
-             person_count=CASE WHEN ?29 THEN excluded.person_count
+             person_count=CASE WHEN ?33 THEN excluded.person_count
                                ELSE MAX(excluded.person_count, photo_content_scan.person_count) END,
-             shoot_time=CASE WHEN ?30 THEN excluded.shoot_time
+             shoot_time=CASE WHEN ?34 THEN excluded.shoot_time
                              ELSE COALESCE(excluded.shoot_time, photo_content_scan.shoot_time) END,
-             location=CASE WHEN ?30 THEN excluded.location
+             location=CASE WHEN ?34 THEN excluded.location
                            ELSE COALESCE(excluded.location, photo_content_scan.location) END,
-             shutter_speed=CASE WHEN ?30 THEN excluded.shutter_speed
+             shutter_speed=CASE WHEN ?34 THEN excluded.shutter_speed
                                 ELSE COALESCE(excluded.shutter_speed, photo_content_scan.shutter_speed) END,
-             iso=CASE WHEN ?30 THEN excluded.iso
+             iso=CASE WHEN ?34 THEN excluded.iso
                       ELSE COALESCE(excluded.iso, photo_content_scan.iso) END,
-             aperture=CASE WHEN ?30 THEN excluded.aperture
+             aperture=CASE WHEN ?34 THEN excluded.aperture
                            ELSE COALESCE(excluded.aperture, photo_content_scan.aperture) END,
-             focal_length=CASE WHEN ?30 THEN excluded.focal_length
+             focal_length=CASE WHEN ?34 THEN excluded.focal_length
                                ELSE COALESCE(excluded.focal_length, photo_content_scan.focal_length) END,
-             lat=CASE WHEN ?30 THEN excluded.lat
+             lat=CASE WHEN ?34 THEN excluded.lat
                       ELSE COALESCE(excluded.lat, photo_content_scan.lat) END,
-             lon=CASE WHEN ?30 THEN excluded.lon
+             lon=CASE WHEN ?34 THEN excluded.lon
                       ELSE COALESCE(excluded.lon, photo_content_scan.lon) END,
-             iso_num=CASE WHEN ?30 THEN excluded.iso_num
+             iso_num=CASE WHEN ?34 THEN excluded.iso_num
                           ELSE COALESCE(excluded.iso_num, photo_content_scan.iso_num) END,
-             focal_num=CASE WHEN ?30 THEN excluded.focal_num
+             focal_num=CASE WHEN ?34 THEN excluded.focal_num
                             ELSE COALESCE(excluded.focal_num, photo_content_scan.focal_num) END,
-             aperture_num=CASE WHEN ?30 THEN excluded.aperture_num
+             aperture_num=CASE WHEN ?34 THEN excluded.aperture_num
                                ELSE COALESCE(excluded.aperture_num, photo_content_scan.aperture_num) END,
-             shutter_num=CASE WHEN ?30 THEN excluded.shutter_num
+             shutter_num=CASE WHEN ?34 THEN excluded.shutter_num
                               ELSE COALESCE(excluded.shutter_num, photo_content_scan.shutter_num) END,
              -- FEAT-SEM 顺带修复：组合扫描未勾影调时 tone 字段为 None，
              -- 不再覆盖已有影调为 NULL（勾影调时以最新扫描为准，行为不变）
-             tone_type=CASE WHEN ?31 THEN excluded.tone_type
+             tone_type=CASE WHEN ?35 THEN excluded.tone_type
                             ELSE COALESCE(excluded.tone_type, photo_content_scan.tone_type) END,
-             avg_luma=CASE WHEN ?31 THEN excluded.avg_luma
+             avg_luma=CASE WHEN ?35 THEN excluded.avg_luma
                            ELSE COALESCE(excluded.avg_luma, photo_content_scan.avg_luma) END,
+             -- FEAT-237：废片质量指标。AI 组三个随 ?33（own_ai），sharpness 随 ?35（own_tone）；
+             -- 未勾对应腿时 COALESCE 保原值（BUG-2026-0910-007 同款纪律）。
+             person_partial=CASE WHEN ?33 THEN excluded.person_partial
+                            ELSE COALESCE(excluded.person_partial, photo_content_scan.person_partial) END,
+             eyes_closed_ratio=CASE WHEN ?33 THEN excluded.eyes_closed_ratio
+                            ELSE COALESCE(excluded.eyes_closed_ratio, photo_content_scan.eyes_closed_ratio) END,
+             face_blur_avg=CASE WHEN ?33 THEN excluded.face_blur_avg
+                            ELSE COALESCE(excluded.face_blur_avg, photo_content_scan.face_blur_avg) END,
+             sharpness=CASE WHEN ?35 THEN excluded.sharpness
+                            ELSE COALESCE(excluded.sharpness, photo_content_scan.sharpness) END,
              scanned_at=excluded.scanned_at",
         params![
             rec.photo_hash, rec.path, rec.parent_dir, rec.album_id, rec.user_id, rec.content,
@@ -2034,6 +2296,7 @@ fn upsert_one(tx: &Transaction, rec: &PhotoContentRecord) -> Result<(), DbError>
             rec.focal_length, rec.lat, rec.lon,
             rec.iso_num, rec.focal_num, rec.aperture_num, rec.shutter_num,
             rec.tone_type, rec.avg_luma,
+            rec.person_partial, rec.eyes_closed_ratio, rec.face_blur_avg, rec.sharpness,
             Database::now_secs(),
             rec.owns.ai,
             rec.owns.exif,
@@ -2147,6 +2410,10 @@ mod tests {
             shutter_num: Some(0.005),
             tone_type: Some("low-key".into()),
             avg_luma: Some(72.0),
+            person_partial: None,
+            eyes_closed_ratio: None,
+            face_blur_avg: None,
+            sharpness: None,
             lat: Some(31.921282),
             lon: Some(107.6375),
             // 测试夹具默认「全字段组归本次所有」= 直接覆盖语义，
@@ -2247,6 +2514,10 @@ mod tests {
             person_count: 0,
             tone_type: Some("high-key".into()),
             avg_luma: Some(180.0),
+            person_partial: None,
+            eyes_closed_ratio: None,
+            face_blur_avg: None,
+            sharpness: Some(120.0),
             owns: FieldGroups::EXIF_TONE,
             ..ai_rec.clone()
         };
@@ -2420,6 +2691,290 @@ mod tests {
             .unwrap();
         assert_eq!(tone.as_deref(), Some("high-key"));
         assert_eq!(luma, Some(200.0));
+    }
+
+
+    /// FEAT-237b：批量写回必须保持 COALESCE 语义（只跑一条腿时不得把另一条腿写成空）
+    #[test]
+    fn junk_metrics_batch_write_is_coalesced() {
+        let db = mem_db();
+        db.upsert_photo_contents(&[sample_rec("b1", "/b/1.jpg"), sample_rec("b2", "/b/2.jpg")])
+            .unwrap();
+
+        // 第一轮：两条腿都产出
+        let n = db
+            .update_junk_metrics_batch(&[
+                JunkMetricsPatch {
+                    path: "/b/1.jpg",
+                    person_partial: Some(true),
+                    eyes_closed_ratio: Some(0.6),
+                    face_blur_avg: Some(20.0),
+                    sharpness: Some(12.0),
+                    avg_luma: Some(30.0),
+                    tone_type: Some("low-key"),
+                },
+                JunkMetricsPatch {
+                    path: "/b/2.jpg",
+                    person_partial: None,
+                    eyes_closed_ratio: None,
+                    face_blur_avg: None,
+                    sharpness: Some(120.0),
+                    avg_luma: None,
+                    tone_type: None,
+                },
+            ])
+            .unwrap();
+        assert_eq!(n, 2, "两行都应被更新");
+
+        // 第二轮：只补人脸（影调项 None）→ 清晰度必须保留
+        db.update_junk_metrics_batch(&[JunkMetricsPatch {
+            path: "/b/2.jpg",
+            person_partial: Some(false),
+            eyes_closed_ratio: Some(0.0),
+            face_blur_avg: Some(88.0),
+            sharpness: None,
+            avg_luma: None,
+            tone_type: None,
+        }])
+        .unwrap();
+        let (sharp, face): (Option<f64>, Option<f64>) = db
+            .conn
+            .query_row(
+                "SELECT sharpness, face_blur_avg FROM photo_content_scan WHERE path='/b/2.jpg'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(sharp, Some(120.0), "COALESCE 必须保留上一轮补上的清晰度");
+        assert_eq!(face, Some(88.0));
+
+        // 空批次：不发 SQL、不报错
+        assert_eq!(db.update_junk_metrics_batch(&[]).unwrap(), 0);
+    }
+
+    /// FEAT-237b：影调口径迁移幂等，且只动历史 PascalCase 值
+    #[test]
+    fn migrate_tone_type_kebab_is_idempotent() {
+        let db = mem_db();
+        let mut legacy = sample_rec("L1", "/t/legacy.jpg");
+        legacy.tone_type = Some("LowKey".into());
+        let mut modern = sample_rec("N1", "/t/new.jpg");
+        modern.tone_type = Some("mid-key".into());
+        db.upsert_photo_contents(&[legacy, modern]).unwrap();
+
+        assert_eq!(db.migrate_tone_type_kebab().unwrap(), 1, "只应改一行历史值");
+        let v: Option<String> = db
+            .conn
+            .query_row(
+                "SELECT tone_type FROM photo_content_scan WHERE path='/t/legacy.jpg'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(v.as_deref(), Some("low-key"));
+        // 第二次跑不得再改任何行（幂等）
+        assert_eq!(db.migrate_tone_type_kebab().unwrap(), 0);
+    }
+
+    ///
+    /// - 勾 AI（owns.ai=true）：person_partial / eyes_closed_ratio / face_blur_avg 直接覆盖
+    ///   （含写空——「本次做了但无人脸」≠「没做」，必须把上次的旧值清掉）
+    /// - 不勾 AI：三个指标 COALESCE 保留旧值，绝不被非 AI 分支清掉
+    /// - sharpness 随影调腿（owns.tone），纪律同上
+    #[test]
+    fn junk_metric_upsert_follows_owns_groups() {
+        let db = mem_db();
+        // 第一次：AI + 影调全勾，写入指标
+        let mut r1 = sample_rec("HASH1", "/x/a.jpg");
+        r1.person_partial = Some(true);
+        r1.eyes_closed_ratio = Some(0.8);
+        r1.face_blur_avg = Some(35.0);
+        r1.sharpness = Some(90.0);
+        db.upsert_photo_content(&r1).unwrap();
+
+        // 第二次：只勾 EXIF（非 AI 分支），指标字段全为 None —— 不得清掉旧值
+        let r2 = PhotoContentRecord {
+            person_partial: None,
+            eyes_closed_ratio: None,
+            face_blur_avg: None,
+            sharpness: None,
+            owns: FieldGroups { ai: false, exif: true, tone: false },
+            ..r1.clone()
+        };
+        db.upsert_photo_content(&r2).unwrap();
+        let (pp, ecr, fba, sh): (Option<bool>, Option<f64>, Option<f64>, Option<f64>) = db
+            .conn
+            .query_row(
+                "SELECT person_partial, eyes_closed_ratio, face_blur_avg, sharpness
+                 FROM photo_content_scan WHERE photo_hash='HASH1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(pp, Some(true), "未勾 AI 不得清掉 person_partial");
+        assert_eq!(ecr, Some(0.8), "未勾 AI 不得清掉 eyes_closed_ratio");
+        assert_eq!(fba, Some(35.0), "未勾 AI 不得清掉 face_blur_avg");
+        assert_eq!(sh, Some(90.0), "未勾影调不得清掉 sharpness");
+
+        // 第三次：AI + 影调全勾但结果为空（无人脸/未测）——声明拥有必须真的写空
+        let r3 = PhotoContentRecord {
+            person_partial: Some(false),
+            eyes_closed_ratio: None,
+            face_blur_avg: None,
+            sharpness: None,
+            owns: FieldGroups::ALL,
+            ..r1.clone()
+        };
+        db.upsert_photo_content(&r3).unwrap();
+        let (pp, ecr, sh): (Option<bool>, Option<f64>, Option<f64>) = db
+            .conn
+            .query_row(
+                "SELECT person_partial, eyes_closed_ratio, sharpness
+                 FROM photo_content_scan WHERE photo_hash='HASH1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(pp, Some(false), "声明拥有 → 空结果必须真的写空");
+        assert_eq!(ecr, None, "声明拥有 → 空结果必须真的写空");
+        assert_eq!(sh, None, "声明拥有 → 空结果必须真的写空");
+    }
+
+    /// FEAT-237 补分析：窄口径 UPDATE 只动 6 个指标列，**绝不动 AI/EXIF 列**。
+    ///
+    /// 这是本功能最危险的一处：补分析跑的是同一套模型，但它只想要质量指标。
+    /// 若误用 upsert_photo_contents，AI 组会被判为「本次拥有」，
+    /// category/label/person_ids 会被 None 覆盖 —— BUG-2026-0910-007 的事故形态。
+    #[test]
+    fn update_junk_metrics_never_touches_ai_columns() {
+        let db = mem_db();
+        let mut rec = sample_rec("HASH1", "/alb1/a.jpg");
+        rec.category = Some("person".into());
+        rec.label = Some("狗".into());
+        rec.person_ids = Some("[1,2]".into());
+        rec.person_count = 2;
+        db.upsert_photo_content(&rec).unwrap();
+
+        // 只补影调 + 人脸指标
+        let n = db
+            .update_junk_metrics(
+                "/alb1/a.jpg",
+                Some(true),
+                Some(0.75),
+                Some(28.0),
+                Some(150.0),
+                Some(40.0),
+                Some("low-key"),
+            )
+            .unwrap();
+        assert_eq!(n, 1, "已存在的行必须被更新");
+
+        let (cat, label, pids, pcount): (Option<String>, Option<String>, Option<String>, i64) = db
+            .conn()
+            .query_row(
+                "SELECT category, label, person_ids, person_count FROM photo_content_scan WHERE photo_hash='HASH1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(cat.as_deref(), Some("person"), "补分析不得清掉 category");
+        assert_eq!(label.as_deref(), Some("狗"), "补分析不得清掉 label");
+        assert_eq!(pids.as_deref(), Some("[1,2]"), "补分析不得清掉 person_ids");
+        assert_eq!(pcount, 2, "补分析不得清掉 person_count");
+
+        let (pp, ecr, fba, sh, luma, tone): (
+            Option<i64>, Option<f64>, Option<f64>, Option<f64>, Option<f64>, Option<String>,
+        ) = db
+            .conn()
+            .query_row(
+                "SELECT person_partial, eyes_closed_ratio, face_blur_avg, sharpness, avg_luma, tone_type
+                   FROM photo_content_scan WHERE photo_hash='HASH1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
+            .unwrap();
+        assert_eq!(pp, Some(1), "true → 1");
+        assert_eq!(ecr, Some(0.75));
+        assert_eq!(fba, Some(28.0));
+        assert_eq!(sh, Some(150.0));
+        assert_eq!(luma, Some(40.0));
+        assert_eq!(tone.as_deref(), Some("low-key"), "tone_type 必须是 kebab-case");
+    }
+
+    /// FEAT-237 补分析：只补一条腿时，另一条腿的旧值必须保留（COALESCE 语义）
+    #[test]
+    fn update_junk_metrics_coalesce_keeps_untested() {
+        let db = mem_db();
+        db.upsert_photo_content(&sample_rec("HASH1", "/alb1/a.jpg")).unwrap();
+        // 第一轮：补全部
+        db.update_junk_metrics(
+            "/alb1/a.jpg",
+            Some(false),
+            Some(0.0),
+            Some(60.0),
+            Some(200.0),
+            Some(120.0),
+            Some("mid-key"),
+        )
+        .unwrap();
+        // 第二轮：只补 sharpness（其余传 None）
+        let n = db
+            .update_junk_metrics("/alb1/a.jpg", None, None, None, Some(90.0), None, None)
+            .unwrap();
+        assert_eq!(n, 1);
+        let (pp, ecr, fba, sh, luma): (
+            Option<i64>, Option<f64>, Option<f64>, Option<f64>, Option<f64>,
+        ) = db
+            .conn()
+            .query_row(
+                "SELECT person_partial, eyes_closed_ratio, face_blur_avg, sharpness, avg_luma
+                   FROM photo_content_scan WHERE photo_hash='HASH1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap();
+        assert_eq!(sh, Some(90.0), "本次测到的要覆盖");
+        assert_eq!(pp, Some(0), "None 必须保留旧值，不得写成 NULL");
+        assert_eq!(ecr, Some(0.0));
+        assert_eq!(fba, Some(60.0));
+        assert_eq!(luma, Some(120.0));
+    }
+
+    /// FEAT-237 补分析：缺指标候选集的口径（排除截图/文字类，含有人物但没跑人脸腿）
+    #[test]
+    fn list_missing_junk_metrics_scope() {
+        let db = mem_db();
+        // 1. 全缺 → 入选
+        let mut a = sample_rec("HA", "/alb1/a.jpg");
+        a.sharpness = None;
+        a.avg_luma = None;
+        db.upsert_photo_content(&a).unwrap();
+        // 2. 指标齐全 → 不入选
+        let mut b = sample_rec("HB", "/alb1/b.jpg");
+        b.sharpness = Some(100.0);
+        b.avg_luma = Some(100.0);
+        b.face_blur_avg = Some(50.0);
+        b.person_count = 1;
+        db.upsert_photo_content(&b).unwrap();
+        // 3. 截图 → 排除（即便缺指标）
+        let mut c = sample_rec("HC", "/alb1/c.jpg");
+        c.category = Some("screenshot".into());
+        c.sharpness = None;
+        c.avg_luma = None;
+        db.upsert_photo_content(&c).unwrap();
+        // 4. 有人物但没跑人脸腿 → 入选
+        let mut d = sample_rec("HD", "/alb1/d.jpg");
+        d.sharpness = Some(100.0);
+        d.avg_luma = Some(100.0);
+        d.face_blur_avg = None;
+        d.person_count = 2;
+        db.upsert_photo_content(&d).unwrap();
+
+        let got = db.list_paths_missing_junk_metrics(1, 0).unwrap();
+        assert!(got.contains(&"/alb1/a.jpg".to_string()), "全缺的必须入选");
+        assert!(got.contains(&"/alb1/d.jpg".to_string()), "有人物缺人脸指标的必须入选");
+        assert!(!got.contains(&"/alb1/b.jpg".to_string()), "指标齐全的不该入选");
+        assert!(!got.contains(&"/alb1/c.jpg".to_string()), "截图必须排除");
     }
 
     #[test]
