@@ -614,15 +614,32 @@ pub(crate) async fn classify_paths_prepared(
             break;
         }
         let t_chunk = std::time::Instant::now();
-        let resp: serde_json::Value = client
+        let raw = client
             .post(format!("{}/classify_batch", vcr_base()))
             .json(&serde_json::json!({ "paths": chunk }))
             .send()
             .await
-            .map_err(|e| format!("调用识别服务失败: {e}"))?
-            .json()
+            .map_err(|e| format!("调用识别服务失败: {e}"))?;
+        // BUG-2026-1204-002：非 2xx 必须把**状态码 + 响应体片段**抖出来。
+        // 旧写法直接 `.json()`，服务端一个 500（纯文本 "Internal Server Error"）
+        // 只会变成「解析识别结果失败: error decoding response body」——
+        // 看起来像网络故障，实际是 Python 侧抛异常，把排查方向带偏了一整天。
+        let status = raw.status();
+        let body = raw
+            .text()
             .await
-            .map_err(|e| format!("解析识别结果失败: {e}"))?;
+            .map_err(|e| format!("读取识别服务响应失败: {e}"))?;
+        if !status.is_success() {
+            let snip: String = body.chars().take(300).collect();
+            return Err(format!(
+                "识别服务返回 HTTP {}（{} 张那批）：{}",
+                status.as_u16(),
+                chunk.len(),
+                snip.trim()
+            ));
+        }
+        let resp: serde_json::Value = serde_json::from_str(&body)
+            .map_err(|e| format!("解析识别结果失败: {e}（响应前 200 字：{}）", body.chars().take(200).collect::<String>()))?;
         let idx = bt.push(chunk.len(), t_chunk.elapsed().as_secs_f64() * 1000.0);
         // 批数过多时只打首末 + 采样批（细腻度与刷屏的折中，见 should_log 注释）
         if bt.should_log(idx) {
@@ -732,7 +749,7 @@ pub async fn classify_single(path: &str, app: &tauri::AppHandle) -> Result<Visio
         .map_err(|e| format!("调用识别服务失败: {e}"))?
         .json()
         .await
-        .map_err(|e| format!("解析识别结果失败: {e}"))?;
+        .map_err(|e| format!("解析识别结果失败: {e}（该图重试仍失败时请查服务端日志）"))?;
     if let Some(items) = resp.get("results").and_then(|v| v.as_array()) {
         if let Some(item) = items.first() {
             return Ok(parse_item(item));

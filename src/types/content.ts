@@ -558,4 +558,22 @@ export interface VcrAccel {
   };
   /** 已编译通道 → 编译耗时（秒） */
   compiled: Partial<Record<string, number>>;
+  /**
+   * BUG-2026-1204-003：DirectML 绑定的**具体显卡**。
+   *
+   * 不传 device_id 时 DML 用 DXGI 适配器 0 —— 带核显的机器上就是核显，
+   * 独显全程闲着。后端现在按「专用显存最大」自动选独显，这里把结果显示出来，
+   * 让「勾了 GPU」能对账到「哪块 GPU」。
+   */
+  dml?: {
+    device_id: number | null;
+    adapter: string;
+    reason: string;
+    adapters: Array<{
+      index: number;
+      name: string;
+      dedicated_video_mb: number;
+      software: boolean;
+    }>;
+  };
 }

@@ -168,6 +168,21 @@ async function apply(useNpu: boolean, useGpu: boolean, clipOverride?: boolean) {
 
 const toggleNpu = () => apply(!npuChecked.value, gpuChecked.value);
 const toggleGpu = () => apply(npuChecked.value, !gpuChecked.value);
+
+/**
+ * BUG-2026-1204-003：DirectML 到底绑的是哪块显卡。
+ *
+ * 不传 device_id 时 DML 用 DXGI 适配器 0 —— 带核显的机器上 index 0 就是核显，
+ * 独显全程闲着（本机实测：核显 det 18.7ms/次，Arc A750 4.98ms/次）。
+ * 后端现在按「专用显存最大」自动选独显，这里把结果摊开，让「勾了 GPU」
+ * 能对账到「哪块 GPU」—— 否则用户只能去任务管理器里猜。
+ */
+const gpuAdapter = computed(() => {
+  const d = accel.value?.dml;
+  if (!d?.adapter) return "";
+  const vram = d.adapters?.find((a) => a.index === d.device_id)?.dedicated_video_mb ?? 0;
+  return vram > 0 ? `${d.adapter} · ${Math.round(vram / 1024)}GB` : d.adapter;
+});
 /** 语义索引单独切：保持两个勾选不变 */
 const toggleClip = () => apply(npuChecked.value, gpuChecked.value, !clipOnGpu.value);
 
@@ -216,6 +231,10 @@ async function download() {
     <!-- hwNpu && !installed 时上面已有「下载运行时」入口，不再重复宣判「没有加速引擎」 -->
     <span v-if="!hwNpu && !npuOk && !gpuOk" class="none">这台机器没有可用的加速引擎，只跑 CPU</span>
   </div>
+
+  <p v-if="gpuOk && gpuAdapter" class="tip gpu-line" :title="accel?.dml?.reason">
+    GPU 绑定：{{ gpuAdapter }}<template v-if="accel?.dml?.reason">（{{ accel.dml.reason }}）</template>
+  </p>
 
   <div v-if="downloading && dl" class="bar" role="progressbar"
        :aria-valuenow="dl.bytes" :aria-valuemax="dl.total">

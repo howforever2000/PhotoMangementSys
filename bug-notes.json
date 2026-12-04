@@ -7349,7 +7349,116 @@
       "fix": "FEAT-237b：junk_run 一条流水线 + 真取消 + 真进度 + 批量写库 + 按需取腿",
       "updated_at": "2026-12-04T22:40:00+08:00",
       "fixed_at": "2026-12-04T22:40:00+08:00"
+    },
+    {
+      "id": "BUG-2026-1204-002",
+      "date": "2026-12-04",
+      "status": "resolved",
+      "title": "废片补测后端疯狂报错「error decoding response body」：Python 侧 UnboundLocalError 让每批 500",
+      "module": "python/vcr/services/pipeline.py（_gpu_channels）／src-tauri/src/vision.rs（classify_batch）／src-tauri/src/junk_run.rs（face_worker）",
+      "symptom": [
+        "废片判定跑起来后 app.log 每 100~400ms 刷一条 [WARN] [junk.run] 人脸腿失败（本批跳过）: 解析识别结果失败: error decoding response body",
+        "日志里没有任何服务端堆栈，看起来像网络/端口故障，实际 Python 服务一直活着（/health 200）",
+        "人脸三条规则的指标一张都没补上，但任务还在继续跑剩下的批次"
+      ],
+      "root_cause": {
+        "summary": "pipeline._gpu_channels 里 eye_ratio / face_blur 只在 `if scrfd_faces:` 分支内赋值，SCRFD 一张脸都没检出时该分支整段跳过，函数返回时读未绑定的局部变量 → UnboundLocalError → FastAPI 返回 500（纯文本 Internal Server Error）。宿主侧直接 .json() 解析这个纯文本，reqwest 只报顶层 Display「error decoding response body」，把服务端崩溃伪装成网络故障。",
+        "detail": [
+          "复现：venv 里直接 classify_one(失败样本) → UnboundLocalError: cannot access local variable 'eye_ratio' where it is not associated with a value",
+          "HTTP 层复现：POST /classify_batch 单张 → 4/8 张返回 500，响应体 21 字节纯文本 'Internal Server Error'",
+          "为什么是「有人物但 SCRFD 零检出」：det 的 person 框与 SCRFD 的人脸阈值不是同一套，侧脸/远景/小脸会落在两者之间",
+          "vision.rs 旧代码 `.send()?.json()`：既不看状态码，map_err 又只打 {e}（reqwest 的 Display 不含 source），双重信息丢失",
+          "junk_run 旧代码每批失败只 WARN 一句就 continue —— 207 批全失败就是 207 行刷屏，没有熔断"
+        ]
+      },
+      "evidence_log": [
+        "[2026-12-04 23:57:15] [junk.run] 待补测 20581 张（影调 20579 · 人脸 6646）· 本地线程 8",
+        "[2026-12-04 23:57:20] classify 批 1/4 · 8张 · 721ms（前几批成功）→ 23:57:37 起每批失败，直到 23:58:54",
+        "直连 /classify_batch 8 张：4 张 200（500B JSON）、4 张 500（21B 'Internal Server Error'）",
+        "修复后同一批 32 张 / 4 批：2.4s，失败 0 张；pytest 20 passed；cargo test 300 passed"
+      ],
+      "solution": "①pipeline 给 eye_ratio / face_blur 先赋 -1.0（未测，与 eye_service._UNTESTED 同语义）再进分支；②vision.rs 先取 status + text，非 2xx 抛「HTTP 状态 + 响应体前 300 字」，解析失败也带响应前 200 字；③junk_run 人脸腿连续 3 批失败即熔断，只留一条说清原因的 WARN。",
+      "lessons": [
+        "『解析响应失败』永远不该是排查终点：不加 status/body 的错误包装等于把服务端 500 伪装成网络故障",
+        "日志刷屏本身就是缺陷：同一条错误重复 N 次时，必须熔断并升格成一条带原因的结论",
+        "分支里赋值的局部变量，函数末尾无条件读取 = 定时炸弹；给『未测』哨兵值当默认初值比 try 包裹更稳",
+        "此机 open_closed_eye.onnx 未下载（/health.load_errors 有记录），闭眼指标恒为「未测」→ 闭眼规则不会命中，需在模型管理里下载该模型"
+      ],
+      "related_files": [
+        "python/vcr/services/pipeline.py",
+        "src-tauri/src/vision.rs",
+        "src-tauri/src/junk_run.rs"
+      ],
+      "keywords": [
+        "error decoding response body",
+        "500",
+        "UnboundLocalError",
+        "scrfd",
+        "eye_ratio",
+        "刷屏",
+        "熔断",
+        "classify_batch",
+        "废片",
+        "闭眼模型缺失"
+      ],
+      "created_at": "2026-12-05T01:30:00+08:00",
+      "fix": "pipeline 未测哨兵 + vision 状态码/响应体透出 + 人脸腿连续 3 批熔断",
+      "updated_at": "2026-12-05T01:30:00+08:00",
+      "fixed_at": "2026-12-05T01:30:00+08:00"
+    },
+    {
+      "id": "BUG-2026-1204-003",
+      "date": "2026-12-04",
+      "status": "resolved",
+      "title": "DirectML 默认跑在核显上：有独显 Arc A750 却全程闲着（推理慢 3.8 倍）",
+      "module": "python/vcr/model_registry.py（_create_session）／python/vcr/dxgi_devices.py（新）／src/components/settings/AccelSection.vue",
+      "symptom": [
+        "设置页勾了 GPU，但任务管理器里干活的是核显 Intel Graphics，独显 Arc A750 占用 0",
+        "人脸检测是唯一常驻走 DirectML 的通道，单张 58ms，整轮补测被它拖慢"
+      ],
+      "root_cause": {
+        "summary": "onnxruntime 的 DmlExecutionProvider 不传 provider_options.device_id 时用 DXGI 工厂的适配器 0；本机 EnumAdapters1 顺序是 [0]=Intel(R) Graphics(128MB 专用显存) [1]=Arc A750(8098MB)，于是模型默认落在核显上。",
+        "detail": [
+          "实测同模型同输入：device_id=0（核显）18.71ms/次、建会话 1961ms；device_id=1（A750）4.98ms/次、建会话 274ms",
+          "DXGI 适配器表还含 [3]=Microsoft Basic Render Driver（WARP，Flags=SOFTWARE），显存 0 —— 必须排除，否则纯 CPU 机器上会把模型丢给 WARP",
+          "旧代码 _providers() 只返回 provider 名字列表，压根没地方传 device_id"
+        ]
+      },
+      "evidence_log": [
+        "Get-CimInstance Win32_VideoController：Intel(R) Arc(TM) A750 Graphics（PCI\\VEN_8086&DEV_56A1，独显 8GB）+ Intel(R) Graphics（核显）",
+        "dxgi_devices.list_adapters()：index0=Intel Graphics 128MB / index1,2=Arc A750 8098MB / index3=WARP software",
+        "修复后 /health.gpu.dml = {device_id:1, adapter:'Intel(R) Arc(TM) A750 Graphics', reason:'auto:最大专用显存'}",
+        "修复后 face 段耗时：det 58ms → 11~17ms；32 张 4 批 2.4s（强制核显时 5.5s）"
+      ],
+      "solution": "python/vcr/dxgi_devices.py 枚举 DXGI 适配器（ctypes，零依赖），纯函数 pick() 按『排除 WARP → 专用显存最大 → 序号小的优先』选卡；model_registry._session_providers 把 device_id 注入 DmlExecutionProvider；建会话失败走三级降级链（独显 → 默认适配器 → CPU）；/health 与 /accel 暴露选择结果，设置页显示『GPU 绑定：xxx』。",
+      "lessons": [
+        "『勾了 GPU』不等于『用了独显』：DirectML 的 device_id 必须显式指定，否则默认吃适配器 0",
+        "多显卡环境的所有硬件选择都必须有纯函数 + 单测，否则只能在真机上撞运气（本机核显/独显排布与别家不同）",
+        "选卡规则的兜底比规则本身重要：拿到不认识的硬件时要能退回打补丁前的行为（原样 provider 列表）"
+      ],
+      "related_files": [
+        "python/vcr/dxgi_devices.py",
+        "python/vcr/model_registry.py",
+        "python/tests/test_dxgi_device_pick.py",
+        "src/components/settings/AccelSection.vue",
+        "src/types/content.ts"
+      ],
+      "keywords": [
+        "DirectML",
+        "device_id",
+        "核显",
+        "独显",
+        "DXGI",
+        "EnumAdapters1",
+        "WARP",
+        "Arc A750",
+        "onnxruntime"
+      ],
+      "created_at": "2026-12-05T01:30:00+08:00",
+      "fix": "DXGI 枚举 + pick() 选卡 + provider_options 注入 + 三级降级链 + 设置页可见",
+      "updated_at": "2026-12-05T01:30:00+08:00",
+      "fixed_at": "2026-12-05T01:30:00+08:00"
     }
   ],
-  "updated": "2026-12-04T14:40:00.000+00:00"
+  "updated": "2026-12-04T17:30:00.000+00:00"
 }

@@ -15,6 +15,7 @@ import numpy as np
 import onnxruntime as ort
 
 from . import config
+from . import dxgi_devices
 from . import logutil
 from . import ov_backend
 
@@ -47,6 +48,38 @@ _GPU_RUN_LOCK = threading.Lock()
 
 # OV 设备不可用的告警只打一次（每通道各打一次会把日志刷满）
 _OV_UNAVAIL_WARNED = False
+
+
+def _session_providers(provs: list | None) -> tuple[list | None, int | None]:
+    """把 provider 列表换成 ort 的 (name, options) 形式，顺手给 DML 钉上独显。
+
+    BUG-2026-1204-003：不传 device_id 时 DML 用的是 DXGI 适配器 0 ——
+    带核显的机器上那就是**核显**（实测本机 index 0 = Intel Graphics，
+    index 1 = Arc A750；同一个 det 会话核显 18.7ms/次，独显 4.98ms/次）。
+
+    为什么不能写死任何型号：选卡逻辑全在 `dxgi_devices.pick`（纯函数），
+    按「排除 WARP → 专用显存最大 → 序号小的优先」挑，因此对 NVIDIA / AMD /
+    双独显 / 只有核显 / 没有显卡 / 非 Windows 都成立：拿不到适配器表就返回
+    (原列表, None) = 与改之前的行为完全一致。
+
+    返回 (providers 参数, 绑定的 device_id or None)。第二个值供调用方做降级链：
+    指定独显建会话失败时先退回「不指定」，再退 CPU。
+    """
+    if not provs:
+        return provs, None
+    did = dxgi_devices.preferred_device_id()
+    if did is None:
+        return list(provs), None
+    out: list = []
+    bound = False
+    for p in provs:
+        name = p[0] if isinstance(p, tuple) else p
+        if name == "DmlExecutionProvider" and not isinstance(p, tuple):
+            out.append((name, {"device_id": int(did)}))
+            bound = True
+        else:
+            out.append(p)
+    return out, (did if bound else None)
 
 
 def clip_disk_bytes(paths: dict) -> int:
@@ -152,16 +185,34 @@ class ModelRegistry:
         """
         opts = opts or self._so()
         prov = providers if providers is not None else self._providers()
+        pairs, did = _session_providers(prov)
         try:
-            return ort.InferenceSession(path, sess_options=opts, providers=prov), False
+            return ort.InferenceSession(path, sess_options=opts, providers=pairs), False
         except Exception as gpu_err:  # noqa: BLE001
-            if not prov or prov[0] == "CPUExecutionProvider":
+            first = prov[0] if prov else ""
+            first = first[0] if isinstance(first, tuple) else first
+            if not prov or str(first).startswith("CPU"):
                 raise
+            # 降级链第 ①级：独显绑定可能被这台机器拒（驱动不认 device_id、
+            # Optimus 下独显未上电、老 provider 不支持 provider_options）。
+            # 退回「不指定适配器」—— 至少还是 GPU，只是可能跑了核显。
+            if did is not None:
+                try:
+                    sess = ort.InferenceSession(
+                        path, sess_options=opts, providers=list(prov)
+                    )
+                    logutil.err(
+                        f"[VCR] 独显 device_id={did} 建会话失败，已退回默认适配器: {gpu_err}"
+                    )
+                    return sess, False
+                except Exception as again:  # noqa: BLE001
+                    gpu_err = again
+            # 降级链第 ②级：GPU 完全不可用 → 纯 CPU（语义同改之前）
             # 同一条纪律（BUG-2026-1101-001）：诊断输出用 logutil，永不抛。
             # 旧写法在这里 `print(..., file=sys.stderr)`，宿主管道关闭时会抛
             # OSError(22)，把「回退 CPU 重试」这一步直接炸掉 —— 本函数是主链路，
             # 一旦抛错就连 det 都起不来。
-            logutil.err(f"[VCR] GPU 会话创建失败（{prov[0]}），回退 CPU 重试: {gpu_err}")
+            logutil.err(f"[VCR] GPU 会话创建失败（{first}），回退 CPU 重试: {gpu_err}")
             sess = ort.InferenceSession(
                 path, sess_options=opts, providers=["CPUExecutionProvider"]
             )
@@ -227,6 +278,8 @@ class ModelRegistry:
             "provider": providers[0] if providers else "cpu",
             "forced_cpu": self._gpu_forced_off,
             "sessions": {k: v.get("providers", []) for k, v in self._session_info.items()},
+            # 独显/核显：DML 的 device_id 与它实际绑定的适配器（"有独显就独显"）
+            "dml": dxgi_devices.summary(),
         }
 
     # ------------------------------------------------------------------
@@ -446,6 +499,9 @@ class ModelRegistry:
             "defaults": self.default_channels(),
             "effective": effective,
             "available": {"NPU": npu_ok, "GPU": dml_ok, "CPU": True},
+            # BUG-2026-1204-003：DirectML 到底绑的是哪块显卡（核显 / 独显）——
+            # 不在 UI 上露出来，用户只能去任务管理器里猜。
+            "dml": dxgi_devices.summary(),
             "ov": {"installed": devs["installed"], "devices": devs["devices"],
                    "error": devs["error"], "source": devs["source"]},
             "compiled": {k: round(v.compile_s, 2)
@@ -517,6 +573,12 @@ class ModelRegistry:
     def ocr(self) -> ort.InferenceSession | None:
         self._load("ocr", [os.path.join(config.MODEL_DIR, config.OCR_MODEL)])
         return self._sessions.get("ocr")
+
+    # FEAT-237：闭眼小模型（可选，45KB）。缺失时 eye_service 按未测降级，不阻塞主链路
+    @property
+    def eye_closed(self) -> ort.InferenceSession | None:
+        self._load("eye_closed", [os.path.join(config.MODEL_DIR, config.EYE_CLOSED_MODEL)])
+        return self._sessions.get("eye_closed")
 
     def _clip_providers(self) -> list[str]:
         """CLIP 双塔的 provider：按「加速分配」里 `clip` 那一项决定。
@@ -685,9 +747,14 @@ class ModelRegistry:
         opts = optmaker()
         opts.intra_op_num_threads = n
         try:
-            return ort.InferenceSession(p, sess_options=opts, providers=provs)
-        except Exception:  # noqa: BLE001  临时测速失败不阻断：回落 CPU
-            return ort.InferenceSession(p, sess_options=opts, providers=["CPUExecutionProvider"])
+            return ort.InferenceSession(
+                p, sess_options=opts, providers=_session_providers(provs)[0]
+            )
+        except Exception:  # noqa: BLE001  临时测速失败不阻断：先退默认适配器，再退 CPU
+            try:
+                return ort.InferenceSession(p, sess_options=opts, providers=list(provs))
+            except Exception:  # noqa: BLE001
+                return ort.InferenceSession(p, sess_options=opts, providers=["CPUExecutionProvider"])
 
     def benchmark(self, key: str = "det", runs: int = 10, warmup: int = 2,
                   threads: int | None = None) -> dict:

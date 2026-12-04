@@ -65,7 +65,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .. import config, preprocess, timing
 from ..schemas import ClassifyResult, TopItem
-from . import arbitrator, detector, face_service, ocr_service, tone_service
+from . import arbitrator, detector, eye_service, face_service, ocr_service, tone_service
 
 # P-OPT1：通道并行用的线程池（模块级单例，见模块 docstring 末尾说明）。
 # workers = max(2, 2 × config.PHOTO_PARALLEL)：P-OPT2 打开照片级并行后，最多
@@ -143,6 +143,21 @@ def _needs_face(det_out) -> bool:
     return False
 
 
+def _person_partial(det_out, src_size) -> bool:
+    """FEAT-237：人物是否只出现半截 —— 最大人框贴到画面边缘。
+
+    判据（原图坐标）：框任一边距画面边缘 ≤ 框短边的 5%，即视作「半截」。
+    取最大框：路人小框贴边（街拍边缘的行人）不算，主体人物贴边才算。
+    """
+    if not det_out.ready or not det_out.persons:
+        return False
+    w, h = src_size
+    b = max(det_out.persons, key=lambda k: (k.x2 - k.x1) * (k.y2 - k.y1))
+    bw, bh = max(b.x2 - b.x1, 1.0), max(b.y2 - b.y1, 1.0)
+    tol = 0.05 * min(bw, bh)
+    return b.x1 <= tol or b.y1 <= tol or w - b.x2 <= tol or h - b.y2 <= tol
+
+
 def _gpu_channels(img, lb, registry, path: str, use_face: bool) -> tuple:
     """GPU 流：det → (条件) face → ocr。返回 (det_out, ocr_out, face_hits, face_used, 各段耗时)。
 
@@ -158,13 +173,19 @@ def _gpu_channels(img, lb, registry, path: str, use_face: bool) -> tuple:
     det_out = detector.run(lb, registry)
     t_det = time.perf_counter()
 
+    # FEAT-237：废片质量指标 —— 半截人物（按 det 框，免费）+ 闭眼/人脸清晰度
+    # （ SCRFD 检出才做；闭眼模型缺失时指标为「未测」，不阻塞主链路）
+    person_partial = _person_partial(det_out, lb.size)
+
     face_hits: list[dict] = []
     face_used = bool(use_face and _needs_face(det_out))
+    scrfd_faces: list = []
     if face_used:
         try:
             svc = face_service.get_face_service(registry)
             # 检测 + 对齐 + 编码（耗时大头）不加锁；只有落库那一步需要串行
             faces = svc.detect_faces(lb)
+            scrfd_faces = faces
             hits: list[dict] = []
             for f in faces:
                 # 质量闸门在这边：几何不过 → 直接丢（连嵌入都不算）；
@@ -184,6 +205,22 @@ def _gpu_channels(img, lb, registry, path: str, use_face: bool) -> tuple:
             face_hits = []          # 与串行版逐字一致的降级语义
     t_face = time.perf_counter()
 
+    # FEAT-237：闭眼 + 人脸清晰度（SCRFD 原始脸，早于几何闸门——半截/闭眼的脸
+    # 也会被质量闸门丢掉，但它们正是废片规则要抓的对象，必须闸门前算）
+    #
+    # BUG-2026-1204-002：两个指标必须**先给「未测」初值**。SCRFD 一张脸都没检出时
+    # （det 认为有人、SCRFD 却全被阈值刷掉，或者该图根本不进人脸通道）下面的分支
+    # 整段跳过，返回值会读到未绑定的局部变量 —— 抛 UnboundLocalError 让整个
+    # /classify_batch 变 500，宿主只看到"error decoding response body"，
+    # 看起来像网络故障，实际是服务端崩了。-1.0 = 未测，与 eye_service._UNTESTED 同语义。
+    eye_ratio = -1.0
+    face_blur = -1.0
+    if scrfd_faces:
+        eye_stats = eye_service.analyze_faces(img, scrfd_faces, registry, lb.dec_scale)
+        eye_ratio = eye_stats["closed_ratio"]
+        face_blur = eye_stats["face_blur_avg"]
+    t_eye = time.perf_counter()
+
     # OCR 前置门（P-OPT3）：人物规则已经在 det 上给出结论时，OCR 在仲裁里
     # 永远不会被读到（优先级在人物规则之后），跳过这一次串行推理。
     # 判定函数与仲裁器**共用** arbitrator.person_rule_hits，不存在口径漂移。
@@ -193,7 +230,8 @@ def _gpu_channels(img, lb, registry, path: str, use_face: bool) -> tuple:
     else:
         ocr_out = ocr_service.get_ocr_service(registry).run(lb)
     t_ocr = time.perf_counter()
-    return det_out, ocr_out, face_hits, face_used, (t_det_in, t_det, t_face, t_ocr)
+    return det_out, ocr_out, face_hits, face_used, (t_det_in, t_det, t_face, t_ocr), \
+        person_partial, eye_ratio, face_blur, t_eye
 
 
 def classify_one(path: str, registry, use_face: bool = True) -> ClassifyResult | None:
@@ -218,8 +256,8 @@ def classify_one(path: str, registry, use_face: bool = True) -> ClassifyResult |
     #   GPU 流：det → face → ocr（见 _gpu_channels）
     fut_tone = _CHANNEL_POOL.submit(_tone_timed, lb.base)
     t_submit = time.perf_counter()
-    det_out, ocr_out, face_hits, face_used, gts = _gpu_channels(
-        img, lb, registry, path, use_face
+    det_out, ocr_out, face_hits, face_used, gts, person_partial, eye_ratio, face_blur, t_eye = (
+        _gpu_channels(img, lb, registry, path, use_face)
     )
     t_gpu_done = time.perf_counter()
     # 等 CPU 流收尾。若 tone 比 GPU 流快（常态），这里是零等待。
@@ -257,6 +295,7 @@ def classify_one(path: str, registry, use_face: bool = True) -> ClassifyResult |
             tone=tone_ms,                           # 由 _tone_timed 随结果返回，见其注释
             ocr=ms(t_face, t_ocr),
             face=ms(t_det, t_face),
+            eye=ms(t_face, t_eye),
             arb=ms(t_join, t_arb),
             wall_gpu=ms(t_submit, t_gpu_done),
             wall_wait=ms(t_gpu_done, t_join),
@@ -279,6 +318,9 @@ def classify_one(path: str, registry, use_face: bool = True) -> ClassifyResult |
         person_count=result.person_count,
         source=result.source,
         elapsed_ms=round(elapsed, 1),
+        person_partial=person_partial,
+        eyes_closed_ratio=eye_ratio,
+        face_blur_avg=face_blur,
     )
 
 

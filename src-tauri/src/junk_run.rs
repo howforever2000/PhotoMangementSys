@@ -62,6 +62,12 @@ const TONE_BATCH: usize = 64;
 /// 比影调批小是刻意的 —— 跨进程调用一旦被阻塞，用户点「停止」要等的是这一批。
 const FACE_BATCH: usize = 32;
 
+/// 人脸腿熔断阀值：连续这么多批都失败 = 整条腿挂了（服务 500 / 模型缺失 /
+/// 端口不通），继续逐批重试只会把日志刷满、白跑几百批。
+/// BUG-2026-1204-002 的现场就是 Python 侧 UnboundLocalError 让每批都 500，
+/// 日志里刷了上万行「解析识别结果失败」，真正的原因一行也没露。
+const FACE_FAIL_LIMIT: usize = 3;
+
 /// 增量结果的推送间隔：重判本身只 60ms，但命中列表在 IPC 上不小，
 /// 按批次推会把带宽和前端渲染都烧掉（两万张 = 数百次全表替换）。
 const REPORT_INTERVAL_MS: u64 = 2500;
@@ -285,6 +291,7 @@ async fn face_worker(
     ctr: Arc<Counters>,
 ) {
     let t0 = std::time::Instant::now();
+    let mut fails = 0usize;
     let client = match crate::vision::build_client() {
         Ok(c) => c,
         Err(e) => {
@@ -306,10 +313,23 @@ async fn face_worker(
         )
         .await
         {
-            Ok(v) => v,
+            Ok(v) => {
+                fails = 0;
+                v
+            }
             Err(e) => {
-                crate::logger::log_warn(&format!("[junk.run] 人脸腿失败（本批跳过）: {e}"));
+                // 熔断：整条人脸腿挂掉时（服务 500 / 模型加载失败 / 端口不通）
+                // 逐批重试只会把日志刷满并白跑六百多批。连续 3 批失败就直接放弃，
+                // 把原因留在**一条**日志里 —— 已补的指标保留，下次重跑会从断点继续。
+                fails += 1;
                 ctr.face_done.fetch_add(chunk.len(), Ordering::Relaxed);
+                if fails >= FACE_FAIL_LIMIT {
+                    crate::logger::log_warn(&format!(
+                        "[junk.run] 人脸腿连续 {fails} 批失败，放弃剩余人脸照片（影调腿不受影响）: {e}"
+                    ));
+                    break;
+                }
+                crate::logger::log_warn(&format!("[junk.run] 人脸腿失败（本批跳过）: {e}"));
                 continue;
             }
         };

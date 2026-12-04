@@ -9609,7 +9609,64 @@
       ],
       "created_at": "2026-12-04T22:40:00+08:00",
       "updated_at": "2026-12-04T22:40:00+08:00"
+    },
+    {
+      "id": "FEAT-237c",
+      "name": "加速适配换机：DirectML 自动挑独显 + 三级降级链 + 人脸腿熔断 + 诊断不再说谎",
+      "status": "done",
+      "date": "2026-12-05",
+      "module": "python/vcr/dxgi_devices.py（新）／python/vcr/model_registry.py／python/vcr/services/pipeline.py／python/tests/test_dxgi_device_pick.py（新）／python/bench/verify_dxgi_device.py（新）／src-tauri/src/vision.rs／src-tauri/src/junk_run.rs／src/components/settings/AccelSection.vue／src/types/content.ts",
+      "purpose": "用户现场两件事：①废片补测时后端疯狂报错（刷屏的『error decoding response body』）；②显示卡在跑核显、机器上有独显 Arc A750 却闲着。而这两件事都必须**在别的电脑上同样成立**——不能只修好这一台。",
+      "implementation": {
+        "DML 绑独显": "新增 python/vcr/dxgi_devices.py：ctypes 直调 dxgi.dll 的 CreateDXGIFactory1 + IDXGIFactory1::EnumAdapters1 + IDXGIAdapter1::GetDesc1，拿到 (序号, 名字, 专用显存, 是否软件适配器)。选卡规则抽成纯函数 pick()：排除 WARP → 专用显存最大 → 并列取序号小的；env VCR_DML_DEVICE_ID 或 current_accel.json 的 dml_device_id 可硬指定。结果经 model_registry._session_providers 注入 DmlExecutionProvider 的 provider_options={'device_id': N}。",
+        "换机兜底": "三级降级链（_create_session）：指定独显 → 建会话失败则退回『不指定适配器』（仍是 GPU）→ 再失败才回 CPU。拿不到适配器表（非 Windows / COM 失败 / 只有 WARP / 没有显卡）就原样返回 provider 列表，行为与打补丁前逐字一致——老机器零风险。",
+        "熔断": "junk_run 的人脸腿加 FACE_FAIL_LIMIT=3：连续 3 批失败认定整条腿挂了，打**一条** WARN 后放弃剩余照片（影调腿不受影响）。原来每批一条 WARN，一个 500 故障能刷上万行，真正的原因一行都看不到。",
+        "诊断": "vision.rs 的 classify_batch 不再直接 .json()：先看状态码，非 2xx 直接把『HTTP 状态 + 响应体前 300 字』抛出来；解析失败也带上响应前 200 字。旧写法的 map_err 只打顶层 Display，reqwest 的『error decoding response body』把服务端 500 伪装成网络故障。",
+        "指标口径": "pipeline._gpu_channels 的 eye_ratio / face_blur 先给 -1.0（未测）初值再进分支，杜绝 SCRFD 零检出时的 UnboundLocalError（就是那个 500）。",
+        "可见": "/health.gpu.dml 与 /accel.dml 暴露 {device_id, adapter, reason, adapters[]}，设置页『加速』在 GPU 那一行下面显示『GPU 绑定：Intel(R) Arc(TM) A750 Graphics · 8GB（auto:最大专用显存）』。"
+      },
+      "highlights": [
+        "实测本机：同一个 yolov8n-det 会话，核显 device_id=0 推理 18.71ms/次、建会话 1961ms；独显 Arc A750 device_id=1 推理 4.98ms/次、建会话 274ms（3.8× / 7×）",
+        "人脸检测（face_det 是唯一走 DML 的常驻通道）单张 58ms → 11~17ms",
+        "选卡规则 20 条单测覆盖：核显排 0 / 独显排 0 / 双独显 / 只有核显 / 只有 WARP / 空表 / env 命中 / env 写错 / 显存并列 / 坏配置文件",
+        "真机三跑验证：auto → A750（32 张 2.4s）；VCR_DML_DEVICE_ID=0 → 核显（5.5s，慢 2.3×）；VCR_DML_DEVICE_ID=99 → 打一条说明后退回自动选 A750",
+        "所有路径都不硬编码型号：NVIDIA / AMD / 双卡 / 无卡 都是同一条规则"
+      ],
+      "tests": [
+        "pytest python/tests/test_dxgi_device_pick.py：20 passed（选卡纯函数 + provider 参数构造 + 三级降级链 + 配置覆盖）",
+        "python/bench/verify_dxgi_device.py：起独立端口 sidecar，打印实际绑定的适配器并跑 32 张 classify_batch",
+        "cargo test --lib：300 passed / 0 failed",
+        "npx vue-tsc --noEmit：通过"
+      ],
+      "related_files": [
+        "python/vcr/dxgi_devices.py",
+        "python/vcr/model_registry.py",
+        "python/vcr/services/pipeline.py",
+        "python/tests/test_dxgi_device_pick.py",
+        "python/bench/verify_dxgi_device.py",
+        "src-tauri/src/vision.rs",
+        "src-tauri/src/junk_run.rs",
+        "src/components/settings/AccelSection.vue",
+        "src/types/content.ts"
+      ],
+      "keywords": [
+        "独显",
+        "核显",
+        "DirectML",
+        "device_id",
+        "DXGI",
+        "适配器",
+        "换机适配",
+        "Arc A750",
+        "降级链",
+        "熔断",
+        "VCR_DML_DEVICE_ID",
+        "classify_batch",
+        "error decoding response body"
+      ],
+      "created_at": "2026-12-05T01:30:00+08:00",
+      "updated_at": "2026-12-05T01:30:00+08:00"
     }
   ],
-  "updated": "2026-12-04T14:40:00.000+00:00"
+  "updated": "2026-12-04T17:30:00.000+00:00"
 }
