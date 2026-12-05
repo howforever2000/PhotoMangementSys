@@ -1,4 +1,4 @@
-import { computed, ref } from "vue";
+import { computed, ref, shallowRef } from "vue";
 import { defineStore } from "pinia";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -79,8 +79,15 @@ export const useJunkStore = defineStore("junk", () => {
   const error = ref("");
   /** 当前命中张数（补测中只动这个数，不动列表 —— 见 applyProgress 注释） */
   const hitTotal = ref(0);
-  /** 后端算出的原始命中（删除后会被就地裁剪） */
-  const report = ref<JunkReport | null>(null);
+  /** 后端算出的原始命中（删除后会被就地裁剪）
+   *
+   * **shallowRef 是必需的**（BUG-2026-1205-004）：命中两三千条时，`ref` 会把
+   * 每条 hit 的每个字段都包成响应式代理（≈3 万个 getter/setter），赋值那一下
+   * 就要几百毫秒，而且每次列表变动都重跑一遍 —— 用户看到的就是「点哪都没反应」。
+   * 这里只需要「整个对象被替换」这一层响应性（代码里全是 `report.value = {...}`，
+   * 从不原地改字段），shallowRef 语义完全够用。
+   */
+  const report = shallowRef<JunkReport | null>(null);
   /** 用户**手动取消**的路径（默认全勾，所以只记反选） */
   const deselected = ref<Set<string>>(new Set());
   /** 删除中（防重复点击） */

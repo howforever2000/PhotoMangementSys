@@ -137,10 +137,11 @@ const canScan = computed(() => !store.running && !store.deleting);
  * 补测中只列前 N 张。
  *
  * 命中两千多张时，整表渲染（每行图像、复选框、函数式 ref）本身就要百毫秒级，
- * 加上缩略图请求，补测期间用户点导航就会觉得「点不动」。判定结束后立即恢复全量
- * —— 那才是需要逐张勾选/删除的时刻。
+ * 且跑任务时用户本来也不在一个个勾选。補测期间只给 30 条预览，让主线程留给
+ * 导航/滚动；判定结束后立即恢复全量（那才是要逐张确认的时刻）。
+ * 全选/删除不受影响 —— 勾选状态在 store 里，不是靠列表撑起来的。
  */
-const RUNNING_PREVIEW = 200;
+const RUNNING_PREVIEW = 30;
 const shownHits = computed(() =>
   store.running && store.hits.length > RUNNING_PREVIEW
     ? store.hits.slice(0, RUNNING_PREVIEW)

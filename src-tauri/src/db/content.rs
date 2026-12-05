@@ -1843,6 +1843,39 @@ impl Database {
         Ok(out)
     }
 
+    /// FEAT-237：源路径 → 缓存缩略图路径（废片影调腿用它代替解原图）。
+    ///
+    /// 为什么不在旧接口上改：`list_thumb_paths_by_sources` 只回 thumb_path，丢掉
+    /// 了「哪张对哪张」的对应关系 —— 而影调腿必须把结果对回原路径才能落库。
+    /// 不存在的路径不会出现在 map 里（调用方退回解原图）。
+    pub fn thumb_paths_by_sources(
+        &self,
+        paths: &[String],
+    ) -> Result<std::collections::HashMap<String, String>, DbError> {
+        let mut out = std::collections::HashMap::new();
+        for chunk in paths.chunks(500) {
+            let placeholders = std::iter::repeat("?")
+                .take(chunk.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT source_path, thumb_path FROM photo_thumb_cache \
+                 WHERE source_path IN ({placeholders})"
+            );
+            let params_vec: Vec<&dyn rusqlite::ToSql> =
+                chunk.iter().map(|p| p as &dyn rusqlite::ToSql).collect();
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map(params_vec.as_slice(), |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for r in rows {
+                let (src, thumb) = r?;
+                out.insert(src, thumb);
+            }
+        }
+        Ok(out)
+    }
+
     /// FEAT-050：按源路径查 photo_thumb_cache 表内记录的缩略图文件路径
     pub fn list_thumb_paths_by_sources(&self, paths: &[String]) -> Result<Vec<String>, DbError> {
         let mut out = Vec::new();

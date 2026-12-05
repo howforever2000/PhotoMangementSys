@@ -114,21 +114,35 @@ def _crop_patch(img, center, dec_kps_half: int):
 
 
 def analyze_faces(img, faces, registry, dec_scale: float = 1.0) -> dict:
-    """对已检出的 SCRFD 人脸批量判闭眼 + 清晰度。
+    """对已检出的 SCRFD 人脸批量判闭眼 + 清晰度（人脸框/kps 为**原图**坐标）。"""
+    kpss = []
+    for f in faces:
+        kps = np.asarray(f.kps, dtype=np.float32)
+        if dec_scale != 1.0:
+            kps = kps * dec_scale
+        kpss.append(kps)
+    return analyze_kps(img, kpss, registry)
+
+
+def analyze_kps(img, kpss, registry) -> dict:
+    """按**已在解码图坐标系**的 5 点关键点批量判闭眼 + 人脸清晰度。
+
+    FEAT-237：抽成独立函数是为了「不检测也算得出指标」——废片补测直接用
+    persons.db 里已入库的人脸框估出 5 点即可，不必再跑一遍 SCRFD / ArcFace。
 
     参数：
-      img       ：解码图（PIL RGB，preprocess.open_image_ex 的产物）
-      faces     ：face_service.detect_faces 的 Face 列表（bbox/kps 为原图坐标）
-      registry  ：ModelRegistry（读 eye_closed 会话）
-      dec_scale ：解码图长边 / 真实原图长边（face.kps 乘它换到解码图坐标）
+      img   ：解码图（PIL RGB）
+      kpss  ：[(5,2) float] 解码图坐标的关键点，顺序 le, re_, nose, mouth_l, mouth_r
+      registry：ModelRegistry（读 eye_closed 会话）
 
     返回 {"closed_ratio": float, "face_blur_avg": float}：
-      - closed_ratio：闭眼脸数 / 总脸数（3 位小数）；无人脸 → -1.0
+      - closed_ratio：闭眼脸数 / **真判过的脸数**（3 位小数）；
+                     模型缺失 → -1.0（未测）；有脸但全太小 → 0.0（无可判定）
       - face_blur_avg：各脸对齐 112 张量的 Laplacian 方差均值；无人脸 → -1.0
     任何异常 → 双 -1.0（未测），调用方按未知处理。
     """
     out = {"closed_ratio": _UNTESTED, "face_blur_avg": _UNTESTED}
-    if not faces:
+    if not kpss:
         return out
     try:
         from .face_service import aligned_blur
@@ -138,10 +152,8 @@ def analyze_faces(img, faces, registry, dec_scale: float = 1.0) -> dict:
         judged = 0
         blur_sum = 0.0
         blur_n = 0
-        for f in faces:
-            kps = np.asarray(f.kps, dtype=np.float32)
-            if dec_scale != 1.0:
-                kps = kps * dec_scale
+        for kps in kpss:
+            kps = np.asarray(kps, dtype=np.float32)
             # 1) 清晰度：对齐 112 张量 → Laplacian 方差（与质量闸门同口径）
             with timing.span("eye.pre"):
                 tensor = _align_or_none(img, kps)

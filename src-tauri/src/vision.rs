@@ -21,7 +21,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
 use std::time::{Duration, SystemTime};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
 
 /// 识别服务基址（本进程内 ensure 成功启动/收养后设置；跨重启经 vcr-instance.json 收养）
@@ -585,6 +585,84 @@ pub(crate) async fn prepare_for_batches(
 
 /// 已预检过的批量识别：**不再做 ensure**，其余行为与 `classify_paths` 完全一致
 /// （同样的 8 张一批、同样的 `classify-progress` 事件、同样的批间取消检查）
+/// FEAT-237d：废片人脸腿的瘦身接口返回（只含质量指标）。
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct JunkFaceMetric {
+    pub path: String,
+    /// 闭眼脸占比；< 0 = 未测（无人脸 / 闭眼模型缺失）
+    #[serde(default)]
+    pub eyes_closed_ratio: f64,
+    /// 人脸平均清晰度（对齐 112 Laplacian）；< 0 = 未测
+    #[serde(default)]
+    pub face_blur_avg: f64,
+    /// 主体人物框贴边（半截人物）；None = 本轮没算（不缺这个指标）
+    #[serde(default)]
+    pub person_partial: Option<bool>,
+    /// 检出的脸数（0 = 没人脸可判）
+    #[serde(default)]
+    pub faces: usize,
+}
+
+/// 废片人脸腿：调 `/junk_face_metrics`（不跑 ArcFace / 人物库 / OCR / 仲裁）
+///
+/// 与 `classify_paths_prepared` 的差别只有两处：端点和返回字段。
+/// 错误处理守同一条纪律（BUG-2026-1204-002）：先看状态码再解析，非 2xx 把
+/// 服务端响应体片段抖出来。
+pub(crate) async fn junk_face_metrics(
+    client: &reqwest::Client,
+    paths: &[String],
+    batch_size: usize,
+    need_partial: bool,
+    cancel: Option<Arc<AtomicBool>>,
+) -> Result<Vec<JunkFaceMetric>, String> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let batch = batch_size.max(1);
+    let mut out: Vec<JunkFaceMetric> = Vec::with_capacity(paths.len());
+    for chunk in paths.chunks(batch) {
+        if cancel
+            .as_ref()
+            .map(|c| c.load(Ordering::SeqCst))
+            .unwrap_or(false)
+        {
+            break;
+        }
+        let raw = client
+            .post(format!("{}/junk_face_metrics", vcr_base()))
+            .json(&serde_json::json!({ "paths": chunk, "need_partial": need_partial }))
+            .send()
+            .await
+            .map_err(|e| format!("调用识别服务失败: {e}"))?;
+        let status = raw.status();
+        let body = raw
+            .text()
+            .await
+            .map_err(|e| format!("读取识别服务响应失败: {e}"))?;
+        if !status.is_success() {
+            let snip: String = body.chars().take(300).collect();
+            return Err(format!(
+                "人脸指标服务返回 HTTP {}（{} 张那批）：{}",
+                status.as_u16(),
+                chunk.len(),
+                snip.trim()
+            ));
+        }
+        let resp: serde_json::Value = serde_json::from_str(&body).map_err(|e| {
+            format!(
+                "解析人脸指标失败: {e}（响应前 200 字：{}）",
+                body.chars().take(200).collect::<String>()
+            )
+        })?;
+        if let Some(items) = resp.get("results").and_then(|v| v.as_array()) {
+            for item in items {
+                out.push(serde_json::from_value(item.clone()).unwrap_or_default());
+            }
+        }
+    }
+    Ok(out)
+}
+
 pub(crate) async fn classify_paths_prepared(
     client: &reqwest::Client,
     paths: &[String],

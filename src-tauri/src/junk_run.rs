@@ -255,13 +255,41 @@ async fn tone_worker(
     ctr: Arc<Counters>,
 ) {
     let t0 = std::time::Instant::now();
+    // 一次把整轮的「原图 → 缓存缩略图」映射拿到手（分批查也就 21 条 SQL，
+    // 但每 64 张查一次会把库锁碎碎地拿上百次，反而拖慢别人）。
+    let thumbs = with_db(&app, |db| {
+        db.thumb_paths_by_sources(&paths)
+            .map_err(|e| format!("查缩略图路径失败: {e}"))
+    })
+    .unwrap_or_default();
+    let mut from_thumb = 0usize;
     for chunk in paths.chunks(TONE_BATCH) {
         if cancel.load(Ordering::SeqCst) {
             break;
         }
-        let bufs: Vec<std::path::PathBuf> = chunk.iter().map(std::path::PathBuf::from).collect();
+        // 有缓存缩略图就用缩略图（256px / ~59KB）：影调与清晰度都是 256px 口径，
+        // 解缩略图实测 1.9ms/张，解原图（5~10MB JPEG）是它的 4~8 倍。
+        // 缩略图文件缺失时逐张退回原图，不因缓存不全少算指标。
+        let srcs: Vec<crate::tone::ToneSrc> = chunk
+            .iter()
+            .map(|p| match thumbs.get(p) {
+                Some(t) if std::path::Path::new(t).is_file() => {
+                    from_thumb += 1;
+                    crate::tone::ToneSrc {
+                        origin: p.clone(),
+                        decode: std::path::PathBuf::from(t),
+                        from_thumb: true,
+                    }
+                }
+                _ => crate::tone::ToneSrc {
+                    origin: p.clone(),
+                    decode: std::path::PathBuf::from(p),
+                    from_thumb: false,
+                },
+            })
+            .collect();
         let tones = tauri::async_runtime::spawn_blocking(move || {
-            crate::tone::analyze_paths_parallel(&bufs, threads)
+            crate::tone::analyze_srcs_parallel(&srcs, threads)
         })
         .await
         .unwrap_or_default();
@@ -285,8 +313,10 @@ async fn tone_worker(
         ctr.tone_done.fetch_add(chunk.len(), Ordering::Relaxed);
     }
     crate::logger::log_info(&format!(
-        "[junk.run] 影调腿结束：{} 张 · {}ms",
+        "[junk.run] 影调腿结束：{} 张（缩略图 {} 张 / 原图 {} 张）· {}ms",
         ctr.tone_done.load(Ordering::Relaxed),
+        from_thumb,
+        ctr.tone_done.load(Ordering::Relaxed).saturating_sub(from_thumb),
         t0.elapsed().as_millis()
     ));
 }
@@ -295,11 +325,16 @@ async fn tone_worker(
 async fn face_worker(
     app: tauri::AppHandle,
     paths: Vec<String>,
+    need_partial: bool,
     cancel: Arc<AtomicBool>,
     ctr: Arc<Counters>,
 ) {
+    if paths.is_empty() {
+        return;
+    }
     let t0 = std::time::Instant::now();
     let mut fails = 0usize;
+    let mut no_face = 0usize;
     let client = match crate::vision::build_client() {
         Ok(c) => c,
         Err(e) => {
@@ -311,12 +346,13 @@ async fn face_worker(
         if cancel.load(Ordering::SeqCst) {
             break;
         }
-        // 已预检过：这里走 prepared 版本，不再每批付一次 ensure 开销
-        let visions = match crate::vision::classify_paths_prepared(
+        // FEAT-237d：走瘦身接口（/junk_face_metrics）—— 不跑 ArcFace / 人物库 /
+        // OCR / 仲裁，实测 15.5ms/张 vs 整链条 36.8ms/张，指标口径逐位一致。
+        let metrics = match crate::vision::junk_face_metrics(
             &client,
             chunk,
-            8,
-            &app,
+            FACE_BATCH,
+            need_partial,
             Some(cancel.clone()),
         )
         .await
@@ -344,15 +380,18 @@ async fn face_worker(
 
         let mut patches: std::collections::HashMap<String, Patch> =
             std::collections::HashMap::with_capacity(chunk.len());
-        for v in &visions {
-            if v.error.is_some() {
+        for m in &metrics {
+            if m.path.is_empty() {
                 continue;
             }
-            let p = patches.entry(v.path.clone()).or_default();
-            p.person_partial = Some(v.person_partial);
-            // -1.0 = Python 侧「未测」（无人脸/模型缺失）→ 落库 NULL 表示未测
-            p.eyes_closed_ratio = (v.eyes_closed_ratio >= 0.0).then_some(v.eyes_closed_ratio);
-            p.face_blur_avg = (v.face_blur_avg >= 0.0).then_some(v.face_blur_avg);
+            if m.faces == 0 {
+                no_face += 1;
+            }
+            let p = patches.entry(m.path.clone()).or_default();
+            // < 0 = Python 侧「未测」（无人脸 / 模型缺失）→ 落库 NULL 表示未测
+            p.eyes_closed_ratio = (m.eyes_closed_ratio >= 0.0).then_some(m.eyes_closed_ratio);
+            p.face_blur_avg = (m.face_blur_avg >= 0.0).then_some(m.face_blur_avg);
+            p.person_partial = m.person_partial;
         }
         match store_batch(&app, chunk, &patches) {
             Ok((written, failed)) => {
@@ -364,8 +403,10 @@ async fn face_worker(
         ctr.face_done.fetch_add(chunk.len(), Ordering::Relaxed);
     }
     crate::logger::log_info(&format!(
-        "[junk.run] 人脸腿结束：{} 张 · {}ms",
+        "[junk.run] 人脸腿结束：{} 张（含半截人物 {} 张 · 无人脸 {} 张）· {}ms",
         ctr.face_done.load(Ordering::Relaxed),
+        need_partial as usize,
+        no_face,
         t0.elapsed().as_millis()
     ));
 }
@@ -405,6 +446,13 @@ pub async fn run(
     let face_paths: Vec<String> = targets
         .iter()
         .filter(|t| t.needs_face)
+        .map(|t| t.path.clone())
+        .collect();
+    // 还缺「半截人物」的那部分要额外跑 YOLO det（人脸腿最贵的一段），
+    // 单独成一组：实测带上 det 是 32.3ms/张，不带是 15.5ms/张。
+    let partial_paths: Vec<String> = targets
+        .iter()
+        .filter(|t| t.needs_face && t.needs_person_partial)
         .map(|t| t.path.clone())
         .collect();
     ctr.tone_total.store(tone_paths.len(), Ordering::Relaxed);
@@ -479,11 +527,20 @@ pub async fn run(
         let app = app.clone();
         let ctr = ctr.clone();
         let cancel = cancel.clone();
+        let partial = partial_paths.clone();
+        let rest: Vec<String> = face_paths
+            .iter()
+            .filter(|p| !partial_paths.contains(p))
+            .cloned()
+            .collect();
         tauri::async_runtime::spawn(async move {
             if face_paths.is_empty() || !face_ready {
                 return;
             }
-            face_worker(app, face_paths, cancel, ctr).await;
+            // 先跑「还需要半截人物」的（带 det），再跑纯指标的（不跑 det）。
+            // 两组串行：并发跑只会让 det 和 SCRFD 互相抢 NPU/DML。
+            face_worker(app.clone(), partial, true, cancel.clone(), ctr.clone()).await;
+            face_worker(app, rest, false, cancel, ctr).await;
         })
     };
 

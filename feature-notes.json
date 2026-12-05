@@ -9670,6 +9670,60 @@
       ],
       "created_at": "2026-12-05T01:30:00+08:00",
       "updated_at": "2026-12-05T14:45:00+08:00"
+    },
+    {
+      "id": "FEAT-237d",
+      "name": "废片补测两条腿瘦身：影调读缩略图（20×）、人脸只算指标（不跑 det/ArcFace/人物库/OCR）、判定期界面不再被主线程卡死",
+      "status": "done",
+      "date": "2026-12-05",
+      "module": "src-tauri/src/{tone.rs,junk_run.rs,junk.rs,vision.rs,db/content.rs}／python/vcr/{preprocess.py,services/eye_service.py,services/junk_face.py}／python/server.py／src/stores/junk.ts／src/components/JunkPanel.vue",
+      "purpose": "用户三条诉求：①人脸已经检测过，别为了废片指标再走一遍完整识别；②不要解原图，用缩略图；③点判定后整个界面点不动（连主页按钮都没反应），怀疑占主线程。",
+      "implementation": {
+        "影调腿改读缩略图": "新增 db.thumb_paths_by_sources（原路径→缓存缩略图），tone 新增 ToneSrc/analyze_srcs_parallel；有缩略图就解 256px WebP（~61KB），缺失才退回原图。实测单线程 64.3ms → 3.22ms/张（20×）。",
+        "清晰度换算": "亮度/影调与尺度无关（50 张实测平均亮度差中位 0.31），但 Laplacian 方差随重采样变化：缩略图口径是原图口径的 1.88 倍（p10 1.59/p90 2.05）→ 引入 SHARP_THUMB_RATIO 除回去，阈值 30 不变、历史数据同尺度，单测钉死换算。",
+        "人脸腿瘦身": "新增 POST /junk_face_metrics（services/junk_face.py）：解码 1600 → SCRFD 只取 5 点 → 闭眼模型 + 对齐 112 清晰度；不跑 YOLO det、ArcFace 嵌入、人物库读写、OCR、仲裁。照片级并行与 /classify_batch 同并发度。",
+        "半截人物按需跑": "BackfillTarget 增加 needs_person_partial，只有还缺这个指标的照片才跑 det（实测 det 占这条腿一半开销），face_worker 分两组串行执行。",
+        "界面主线程": "report 改 shallowRef（3191 条命中 × 10 字段 ≈ 3 万个响应式代理 → 0）；补测期间列表只渲染 30 行预览，结束后恢复全量；缩略图合并成一次微任务刷新；函数式 ref 按 DOM 节点去重。"
+      },
+      "highlights": [
+        "影调腿：64.3ms → 3.22ms/张（单线程 20×），每万张单线程省 ~611s，同时 CPU 占用大幅下降（界面卡顿的主要来源之一）",
+        "影调指标保真：平均亮度差中位 0.31（阈值 35），失焦判定 50 张里仅 1 张边缘翻转；换算系数 1.88 已写进单测",
+        "人脸腿：不跑 det/ArcFace/人物库/OCR/仲裁后，同批 64 张实测 46.1 vs 52.0ms/张（1.13×）；含半截人物时 53.7ms（0.97×，持平）",
+        "人脸指标口径与旧值逐位一致：闭眼 16/16 一致、清晰度比值中位 1.000（p10=p90=1.000）→ 阈值不用改、历史数据不用作废",
+        "「直接读 persons.db 的 bbox」实测不可行：faces 表没有 5 点关键点，按 bbox 估点后清晰度比值 0.517（p10 0.148）无法换算阈值；且不走检测反而更慢（93.7ms/张，因为串行解码）"
+      ],
+      "tests": [
+        "python/tests/test_junk_face.py：6 条（字段口径 / 无人脸=未测 / 并行保序 / need_partial 透传 / 空输入）",
+        "src-tauri tone::tests::test_thumb_sharpness_is_normalized_back：缩略图口径必须除回原尺度且亮度逐位一致",
+        "pytest 33 passed（junk_face + eye_crop + dxgi）；cargo test --lib 301 passed；vue-tsc 通过"
+      ],
+      "related_files": [
+        "src-tauri/src/tone.rs",
+        "src-tauri/src/junk_run.rs",
+        "src-tauri/src/junk.rs",
+        "src-tauri/src/vision.rs",
+        "src-tauri/src/db/content.rs",
+        "python/vcr/services/junk_face.py",
+        "python/vcr/services/eye_service.py",
+        "python/vcr/preprocess.py",
+        "python/server.py",
+        "src/stores/junk.ts",
+        "src/components/JunkPanel.vue"
+      ],
+      "keywords": [
+        "废片",
+        "补测",
+        "缩略图",
+        "影调腿",
+        "人脸腿",
+        "junk_face_metrics",
+        "shallowRef",
+        "主线程",
+        "界面卡",
+        "SHARP_THUMB_RATIO"
+      ],
+      "created_at": "2026-12-05T15:35:00+08:00",
+      "updated_at": "2026-12-05T15:35:00+08:00"
     }
   ],
   "updated": "2026-12-04T17:30:00.000+00:00"

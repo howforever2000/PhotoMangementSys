@@ -194,6 +194,9 @@ pub struct BackfillTarget {
     pub needs_tone: bool,
     /// 需要跑 AI 人脸腿（产出 person_partial / eyes_closed_ratio / face_blur_avg）
     pub needs_face: bool,
+    /// 人脸腿里是否还需要「半截人物」。它靠 YOLO 人物框算，实测占人脸腿
+    /// 一半以上开销（15.5 → 32.3ms/张）；首轮扫描已经补过的不必再跑。
+    pub needs_person_partial: bool,
 }
 
 /// 把所有照片的「指标缺失状态」按勾选规则翻译成「这张要跑哪条腿」。
@@ -222,6 +225,7 @@ pub fn plan_backfill(
             path: s.path.clone(),
             needs_tone,
             needs_face,
+            needs_person_partial: needs_face && rules.person_partial && s.missing_person_partial,
         });
     }
     out

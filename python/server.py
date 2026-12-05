@@ -56,6 +56,7 @@ from vcr.schemas import (
     PersonMergeRequest,
 )
 from vcr.services.embed_service import get_embed_service, take_embed_stats
+from vcr.services import junk_face
 from vcr.services.pipeline import classify_one, take_channel_stats
 from vcr import timing
 
@@ -358,6 +359,29 @@ def _photo_pool() -> ThreadPoolExecutor:
             max_workers=config.PHOTO_PARALLEL, thread_name_prefix="vcr-photo"
         )
     return _PHOTO_POOL
+
+
+class JunkFaceRequest(BaseModel):
+    """废片人脸腿请求。
+
+    `need_partial`：这批照片是否还缺「半截人物」。那个指标要 YOLO 人物框，
+    首轮扫描已经补过的照片不必再跑 det。
+    """
+    paths: list[str]
+    need_partial: bool = True
+
+
+@app.post("/junk_face_metrics")
+def junk_face_metrics(req: JunkFaceRequest):
+    """FEAT-237d：废片人脸腿的**瘦身**接口（不跑完整分类流水线）。
+
+    与 `/classify_batch` 的区别：不跑 ArcFace、不写人物库、不跑 OCR 与仲裁；
+    只算闭眼比例 / 人脸清晰度（+ 按需的半截人物）。指标口径与整链逐位一致
+    （解码长边 1600，对齐 112 的 Laplacian），阈值不用改、历史数据不用作废。
+    """
+    paths = req.paths[: config.BATCH_CHUNK_MAX]
+    reg = get_registry()
+    return {"results": junk_face.metrics_for_paths(paths, reg, need_partial=req.need_partial)}
 
 
 @app.post("/classify_batch")

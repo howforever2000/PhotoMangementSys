@@ -155,21 +155,106 @@ pub fn analyze_paths_parallel(paths: &[std::path::PathBuf], threads: usize) -> V
     tones
 }
 
+/// 缩略图口径的清晰度换算系数。
+///
+/// 废片影调腿现在直接读缓存缩略图（256px WebP，~59KB），不再解原图（~5-10MB）。
+/// 亮度/影调与尺度无关（实测 50 张：平均亮度差中位 0.31，最大 0.68），
+/// 但 Laplacian 方差与重采样/压缩有关：实测 50 张缩略图的方差是「原图采样
+/// 解码→256px」的 **1.88 倍**（p10 1.59 / p90 2.05）。
+///
+/// 所以这里把缩略图口径**除回去**，库里的 sharpness 与历史数据同一尺度，
+/// 判定阈值（<30 判失焦）不用改。实测边缘穿越：50 张里 1 张（阈值前 24.1 vs 30.7）。
+pub const SHARP_THUMB_RATIO: f64 = 1.88;
+
+/// 一个待分析源：`decode` 是真正拿来解码的文件（原图或缩略图），
+/// `origin` 是落库要用的原图路径（缩略图文件名与原图无关，不能混）。
+#[derive(Debug, Clone)]
+pub struct ToneSrc {
+    pub origin: String,
+    pub decode: std::path::PathBuf,
+    pub from_thumb: bool,
+}
+
+/// 分析单张源（缩略图 or 原图）
+fn analyze_src(src: &ToneSrc) -> PhotoTone {
+    let name = std::path::Path::new(&src.origin)
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let div = if src.from_thumb { SHARP_THUMB_RATIO } else { 1.0 };
+    match decode_sampled(&src.decode) {
+        Some(rgb) => metrics_from(rgb, &src.origin, &name, div),
+        None => empty_tone(&src.origin, &name),
+    }
+}
+
+/// 批量分析（缩略优先）：与 `analyze_paths_parallel` 同一套动态取号调度。
+pub fn analyze_srcs_parallel(srcs: &[ToneSrc], threads: usize) -> Vec<PhotoTone> {
+    let n = srcs.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let threads = threads.max(1).min(n);
+    if threads == 1 {
+        return srcs.iter().map(analyze_src).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut tones: Vec<PhotoTone> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                let next = &next;
+                scope.spawn(move || {
+                    let mut out: Vec<PhotoTone> = Vec::with_capacity(n.div_ceil(threads));
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= n {
+                            break;
+                        }
+                        out.push(analyze_src(&srcs[i]));
+                    }
+                    out
+                })
+            })
+            .collect();
+        let mut all: Vec<PhotoTone> = Vec::with_capacity(n);
+        for h in handles {
+            if let Ok(mut v) = h.join() {
+                all.append(&mut v);
+            }
+        }
+        all
+    });
+    tones.sort_by(|a, b| a.path.cmp(&b.path));
+    tones
+}
+
 /// 分析单张图片：下采样解码 → 灰度直方图 → 平均亮度 → 影调类型 → 清晰度
 fn analyze_photo(path: &Path, name: &str) -> PhotoTone {
-    let mut tone = PhotoTone {
+    let origin = path.to_string_lossy().into_owned();
+    match decode_sampled(path) {
+        Some(rgb) => metrics_from(rgb, &origin, name, 1.0),
+        None => empty_tone(&origin, name),
+    }
+}
+
+/// 返回一个「只有路径」的空结果（解码失败/文件不可读）
+fn empty_tone(origin: &str, name: &str) -> PhotoTone {
+    PhotoTone {
         file_name: name.to_string(),
-        path: path.to_string_lossy().into_owned(),
+        path: origin.to_string(),
         histogram: Vec::new(),
         avg_luma: None,
         tone_type: None,
         sharpness: None,
-    };
+    }
+}
 
-    let rgb = match decode_sampled(path) {
-        Some(img) => img,
-        None => return tone,
-    };
+/// 解码后的 RGB → 三项指标（直方图 / 平均亮度 / 影调 / 清晰度）
+///
+/// `sharp_div`：清晰度换算系数。解原图时是 1.0；用缓存缩略图时传
+/// `SHARP_THUMB_RATIO`，把缩略图口径拉回原来的阈值尺度（见常量注释）。
+fn metrics_from(rgb: image::RgbImage, origin: &str, name: &str, sharp_div: f64) -> PhotoTone {
+    let mut tone = empty_tone(origin, name);
 
     // 统计灰度直方图（BT.601 加权亮度：0.299R + 0.587G + 0.114B，整数定点运算），
     // 同一趟顺带产出 256px 灰度图（清晰度复用，不再二次遍历）
@@ -185,7 +270,6 @@ fn analyze_photo(path: &Path, name: &str) -> PhotoTone {
     if total == 0 {
         return tone;
     }
-
     // 平均亮度法：L̄ = Σ(k·h(k)) / Σ(h(k))
     let weighted: u64 = hist
         .iter()
@@ -197,7 +281,10 @@ fn analyze_photo(path: &Path, name: &str) -> PhotoTone {
     tone.histogram = hist.iter().map(|&c| c as u32).collect();
     tone.avg_luma = Some(avg_luma);
     tone.tone_type = Some(classify(avg_luma));
-    tone.sharpness = Some(laplacian_variance(&gray, rgb.width() as usize, rgb.height() as usize));
+    tone.sharpness = Some(
+        laplacian_variance(&gray, rgb.width() as usize, rgb.height() as usize)
+            / sharp_div.max(1e-6),
+    );
     tone
 }
 
@@ -324,6 +411,43 @@ mod tests {
         }
         let v = laplacian_variance(&chess, 64, 64);
         assert!(v > 10_000.0, "棋盘图方差应极大，实际 {v}");
+    }
+
+    /// FEAT-237d：缩略图口径的清晰度要除回原图尺度（阈值 30 才能在两种源上通用）
+    #[test]
+    fn test_thumb_sharpness_is_normalized_back() {
+        // 自建一张有边缘的图（测试目录里的素材是纯色面），不依赖外部样本
+        let tmp = std::env::temp_dir().join("pms_tone_thumb_src.png");
+        let mut img = image::RgbImage::new(256, 256);
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            let v = if ((x / 8) + (y / 8)) % 2 == 0 { 0 } else { 255 };
+            *p = image::Rgb([v, v, v]);
+        }
+        img.save(&tmp).expect("写临时图应成功");
+
+        // 同一个文件当「原图」与「缩略图」各算一次：除了换算系数，其它完全一样
+        let src_orig = ToneSrc {
+            origin: tmp.to_string_lossy().into_owned(),
+            decode: tmp.clone(),
+            from_thumb: false,
+        };
+        let src_thumb = ToneSrc {
+            from_thumb: true,
+            ..src_orig.clone()
+        };
+        let a = analyze_srcs_parallel(&[src_orig], 1).remove(0);
+        let b = analyze_srcs_parallel(&[src_thumb], 1).remove(0);
+        let (sa, sb) = (a.sharpness.unwrap(), b.sharpness.unwrap());
+        assert!(sa > 0.0, "棋盘图方差应大于 0");
+        assert!(
+            (sa / sb - SHARP_THUMB_RATIO).abs() < 1e-6,
+            "缩略图口径应被除回原尺度：{sa} / {sb} ≠ {SHARP_THUMB_RATIO}"
+        );
+        // 亮度是尺度无关的，两种源必须逐位一致
+        assert_eq!(a.avg_luma, b.avg_luma);
+        // 落库路径用原图路径，不是缩略图路径
+        assert_eq!(b.path, tmp.to_string_lossy());
+        let _ = std::fs::remove_file(&tmp);
     }
 
     #[test]

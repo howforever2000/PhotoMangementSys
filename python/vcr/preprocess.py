@@ -26,8 +26,14 @@ ARC_DST = np.array(
 )
 
 
-def open_image_ex(path: str) -> tuple[Image.Image | None, tuple[int, int] | None]:
+def open_image_ex(
+    path: str, long_edge: int | None = None
+) -> tuple[Image.Image | None, tuple[int, int] | None]:
     """解码 + 按 EXIF Orientation 转正，同时返回**真实原图像素尺寸**。
+
+    `long_edge`：本张图的降采样下限（默认用 `config.DECODE_MIN_LONG`）。
+    FEAT-237 的废片人脸腿只需要「看得到眼/睫毛」的分辨率（1024 长边就够），
+    传小值能让 draft() 多降一档 —— 全尺寸解码是补测里最大的一块开销。
 
     为什么必须同时回尺寸（P-DEC1）：解码走 draft() 降采样后（见 config.
     DECODE_MIN_LONG），返回的图比真实原图小，而下游有两个口径必须保持真值：
@@ -41,7 +47,7 @@ def open_image_ex(path: str) -> tuple[Image.Image | None, tuple[int, int] | None
             orig_before = img.size
             # draft 必须在真正加载前调（exif_transpose / convert 会触发加载）。
             # 只对 JPEG 生效；PNG/HEIC 等是空操作，此时下面算出的 dec_scale = 1。
-            floor = config.DECODE_MIN_LONG
+            floor = config.DECODE_MIN_LONG if long_edge is None else max(0, int(long_edge))
             if floor > 0:
                 w, h = orig_before
                 long_side = max(w, h)
