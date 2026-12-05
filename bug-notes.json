@@ -7708,7 +7708,71 @@
       "fix": "shallowRef + 补测期只渲染 30 行 + 缩略图批刷新 + ref 去重",
       "updated_at": "2026-12-05T15:40:00+08:00",
       "fixed_at": "2026-12-05T15:40:00+08:00"
+    },
+    {
+      "id": "BUG-2026-1205-006",
+      "date": "2026-12-05",
+      "status": "resolved",
+      "title": "废片清理执行中「卡住不能切换」的真因：出参结构体被误加 camelCase，模板取 h.file_name 抛异常把整个渲染调度器卡死",
+      "module": "src-tauri/src/junk.rs（JunkHit / JunkReport 的 serde 命名）／src/components/JunkPanel.vue（命中行渲染）",
+      "symptom": [
+        "点「开始判定」后进度区永远停在「先行判定 · 正在按当前规则判定… / 正在准备补测队列…」，数字与进度条不动",
+        "疑似废片读数一直是「…」，缺指标停在挂载时查到的数量，命中列表一片空白",
+        "页内 tab（全局扫描 / 重复清理 / 入库体检）点了没反应：URL 已经变成 ?tab=global，DOM 还停在废片清理",
+        "鼠标能移动、按钮有 hover，但点哪都没反应 —— 只能重启应用恢复",
+        "后端日志完全正常：判定 60ms 完成、两条腿正常推进、进度事件每 2.5s 一发"
+      ],
+      "root_cause": {
+        "summary": "commit 1bc66ad 给 JunkHit / JunkReport 也加了 #[serde(rename_all = \"camelCase\")]，出参字段变成 fileName / parentDir / missingMetrics / elapsedMs；但前端 types/junk.ts 与 JunkPanel 全部按 snake_case 读。于是 report 一到，模板里 h.file_name.slice(0,1) 立刻抛 TypeError → 该组件每次 flush 都渲染失败 → Vue 调度器卡在 isFlushing 状态，此后全站渲染不再刷新（状态是对的，DOM 是旧的）。",
+        "detail": [
+          "同一提交里 camelCase 是**为了入参**（JunkRules 按 tooDark 反序列化）才加的，被顺手套到了两个出参结构体上 —— 这条约定只适用于入参",
+          "前端 types/junk.ts 明确写着「字段命名保持后端 snake_case（与 dedupe 类型同一风格）」，dedupe / health / content / photo 的出参也都是 snake_case",
+          "致命点在模板里对可能为 undefined 的字段直接调方法：{{ (h.file_name.slice(0, 1) || \"?\").toUpperCase() }} —— 一行算错就让整块面板（连同外壳 ScanShell）的更新全部作废",
+          "Vue 的渲染异常不是「只坏一块」：异常穿出 flushJobs 后 isFlushing 不复位，之后 queueFlush 不再排队，表现为「点哪都没反应」",
+          "之前两轮修复（BUG-2026-1205-003 / 005）修的是真实但次要的性能问题（进度载荷过大、深响应式、缩略图 O(n²)），根因一直是这条异常，所以现象「修了还是卡」",
+          "另有一处小账：不确定态进度条用 margin-left 做关键帧，每帧触发布局，白白咬住主线程（实测渲染进程常驻 16% 一个核）"
+        ]
+      },
+      "evidence_log": [
+        "CDP 直连 WebView2（WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222）实测：Pinia 里 stage=backfill / done=8716 / toneTotal=8075 / hitTotal=6017，而 DOM 仍是「先行判定 · 正在准备补测队列…」，hint 与 .jp-stage 全是旧值",
+        "裸监听 plugin:event|listen 独立收到 junk-run-progress：judge → judge(带 report，命中 6017) → backfill(progress_lite)；说明事件一直在正常到达，问题纯在渲染层",
+        "控制台异常（每 2.5s 一次）：TypeError: Cannot read properties of undefined (reading 'slice') @ JunkPanel.vue:687 → renderList → renderSlot(ScanShell) → componentUpdateFn，伴随 [Vue warn] Unhandled error during execution of component update",
+        "渲染异常期间点「全局扫描」：location 变成 /scan?tab=global，但 .jp 仍在 DOM、全局扫描元素 0 个 —— 路由生效、渲染冻结",
+        "修复后同一脚本复跑：DOM 跟着进度走（补测指标 64/10710·1% → 8076·75% → 8236·77%），行数 30 → 停止后 6017，切到全局扫描 jp:0 / gs:1083，切回进度接上，全程 0 异常"
+      ],
+      "solution": "①JunkHit / JunkReport 去掉 rename_all = \"camelCase\"，出参回到 snake_case（camelCase 只保留在入参 JunkRules），并在结构体上写明这条作用域；②JunkPanel 里对可能缺失的文件名做空值兜底（(!h.file_name ? \"?\" : h.file_name.slice(0,1))），单个坏字段不再能毁掉整棵树；③不确定态进度条的关键帧从 margin-left 改成 translateX（只走合成器，不触发布局）。",
+      "lessons": [
+        "serde rename_all 的约定必须写明作用域：入参 camelCase ≠ 出参 camelCase。给「入参」加的反序列化规则，不能顺手加到出参结构体上",
+        "Vue 模板里禁止对可能为 undefined 的字段直接调方法 —— 一行 .slice() 就够让整个应用的渲染调度器停摆，症状还伪装成「界面卡死」",
+        "「状态对、DOM 不动、URL 变了页面不变」这条组合是渲染层异常的指纹，不是响应式失效；先开 CDP 看 console 异常，别再从性能上找",
+        "诊断 Tauri 前端卡死最快的路径：WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222 重启 + CDP 读 Pinia state 与 DOM 对照，比翻日志快一个量级",
+        "进度条这类常驻动画不要用 margin/left/top 做关键帧，用 transform 才不咬主线程"
+      ],
+      "related_files": [
+        "src-tauri/src/junk.rs",
+        "src/components/JunkPanel.vue",
+        "src/types/junk.ts",
+        "src-tauri/src/junk_run.rs"
+      ],
+      "keywords": [
+        "废片清理",
+        "卡住",
+        "不能切换",
+        "点不动",
+        "render 异常",
+        "slice",
+        "camelCase",
+        "serde rename_all",
+        "Vue 调度器",
+        "isFlushing",
+        "CDP",
+        "junk"
+      ],
+      "created_at": "2026-12-05T16:32:09+08:00",
+      "fix": "出参回 snake_case + 模板空值兜底 + 不确定态进度条改 transform",
+      "updated_at": "2026-12-05T16:32:09+08:00",
+      "fixed_at": "2026-12-05T16:32:09+08:00"
     }
   ],
-  "updated": "2026-12-05T07:40:00.000+00:00"
+  "updated": "2026-12-05T16:32:09+08:00"
 }

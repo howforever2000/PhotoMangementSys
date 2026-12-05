@@ -464,7 +464,7 @@ watch(
             />
             <span class="hit-thumb" :title="`${h.path}\n指标：${metricText(h)}`">
               <img v-if="thumbSrc(h.path)" :src="thumbSrc(h.path)" alt="" loading="lazy" />
-              <span v-else class="hit-noimg">{{ (h.file_name.slice(0, 1) || "?").toUpperCase() }}</span>
+              <span v-else class="hit-noimg">{{ (!h.file_name ? "?" : h.file_name.slice(0, 1)).toUpperCase() }}</span>
             </span>
             <span class="hit-main">
               <span class="hit-name" :title="h.path">{{ h.file_name }}</span>
@@ -712,15 +712,18 @@ watch(
   line-height: 1.5;
   color: var(--fg-2);
 }
-/* 不确定态（还在收集候选、总数未知）：滑动的琥珀条，不给假进度 */
+/* 不确定态（还在收集候选、总数未知）：滑动的琥珀条，不给假进度。
+   用 translateX 而不是 margin-left —— margin 每帧都触发重排，一条进度条就能把
+   主线程咬住十几个百分点（BUG-2026-1205-006 的实测现场）；translateX 只走合成器。
+   位移百分比是**自身宽度**的百分比：条宽 35%，扫过整条需 100/0.35 ≈ 286%。 */
 .jp-bar i.is-indeterminate {
   width: 35%;
   transform: none;
   animation: jp-indeterminate 1.1s ease-in-out infinite;
 }
 @keyframes jp-indeterminate {
-  0% { margin-left: -35%; }
-  100% { margin-left: 100%; }
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(286%); }
 }
 
 /* 错误 / 警示（与 .dp-error / .dp-warn 同规格） */

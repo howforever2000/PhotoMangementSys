@@ -37,6 +37,9 @@ export interface JunkHit {
 
 /** 废片扫描报告（纯内存返回，不落库） */
 export interface JunkReport {
+  /** ⚠️ 线上载荷里 rules 的键是 **camelCase**（后端 JunkRules 带 rename_all），
+   *  与本类型声明的 snake_case 不同 —— 面板不消费这个字段，别照它做逻辑。
+   *  除 rules 外，报告与命中行的字段全部是 snake_case（BUG-2026-1205-006）。 */
   rules: JunkRules;
   total: number;
   /** 参与判定的照片数（排除截图/文字类之后） */

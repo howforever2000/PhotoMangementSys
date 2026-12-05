@@ -56,8 +56,10 @@ pub(crate) fn is_running() -> bool {
 
 /// 用户可勾选的废片规则（前端勾选面板与后端判定共用同一组键）
 ///
-/// 键名是 API 契约的一部分：Tauri invoke 参数按 camelCase 反序列化
-/// （missing field 'tooDark' 的根因就是前端传 snake_case 键），入参出参统一 camelCase。
+/// 键名是 API 契约的一部分：Tauri invoke **入参**按 camelCase 反序列化
+/// （missing field 'tooDark' 的根因就是前端传 snake_case 键）。
+/// 注意作用域：只有「入参」是 camelCase；本模块的**出参**（JunkHit / JunkReport）
+/// 是 snake_case，别把这条注解套到出参结构体上（BUG-2026-1205-006）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JunkRules {
@@ -81,8 +83,14 @@ impl JunkRules {
 }
 
 /// 命中一张废片的原因明细（一张图可同时命中多条规则）
+///
+/// ⚠️ 出参保持 **snake_case**（不要加 `rename_all = "camelCase"`）：
+/// 前端 `src/types/junk.ts` 的 JunkHit 按 snake_case 读字段（`file_name` /
+/// `parent_dir` / `face_blur_avg` …），与 dedupe / health / content 的出参同一风格。
+/// 2026-12-05 BUG-2026-1205-006：这里被误加 camelCase → 前端拿到 `fileName`，
+/// 模板里 `h.file_name.slice(0,1)` 抛 TypeError，整块面板的 render 每次 flush 都失败，
+/// Vue 调度器卡在 flushing 状态，表现为「点了没反应、切不了页面」。
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct JunkHit {
     pub path: String,
     pub file_name: String,
@@ -100,8 +108,9 @@ pub struct JunkHit {
 }
 
 /// 废片扫描报告（纯内存返回，不落库）
+///
+/// 出参同样保持 snake_case（`missing_metrics` / `elapsed_ms`），理由见 JunkHit。
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct JunkReport {
     pub rules: JunkRules,
     /// 命中总数
