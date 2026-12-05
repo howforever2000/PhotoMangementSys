@@ -123,7 +123,15 @@ pub struct RunProgress {
     pub filled: usize,
     /// 一句话说清当前在做什么
     pub message: String,
-    /// 增量结果：judge 首判、周期性重判、done 终判各带一份；其余为 None
+    /// 当前命中张数（**只给数**，不给列表）
+    ///
+    /// 为什么单独一个字段：命中两千多张时，`report` 的 hits 数组序列化出来
+    /// 就是 MB 级，每 2.5s 发一条 → 前端每 2.5s 重建两千多行 DOM（还带缩略图
+    /// 与 IntersectionObserver 注册），界面直接卡死到点不动导航。
+    /// 现在进度只带计数，列表只在首判与终判各发一次。
+    #[serde(default)]
+    pub hits_total: usize,
+    /// 增量结果：**仅在 judge 首判与 done 终判时携带**；补测中为 None
     pub report: Option<JunkReport>,
     /// 影调腿细分（前端画「影调 a/b · 人脸 c/d」）
     pub tone_done: usize,
@@ -491,20 +499,26 @@ pub async fn run(
     tokio::pin!(both);
 
     let mut ticker = tokio::time::interval(std::time::Duration::from_millis(REPORT_INTERVAL_MS));
+    // 进度条每 2.5s 一跳（纯内存计数，不碰库），但「重判一次」要读全表 2.4 万行，
+    // 且要拿全局库锁 —— 每 2.5s 干一次会让同时打开的其他页面（相册/列表）
+    // 在等锁，表现为「点了导航半天不响应」。所以重判降到每 4 跳（10s）一次。
+    let mut tick_n = 0usize;
     loop {
         tokio::select! {
             _ = ticker.tick() => {
-                // 定期重判：只读库，60ms 级；失败不打断补测（下一拍再试）
-                if let Ok(r) = judge(app, user_id, &rules) {
-                    report = r;
+                tick_n += 1;
+                if tick_n % 4 == 1 {
+                    if let Ok(r) = judge(app, user_id, &rules) {
+                        report = r;
+                    }
                 }
                 emit(
                     app,
-                    progress(
+                    progress_lite(
                         "backfill",
                         &ctr,
                         &started_message(&ctr, report.total),
-                        Some(report.clone()),
+                        report.total,
                     ),
                 );
             }
@@ -564,20 +578,34 @@ fn started_message(ctr: &Counters, hit: usize) -> String {
     format!("正在补测质量指标 · {}", parts.join(" · "))
 }
 
-/// 组装一条进度载荷
+/// 组装一条进度载荷（`hits_total` 从 message 之外单独传入：补测中只给数不给列表）
 fn progress(stage: &str, ctr: &Counters, message: &str, report: Option<JunkReport>) -> RunProgress {
+    let hits_total = report.as_ref().map(|r| r.total).unwrap_or(0);
     RunProgress {
         stage: stage.to_string(),
         done: ctr.done(),
         total: ctr.total(),
         filled: ctr.filled(),
         message: message.to_string(),
+        hits_total,
         report,
         tone_done: ctr.tone_done.load(Ordering::Relaxed),
         tone_total: ctr.tone_total.load(Ordering::Relaxed),
         face_done: ctr.face_done.load(Ordering::Relaxed),
         face_total: ctr.face_total.load(Ordering::Relaxed),
     }
+}
+
+/// 补测中的轻量进度：**不带 report**，只带命中张数
+fn progress_lite(
+    stage: &str,
+    ctr: &Counters,
+    message: &str,
+    hits_total: usize,
+) -> RunProgress {
+    let mut p = progress(stage, ctr, message, None);
+    p.hits_total = hits_total;
+    p
 }
 
 /// 发一条进度事件（前端不在也不影响主流程）

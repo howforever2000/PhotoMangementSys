@@ -38,8 +38,20 @@ const router = useRouter();
 const thumbs = shallowRef<Record<string, string>>({});
 const requested = new Set<string>();
 
+// 缩略图到达时合并成一次响应式更新：命中两三千张时，每张都 spread 一遍
+// 整个 thumbs 对象就是 O(n²) 的拷贝，主线程直接被吞掉。
+let pendingThumbs: Record<string, string> = {};
+let flushQueued = false;
+
 function onThumbPair(path: string, thumb: string) {
-  thumbs.value = { ...thumbs.value, [path]: thumb };
+  pendingThumbs[path] = thumb;
+  if (flushQueued) return;
+  flushQueued = true;
+  queueMicrotask(() => {
+    flushQueued = false;
+    thumbs.value = { ...thumbs.value, ...pendingThumbs };
+    pendingThumbs = {};
+  });
 }
 
 async function loadThumbsForVisible(paths: string[]) {
@@ -71,6 +83,9 @@ async function loadThumbsForVisible(paths: string[]) {
 
 const listEl = ref<HTMLElement | null>(null);
 let io: IntersectionObserver | null = null;
+/** 已挂上观察器的**节点**：函数式 ref 每次重渲染都会重跑，不拦就是每帧几千次 observe。
+ *  按节点（而非路径）去重：列表重建后新节点仍会被观察到，不会漏加载缩略图。 */
+const observedNodes = new WeakSet<Element>();
 
 function ensureObserver(): IntersectionObserver | null {
   if (typeof IntersectionObserver === "undefined") return null;
@@ -94,6 +109,8 @@ function ensureObserver(): IntersectionObserver | null {
 function setRowEl(path: string, el: unknown) {
   const node = (el as { $el?: unknown } | null)?.$el ?? el;
   if (!(node instanceof Element)) return;
+  if (observedNodes.has(node)) return;
+  observedNodes.add(node);
   node.setAttribute("data-path", path);
   ensureObserver()?.observe(node);
 }
@@ -115,6 +132,21 @@ const ruleKeys = Object.keys(JUNK_RULE_LABELS) as (keyof JunkRules)[];
 const report = computed(() => store.report);
 const hasResult = computed(() => !!report.value);
 const canScan = computed(() => !store.running && !store.deleting);
+
+/**
+ * 补测中只列前 N 张。
+ *
+ * 命中两千多张时，整表渲染（每行图像、复选框、函数式 ref）本身就要百毫秒级，
+ * 加上缩略图请求，补测期间用户点导航就会觉得「点不动」。判定结束后立即恢复全量
+ * —— 那才是需要逐张勾选/删除的时刻。
+ */
+const RUNNING_PREVIEW = 200;
+const shownHits = computed(() =>
+  store.running && store.hits.length > RUNNING_PREVIEW
+    ? store.hits.slice(0, RUNNING_PREVIEW)
+    : store.hits,
+);
+const hiddenHits = computed(() => store.hits.length - shownHits.value.length);
 
 /* 删除进度（移入回收站是批量磁盘操作，必须有可见反馈） */
 const deletePercent = computed(() => {
@@ -139,7 +171,9 @@ const panelMeta = computed(() => {
   if (store.running) {
     parts.push(store.total > 0 ? `补测 ${store.done}/${store.total}` : "准备中");
     if (store.filled > 0) parts.push(`已补 ${store.filled} 张`);
-    if (store.report) parts.push(`当前命中 ${store.report.total} 张`);
+    // 补测中列表不换（换了就是把两千多行 DOM 重建一遍），所以数字读 hitTotal
+    const hitsNow = store.hitTotal || 0;
+    if (hitsNow > 0) parts.push(`当前命中 ${hitsNow} 张`);
     return parts.join(" · ");
   }
   if (hasResult.value && report.value) {
@@ -413,7 +447,7 @@ watch(
 
         <div ref="listEl" class="hit-list">
           <div
-            v-for="h in store.hits"
+            v-for="h in shownHits"
             :key="h.path"
             :ref="(el) => setRowEl(h.path, el)"
             class="hit-row"
@@ -441,6 +475,11 @@ watch(
             </span>
           </div>
         </div>
+
+        <p v-if="hiddenHits > 0" class="jp-more">
+          判定中先列前 {{ shownHits.length }} 张（共 {{ store.hits.length }} 张）—— 结束后显示全部；
+          勾选/删除不受影响（全选仍是全量）。
+        </p>
 
         <!-- 底部常驻操作条：先读数后动作 -->
         <div class="foot-bar">
@@ -789,6 +828,12 @@ watch(
   overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
+}
+.jp-more {
+  margin: 8px 2px 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--color-text-3);
 }
 .hit-row {
   display: grid;

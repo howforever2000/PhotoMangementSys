@@ -77,6 +77,8 @@ export const useJunkStore = defineStore("junk", () => {
   /** 后端给的一行进度文案 */
   const message = ref("");
   const error = ref("");
+  /** 当前命中张数（补测中只动这个数，不动列表 —— 见 applyProgress 注释） */
+  const hitTotal = ref(0);
   /** 后端算出的原始命中（删除后会被就地裁剪） */
   const report = ref<JunkReport | null>(null);
   /** 用户**手动取消**的路径（默认全勾，所以只记反选） */
@@ -129,6 +131,9 @@ export const useJunkStore = defineStore("junk", () => {
     faceDone.value = p.faceDone;
     faceTotal.value = p.faceTotal;
     message.value = p.message;
+    hitTotal.value = p.hitsTotal ?? p.report?.total ?? hitTotal.value;
+    // 列表**只在带 report 时**才换（首判 / 终判）。补测中的轻量进度全部走
+    // hitTotal：原来每 2.5s 把两千多行 hits 整个换一遍，前端直接卡死。
     if (p.report) {
       report.value = p.report;
     }
@@ -148,6 +153,7 @@ export const useJunkStore = defineStore("junk", () => {
     error.value = "";
     lastFailures.value = [];
     report.value = null;
+    hitTotal.value = 0;
     deselected.value = new Set();
     running.value = true;
     stopping.value = false;
@@ -174,6 +180,7 @@ export const useJunkStore = defineStore("junk", () => {
         },
       });
       report.value = outcome.report;
+      hitTotal.value = outcome.report.total;
       filled.value = outcome.filled;
       await refreshMissingCount();
       return outcome;
@@ -334,6 +341,7 @@ export const useJunkStore = defineStore("junk", () => {
     message,
     error,
     report,
+    hitTotal,
     hits,
     deselected,
     selectedPaths,

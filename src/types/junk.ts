@@ -58,7 +58,14 @@ export interface JunkRunProgress {
   filled: number;
   /** 一行进度文案 */
   message: string;
-  /** 增量结果（judge / 周期性重判 / done 各带一份） */
+  /**
+   * 当前命中张数（补测中只更新这个数字，不带列表）。
+   *
+   * 为什么要单独一个字段：命中两千多张时，`report.hits` 序列化后是 MB 级，
+   * 每 2.5s 发一条会让前端每 2.5s 重建两千多行 DOM，界面卡到点不动导航。
+   */
+  hitsTotal?: number;
+  /** 增量结果：**仅在 judge 首判与 done 终判时携带**，补测中为 null */
   report: JunkReport | null;
   toneDone: number;
   toneTotal: number;

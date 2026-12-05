@@ -7557,7 +7557,59 @@
       "fix": "PIL 裁剪 + 2×half 取窗 + 眼距自适应 + eye 段观测",
       "updated_at": "2026-12-05T15:10:00+08:00",
       "fixed_at": "2026-12-05T15:10:00+08:00"
+    },
+    {
+      "id": "BUG-2026-1205-003",
+      "date": "2026-12-05",
+      "status": "resolved",
+      "title": "点了「开始判定」之后界面点不动、切不了页面",
+      "module": "src-tauri/src/junk_run.rs（进度事件）／src/stores/junk.ts（applyProgress）／src/components/JunkPanel.vue（列表与缩略图）",
+      "symptom": [
+        "点「开始判定」后命中 2736 张，随后整个界面操作迟滞，点导航切页面基本没反应",
+        "任务本身在跑（日志里 classify 批正常推进），也能停止 —— 纯前端/事件层的问题"
+      ],
+      "root_cause": {
+        "summary": "进度事件每 2.5s 都把**完整命中列表**（2736 条 hits）发一遍，前端每次都整体替换 report → 每次重建 2736 行 DOM（每行还有函数式 ref 注册与缩略图），主线程被持续占满；同时后端每 2.5s 重判一次全表（2.4 万行）并持有全局库锁，其他页面的读库命令排队等锁。",
+        "detail": [
+          "junk_run 的 ticker 里是 `progress(..., Some(report.clone()))`：2736 条 hit 序列化约 0.7~1MB，每 2.5s 一包",
+          "前端 applyProgress 无条件 `report.value = p.report` → v-for 两千多行整体重刷；`:ref=\"(el) => setRowEl(...)\"` 每次重渲染都会重跑，等于每帧给两千多行重新 observe",
+          "onThumbPair 里 `thumbs.value = { ...thumbs.value, [path]: thumb }`：缩略图逐张到达，每张 spread 整个对象 = O(n²)",
+          "judge() 每跳一次都 load_metric_rows 全表（24k 行 + String 分配）并在 with_db 里持有 AppState 全局锁，同一时间相册/列表页的读库命令都在等这把锁"
+        ]
+      },
+      "evidence_log": [
+        "[14:15:53] junk.run 完成：候选 17389 · 补上 4703 · 停止=true · 命中 2736（命中量级坐实）",
+        "[14:31:18] 待补测 14584 张（影调 12747 · 人脸 6165）→ 用户此时反馈点不动界面",
+        "SELECT 统计：失焦 101 · 过暗 612 · 半截人物 2101 · 闭眼 427 · 人脸模糊 48，命中汇总 2736"
+      ],
+      "solution": "①进度事件拆成两档：补测中只发计数（新增 hits_total），列表只在首判与终判各发一次；②重判从每 2.5s 降到每 10s（进度条仍 2.5s 一跳，只是纯内存计数）；③前端 applyProgress 只在带 report 时替换列表，命中数走 hitTotal；④补测中列表只渲染前 200 行（判定结束自动恢复全量，全选仍是全量）；⑤缩略图合并成一次微任务刷新，函数式 ref 按节点去重（WeakSet）。",
+      "lessons": [
+        "事件流的载荷必须与频率匹配：2.5s 一次的进度事件只能带计数器，不能带几千条业务数据",
+        "「界面卡」不一定是渲染问题：后端每跳一次重判都拿全局库锁，同样会让别的页面「点不动」",
+        "函数式 ref（:ref 回调）在每次重渲染都会重跑，配 v-for 两千行就是隐形的 O(n) 每帧开销",
+        "前端列表规模要有硬上限：跑的时候给预览，结束时给全量，是唯一不会翻车的做法"
+      ],
+      "related_files": [
+        "src-tauri/src/junk_run.rs",
+        "src/stores/junk.ts",
+        "src/types/junk.ts",
+        "src/components/JunkPanel.vue"
+      ],
+      "keywords": [
+        "界面卡死",
+        "不能切换",
+        "junk_run",
+        "进度事件",
+        "hits",
+        "2736",
+        "全局库锁",
+        "重渲染"
+      ],
+      "created_at": "2026-12-05T14:45:00+08:00",
+      "fix": "进度只带计数 + 重判降频 10s + 补测期列表限 200 行 + 缩略图批刷新 + ref 去重",
+      "updated_at": "2026-12-05T14:45:00+08:00",
+      "fixed_at": "2026-12-05T14:45:00+08:00"
     }
   ],
-  "updated": "2026-12-05T07:10:00.000+00:00"
+  "updated": "2026-12-05T06:45:00.000+00:00"
 }
