@@ -576,4 +576,13 @@ export interface VcrAccel {
       software: boolean;
     }>;
   };
+  /** 设置页可选的下拉项（后端已滤掉 WARP 软件适配器） */
+  dml_choices?: Array<{
+    index: number;
+    name: string;
+    dedicated_video_mb: number;
+    label: string;
+  }>;
+  /** 用户钉住的适配器序号；"" = 自动 */
+  dml_pinned?: string;
 }

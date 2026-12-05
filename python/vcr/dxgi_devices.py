@@ -132,33 +132,25 @@ _CACHE: dict | None = None
 
 
 def _file_override() -> str:
-    """读 `current_accel.json` 里的 `dml_device_id`（打包版用户改不了环境变量时的出口）。
+    """读设置页钉的适配器（current_accel.json 的 `dml_device_id`）。
 
-    坏文件/缺键一律当没写（本模块在任何时候都不能把模型加载弄挂）。
+    打包版用户改不了环境变量，设置页的选项就走这条路；坏文件/缺键一律当没写
+    （本模块在任何时候都不能把模型加载弄挂，最终决定权在 config.dml_device_setting）。
     """
     try:
         from . import config
 
-        path = getattr(config, "ACCEL_CURRENT_PATH", "")
-        if path and os.path.isfile(path):
-            import json
-
-            with open(path, encoding="utf-8") as f:
-                v = (json.load(f) or {}).get("dml_device_id")
-            if isinstance(v, int):
-                return str(v)
-            if isinstance(v, str):
-                return v.strip()
+        return config.dml_device_setting()
     except Exception:  # noqa: BLE001
-        pass
-    return ""
+        return ""
 
 
-def pick(adapters: list[dict], env_value: str = "") -> tuple[dict | None, str]:
+def pick(adapters: list[dict], env_value: str = "", source: str = "env") -> tuple[dict | None, str]:
     """从适配器表里选一块显卡（**纯函数**，不碰硬件 —— 换机器/多卡场景靠它回归）。
 
     选择规则（优先级从高到低）：
-      1. 环境变量指定且命中 —— 用用户指定的（多卡机器上想钉哪块就钉哪块）
+      1. 用户指定（设置页 / 环境变量）且命中 —— 用指定的那个
+         （多卡机器上想钉哪块就钉哪块；source 只影响 reason 文案）
       2. 排除软件适配器（WARP / Microsoft Basic Render Driver）：
          DML 算在 WARP 上比 CPU 还慢，宁可退回默认
       3. 剩下的里取**专用显存最大**者：这就是「有独显就独显」——
@@ -172,8 +164,8 @@ def pick(adapters: list[dict], env_value: str = "") -> tuple[dict | None, str]:
     if env_value:
         hit = [a for a in adapters if str(a.get("index")) == env_value]
         if hit:
-            return hit[0], "env:VCR_DML_DEVICE_ID"
-        miss = f"env 指定了 {env_value} 但该适配器不存在，退回自动选择"
+            return hit[0], ("env:VCR_DML_DEVICE_ID" if source == "env" else "设置页指定")
+        miss = f"指定了 {env_value} 但该适配器不存在，退回自动选择"
     else:
         miss = ""
     cands = [a for a in adapters if not a.get("software")]
@@ -193,9 +185,8 @@ def probe(force: bool = False) -> dict:
         if _CACHE is not None and not force:
             return dict(_CACHE)
         adapters = list_adapters()
-        chosen, reason = pick(
-            adapters, os.environ.get("VCR_DML_DEVICE_ID", "").strip() or _file_override()
-        )
+        env_v = os.environ.get("VCR_DML_DEVICE_ID", "").strip()
+        chosen, reason = pick(adapters, env_v or _file_override(), "env" if env_v else "file")
         _CACHE = {
             "device_id": chosen["index"] if chosen else None,
             "adapter": chosen["name"] if chosen else "",
@@ -203,6 +194,32 @@ def probe(force: bool = False) -> dict:
             "reason": reason,
         }
         return dict(_CACHE)
+
+
+def selectable() -> list[dict]:
+    """设置页的候选清单：去掉软件适配器（选了它只会更慢），带人来读的显示名。
+
+    同名同显存的适配器会去重（有些驱动/多显示器会把同一块卡枚举出两条，
+    index 不同但物理上是一块 —— 下拉里出现两个一模一样的选项只会让人犹豫）。
+    """
+    out = []
+    seen: set[tuple] = set()
+    for a in probe()["adapters"]:
+        if a.get("software"):
+            continue
+        mb = int(a.get("dedicated_video_mb") or 0)
+        key = (a.get("name", ""), mb)
+        if key in seen:
+            continue
+        seen.add(key)
+        label = f"{a.get('name', '?')}"
+        if mb >= 1024:
+            label += f" · {mb / 1024:.0f}GB"
+        elif mb > 0:
+            label += f" · {mb}MB"
+        out.append({"index": a.get("index"), "name": a.get("name", ""),
+                    "dedicated_video_mb": mb, "label": label})
+    return out
 
 
 def preferred_device_id() -> int | None:

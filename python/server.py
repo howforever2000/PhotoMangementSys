@@ -100,7 +100,9 @@ def _health_dict() -> dict:
 #     FEAT-138 删掉了 /benchmark_sweep（线程扫档）—— 它测的是 CLIP 单跑曲线，
 #     却让人拿它去定全局线程数；实测该旋钮对并发扫描无稳定影响。
 #     供「⚙ 性能设置」按不同硬件实测选优。
-VCR_API_VERSION = 13  # v13: FEAT-135 可选的 OpenVINO/NPU 执行设备（det/ocr/face_rec，
+VCR_API_VERSION = 14  # v14: FEAT-237 废片质量指标随 /classify_batch 回传（person_partial /
+#                        eyes_closed_ratio / face_blur_avg）+ 可选闭眼小模型（eye-closed）；
+#                        v13: FEAT-135 可选的 OpenVINO/NPU 执行设备（det/ocr/face_rec，
 #                        默认关闭，/health.ov 如实上报）；
 #                        v12: 回退 OpenVINO/NPU 语义塔后端（FEAT-133），回到纯 CPU + DirectML；
 #                        v9: 人脸质量闸门（几何/尺寸/清晰度 + 边缘质量限新建）
@@ -191,6 +193,29 @@ def set_accel(req: AccelRequest):
 
 class ModelRequest(BaseModel):
     name: str
+
+
+class DmlDeviceRequest(BaseModel):
+    """钉 DirectML 的显卡。
+
+    device_id = DXGI 适配器序号；None/-1 = 自动（按专用显存选独显，推荐）。
+    """
+    device_id: int | None = None
+
+
+@app.post("/accel/dml_device")
+def set_dml_device(req: DmlDeviceRequest):
+    """切换 DML 跑的显卡（设置页下拉框）。
+
+    立即返回 + 后台重建会话（同 /accel：NPU 编译可过秒，不能占住 HTTP）。
+    """
+    reg = get_registry()
+    try:
+        info = reg.set_dml_device(req.device_id)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=str(e))
+    threading.Thread(target=_rebuild_all_channels, daemon=True).start()
+    return info
 
 
 class FaceTierRequest(BaseModel):
@@ -374,6 +399,7 @@ def classify_batch(req: ClassifyBatchRequest):
                 f"均摊 {ms_batch / max(len(paths), 1):.1f}ms/张 | "
                 f"decode {per('decode'):.1f} · meta {per('meta'):.1f} · det {per('det'):.1f} · "
                 f"tone {per('tone'):.1f}(并发) · ocr {per('ocr'):.1f} · face {per('face'):.1f}(命中 {stats.get('face_used', 0.0) / n * 100:.0f}%) · "
+                f"eye {per('eye'):.2f} · "
                 f"arb {per('arb'):.1f} | wall: gpu {per('wall_gpu'):.1f} · 等tone {per('wall_wait'):.1f} | "
                 f"合计 {per('total'):.1f}ms/张"
             )

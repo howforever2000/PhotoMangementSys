@@ -183,6 +183,33 @@ const gpuAdapter = computed(() => {
   const vram = d.adapters?.find((a) => a.index === d.device_id)?.dedicated_video_mb ?? 0;
   return vram > 0 ? `${d.adapter} · ${Math.round(vram / 1024)}GB` : d.adapter;
 });
+
+/**
+ * 显卡下拉：自动 + 每块硬件（WARP 已在后端滤掉）。
+ *
+ * 只有一块可用适配器时不渲染下拉 —— 没什么可选的，多一个控件只是噪音。
+ */
+const dmlChoices = computed(() => accel.value?.dml_choices ?? []);
+const showDevicePicker = computed(() => gpuOk.value && dmlChoices.value.length > 1);
+const autoLabel = computed(() => {
+  const best = dmlChoices.value[0];
+  return best ? `自动（推荐：${best.label}）` : "自动（按显存挑独显）";
+});
+
+async function pickDevice(e: Event) {
+  const raw = (e.target as HTMLSelectElement).value;
+  const id = raw === "auto" ? null : Number(raw);
+  busy.value = true;
+  try {
+    await withTimeout(store.setDmlDevice(id), PERF_TIMEOUT.write, "set_vcr_dml_device");
+    notify.success(id === null ? "已改回自动选卡" : "已切换显卡", "会话正在后台重建，几秒后生效");
+    setTimeout(() => void load(true), 4000);
+  } catch (err) {
+    notify.error("切换显卡失败", String(err));
+  } finally {
+    busy.value = false;
+  }
+}
 /** 语义索引单独切：保持两个勾选不变 */
 const toggleClip = () => apply(npuChecked.value, gpuChecked.value, !clipOnGpu.value);
 
@@ -235,6 +262,24 @@ async function download() {
   <p v-if="gpuOk && gpuAdapter" class="tip gpu-line" :title="accel?.dml?.reason">
     GPU 绑定：{{ gpuAdapter }}<template v-if="accel?.dml?.reason">（{{ accel.dml.reason }}）</template>
   </p>
+
+  <!-- BUG-2026-1204-003：多块显卡时让用户自己选（自动规则盖不住的场景：双卡 / 想用核显省电） -->
+  <div v-if="showDevicePicker" class="dev-pick">
+    <label class="dp-label" for="dml-device">图形处理器</label>
+    <select
+      id="dml-device"
+      class="dp-select"
+      :disabled="locked || busy"
+      :value="accel?.dml_pinned ? String(accel.dml_pinned) : 'auto'"
+      @change="pickDevice"
+    >
+      <option value="auto">{{ autoLabel }}</option>
+      <option v-for="c in dmlChoices" :key="c.index" :value="String(c.index)">
+        {{ c.label }}{{ accel?.dml?.device_id === c.index ? "（当前）" : "" }}
+      </option>
+    </select>
+    <span class="dp-note">切换后会重建会话，几秒内完成</span>
+  </div>
 
   <div v-if="downloading && dl" class="bar" role="progressbar"
        :aria-valuenow="dl.bytes" :aria-valuemax="dl.total">
@@ -377,6 +422,40 @@ async function download() {
   margin: 8px 0 0;
   font-size: 11.5px;
   line-height: 1.6;
+  color: var(--color-text-3);
+}
+
+/* 显卡选择（BUG-2026-1204-003）：一行放下标签 + 下拉 + 说明，窄屏自动换行 */
+.dev-pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.dp-label {
+  font-size: 12px;
+  color: var(--color-text-2);
+  white-space: nowrap;
+}
+.dp-select {
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 8px;
+  font-size: 12px;
+  font-family: inherit;
+  color: var(--color-text-1);
+  background: var(--color-surface-2, rgba(127, 127, 127, 0.08));
+  border: 1px solid var(--color-border, rgba(127, 127, 127, 0.22));
+  border-radius: 6px;
+  cursor: pointer;
+}
+.dp-select:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}
+.dp-note {
+  font-size: 11px;
   color: var(--color-text-3);
 }
 .cpu-only .m-name,

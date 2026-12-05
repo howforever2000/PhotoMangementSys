@@ -2362,6 +2362,45 @@ pub async fn vcr_accel(app: &tauri::AppHandle) -> Result<serde_json::Value, Stri
     Ok(v)
 }
 
+/// BUG-2026-1204-003 / FEAT-237c：钉住 DirectML 用的显卡（None = 自动按显存挑独显）。
+///
+/// 为什么要有这个命令：自动规则只能保证「优先独显」，双卡机器上用户可能想指定另一块。
+/// 建会话时才能定 device_id，所以服务端会清会话重建（同 /accel，立即返回）。
+///
+/// 错误处理守 vision::classify_paths 的同一条纪律（BUG-2026-1204-002）：
+/// 先取 status + 响应体，非 2xx 把服务端 detail 原文抛出去，不裸 `.json()`。
+pub async fn vcr_set_dml_device(
+    app: &tauri::AppHandle,
+    device_id: Option<i64>,
+) -> Result<serde_json::Value, String> {
+    let client = http_client().await?;
+    ensure_perf_ready(&client, app).await?;
+    let base = vcr_base();
+    let body = serde_json::json!({ "device_id": device_id });
+    let resp = client
+        .post(format!("{base}/accel/dml_device"))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("调用识别服务失败: {e}"))?;
+    let status = resp.status();
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| format!("读取响应失败: {e}"))?;
+    if !status.is_success() {
+        let snip: String = text.chars().take(300).collect();
+        return Err(format!(
+            "切换显卡失败（HTTP {}）：{snip}",
+            status.as_u16()
+        ));
+    }
+    serde_json::from_str(&text).map_err(|e| {
+        let snip: String = text.chars().take(200).collect();
+        format!("解析结果失败: {e}；响应：{snip}")
+    })
+}
+
 /// FEAT-136：写入加速分配（enabled=true 且不就给 channels 时用服务端推荐分配）。
 ///
 /// 旧服务没有 /accel（回 404）→ 拉起新版后重试一次，与 FEAT-133 的 /clip_runtime 同策略。

@@ -142,6 +142,10 @@ def face_rec_models() -> list[str]:
 
 OCR_MODEL = "paddleocr-det.onnx"                        # PaddleOCR ch_PP-OCRv4 det（可选）
 
+# FEAT-237：闭眼检测小模型（可选，仅 45KB；open-closed-eye-0001，Apache-2.0）
+# 缺失时闭眼指标返回「未测」（-1.0），不影响其它废片规则
+EYE_CLOSED_MODEL = "open_closed_eye.onnx"
+
 # ---------------------------------------------------------------------------
 # 语义模型档位（Chinese-CLIP 双塔，Xenova ONNX 转换）
 #   - 每档一个模型目录；首次使用前需把整图拆成 clip_vision.onnx / clip_text.onnx
@@ -624,19 +628,72 @@ def accel_setting() -> dict:
     return {"enabled": None, "channels": {}, "source": "auto"}
 
 
-def set_accel_setting(enabled: bool, channels: dict[str, str] | None = None) -> dict:
-    """写入加速分配（先落盘再返回；清空 = 回到旧的全局开关语义）。"""
-    ch = {}
-    for k, v in (channels or {}).items():
-        k2, v2 = str(k).lower(), str(v).upper()
-        if k2 in CHANNEL_KEYS and v2 in DEVICE_CHOICES:
-            ch[k2] = v2
-    data = {"enabled": bool(enabled) and bool(ch), "channels": ch}
+def _accel_file_raw() -> dict:
+    """读 current_accel.json 原始字典（坏文件/缺失→空 dict）。
+
+    单独抽出来的原因：这份文件现在不只存 enabled/channels，还存 `dml_device_id`
+    （DML 钉哪块显卡，见 dxgi_devices）。所有写入口都必须**在旧内容上改**，
+    否则「改加速分配」会把「钉的显卡」干掉、或反之。
+    """
+    try:
+        if os.path.isfile(ACCEL_CURRENT_PATH):
+            with open(ACCEL_CURRENT_PATH, encoding="utf-8") as f:
+                d = json.load(f)
+            if isinstance(d, dict):
+                return d
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
+
+
+def _accel_file_write(data: dict) -> None:
     try:
         with open(ACCEL_CURRENT_PATH, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
     except Exception:  # noqa: BLE001  写不进去只影响重启后不记得，不影响本次生效
         pass
+
+
+def dml_device_setting() -> str:
+    """用户在设置页钉的 DML 适配器序号（"" = 未指定 → 自动按显存选）。"""
+    v = _accel_file_raw().get("dml_device_id")
+    if isinstance(v, bool):      # bool 是 int 的子类，必须先排掉
+        return ""
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, str):
+        return v.strip()
+    return ""
+
+
+def set_dml_device(device_id: int | None) -> dict:
+    """写「DML 用哪块显卡」。None / 负数 = 自动（按显存挑独显）。
+
+    保留文件里其余键 —— 与 set_accel_setting 共用同一份 current_accel.json。
+    """
+    data = _accel_file_raw()
+    if device_id is None or int(device_id) < 0:
+        data.pop("dml_device_id", None)
+    else:
+        data["dml_device_id"] = int(device_id)
+    _accel_file_write(data)
+    return {"dml_device_id": data.get("dml_device_id")}
+
+
+def set_accel_setting(enabled: bool, channels: dict[str, str] | None = None) -> dict:
+    """写入加速分配（先落盘再返回；清空 = 回到旧的全局开关语义）。
+
+    保留 `dml_device_id` 等无关键：否则用户每次改通道分配，钉好的显卡就静默跑回自动。
+    """
+    ch = {}
+    for k, v in (channels or {}).items():
+        k2, v2 = str(k).lower(), str(v).upper()
+        if k2 in CHANNEL_KEYS and v2 in DEVICE_CHOICES:
+            ch[k2] = v2
+    data = _accel_file_raw()
+    data["enabled"] = bool(enabled) and bool(ch)
+    data["channels"] = ch
+    _accel_file_write(data)
     return {"enabled": data["enabled"], "channels": ch, "source": "file"}
 
 # ---------------------------------------------------------------------------

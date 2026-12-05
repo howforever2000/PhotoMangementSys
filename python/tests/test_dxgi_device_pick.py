@@ -189,7 +189,7 @@ def test_probe_reports_adapter_name_and_id(monkeypatch, adapters, expect):
 
 
 def test_file_override_works_for_packaged_users(monkeypatch, tmp_path):
-    """打包版用户改不了环境变量，靠 current_accel.json 里的 dml_device_id 钉卡。"""
+    """打包版用户改不了环境变量，靠设置页（current_accel.json 的 dml_device_id）钉卡。"""
     import json
 
     cfg = tmp_path / "current_accel.json"
@@ -201,7 +201,8 @@ def test_file_override_works_for_packaged_users(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "ACCEL_CURRENT_PATH", str(cfg))
     dd.probe(force=True)
     got = dd.summary()
-    assert got["device_id"] == 0 and got["reason"].startswith("env:")
+    assert got["device_id"] == 0
+    assert got["reason"] == "设置页指定", "来源要能区分环境变量与设置页，否则排查时看不出谁钉的"
 
 
 def test_broken_file_override_is_ignored(monkeypatch, tmp_path):

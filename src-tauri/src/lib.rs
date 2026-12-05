@@ -198,6 +198,7 @@ use vcr_settings::{
     list_vcr_models,
     set_face_tier,
     set_vcr_accel,
+    set_vcr_dml_device,
     set_vcr_gpu,
     set_vcr_model,
     set_vcr_threads,
@@ -744,6 +745,7 @@ pub fn run() {
             // FEAT-136：加速分配（通道 → 设备；GPU 与 NPU 各有加速对象）
             get_vcr_accel,
             set_vcr_accel,
+            set_vcr_dml_device,
             benchmark_vcr,
             cancel_scan,
             // 开发者视角（实时日志副窗口）

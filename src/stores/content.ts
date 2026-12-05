@@ -81,6 +81,20 @@ export interface GlobalScanJob {
   running: boolean;
   /** 用户已请求停止：当前相册完成后不再继续下一个 */
   stopping: boolean;
+  /**
+   * 用户已请求暂停（FEAT-SCAN-2026-12）。
+   *
+   * 为什么在前端实现而不是加 Rust 命令：全局扫描本来就是**前端串行循环**
+   * （`runGlobalScanLoop` 逐相册 invoke `scan_album_combined`），
+   * 每个相册是一次独立的 IPC 调用。所以「在相册边界停下来」不需要打断
+   * Rust 侧的循环，只需在循环里等一个信号 —— 若在单相册内部硬暂停，
+   * 还得给 `scan_album_combined` 加一个可阻塞的检查点，改动面大且容易卡死 rayon。
+   *
+   * 语义：当前正在处理的相册会**跑完**，然后停在下一个相册之前。
+   * 与「停止」的区别：停止会把剩余相册标成 stopped 并结束任务；
+   * 暂停不改任何 item 状态，恢复后从断点继续。
+   */
+  paused: boolean;
   /** 勾选的扫描类型（basic / tone / ai） */
   types: string[];
   batch: number;
@@ -101,6 +115,7 @@ function emptyGlobalJob(): GlobalScanJob {
   return {
     running: false,
     stopping: false,
+    paused: false,
     types: [],
     batch: 8,
     items: [],
@@ -258,6 +273,17 @@ export const useContentStore = defineStore("content", {
         enabled,
         channels: enabled && channels ? channels : null,
       });
+      return this.accel;
+    },
+
+    /**
+     * BUG-2026-1204-003：钉住 DirectML 用哪块显卡（null = 自动按显存挑独显）。
+     *
+     * 与 setAccel 同为「请求已接受」语义：服务端清会话后台重建，
+     * 想确认真的绑上了要再 fetchAccel() 看 dml.device_id。
+     */
+    async setDmlDevice(deviceId: number | null): Promise<VcrAccel> {
+      this.accel = await invoke<VcrAccel>("set_vcr_dml_device", { deviceId });
       return this.accel;
     },
 
@@ -705,6 +731,7 @@ export const useContentStore = defineStore("content", {
       }
       job.running = true;
       job.stopping = false;
+      job.paused = false;
       job.error = "";
       job.types = [...types];
       job.batch = batchSize;
@@ -743,6 +770,20 @@ export const useContentStore = defineStore("content", {
         for (let i = 0; i < job.items.length; i++) {
           if (job.scanId !== myId) return; // 已被重置/新任务接管
           // 用户请求停止：剩余相册标记「已停止」并结束
+          if (job.stopping) {
+            for (let k = i; k < job.items.length; k++) {
+              if (job.items[k].status === "pending") job.items[k].status = "stopped";
+            }
+            break;
+          }
+          /* 暂停：停在**相册边界**（上一个相册已跑完，下一个尚未开始）。
+             这里必须用 await 轮询而不是直接 return：return 会把运行中的任务
+             当成已完成，而暂停要求“恢复后从断点继续”。
+             100ms 轮询对一秒级的相册耗时完全够用，也不占 CPU。 */
+          while (job.paused && !job.stopping && job.scanId === myId) {
+            await new Promise((r) => setTimeout(r, 100));
+          }
+          if (job.scanId !== myId) return;
           if (job.stopping) {
             for (let k = i; k < job.items.length; k++) {
               if (job.items[k].status === "pending") job.items[k].status = "stopped";
@@ -795,12 +836,35 @@ export const useContentStore = defineStore("content", {
     },
 
     /**
+     * 暂停全局扫描（FEAT-SCAN-2026-12）
+     *
+     * 当前正在处理的相册会跑完（不打断进行中的 IPC），然后停在下一个相册之前。
+     * 不修改任何 item 状态 —— 恢复后从断点继续，而不是把队列当成结束。
+     */
+    pauseGlobalScan(): void {
+      const job = this.globalScanJob;
+      if (!job.running || job.stopping || job.paused) return;
+      job.paused = true;
+    },
+
+    /** 恢复全局扫描：循环里的 while(paused) 退出，继续下一个相册 */
+    resumeGlobalScan(): void {
+      const job = this.globalScanJob;
+      if (!job.paused) return;
+      job.paused = false;
+    },
+
+    /**
      * 停止全局扫描：通知后端取消当前相册的识别（部分结果仍会落库），
      * 当前相册收尾后不再继续剩余相册（标记为「已停止」）。
      */
     async stopGlobalScan(): Promise<void> {
       const job = this.globalScanJob;
       if (!job.running || job.stopping) return;
+      /* 停止时把暂停一并解除：while(paused) 在等循环，只置 stopping 不置 paused=false
+         会让循环卡在那个 while 里（因为退出条件是 paused && !stopping，其实能退出，
+         但显式清掉更直观，也避免后续代码误读 paused 状态）。 */
+      job.paused = false;
       job.stopping = true;
       try {
         await invoke("cancel_scan");
@@ -818,6 +882,8 @@ export const useContentStore = defineStore("content", {
       job.currentIndex = -1;
       job.error = "";
       job.finishedAt = null;
+      job.paused = false;
+      job.stopping = false;
     },
   },
 });

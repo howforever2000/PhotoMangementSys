@@ -1,14 +1,15 @@
 """独立端口起一个 sidecar，验证「DML 绑到哪块显卡」+ classify_batch 是否 500（换机器/装机后的现场自检）。
 
-用法：python _verify_sidecar.py [port] [K=V ...]
+用法（仓库根目录下）：python python/bench/verify_dxgi_device.py [port] [K=V ...]
   · port    默认 18766
   · K=V     额外环境变量（例如 VCR_DML_DEVICE_ID=0 模拟「只认显式指定」的机器）
 """
 import json, os, sqlite3, subprocess, sys, time
 import requests
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PYDIR = os.path.join(ROOT, "python")
+HERE = os.path.dirname(os.path.abspath(__file__))
+PYDIR = os.path.dirname(HERE)                      # <repo>/python
+ROOT = os.path.dirname(PYDIR)                      # <repo>
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 18766
 DB = r"C:\Users\Administrator\AppData\Roaming\com.photomanagementsys.app\photos.db"
 
@@ -79,6 +80,6 @@ finally:
         proc.kill()
     out = proc.stdout.read() if proc.stdout else b""
     text = out.decode("utf-8", "replace") if isinstance(out, bytes) else out
-    print("--- sidecar 输出（末尾 12 行）---")
-    print("\n".join(text.splitlines()[-12:]))
+    print("--- sidecar 输出（末尾 16 行）---")
+    print("\n".join(text.splitlines()[-16:]))
 

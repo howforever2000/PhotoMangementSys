@@ -502,12 +502,30 @@ class ModelRegistry:
             # BUG-2026-1204-003：DirectML 到底绑的是哪块显卡（核显 / 独显）——
             # 不在 UI 上露出来，用户只能去任务管理器里猜。
             "dml": dxgi_devices.summary(),
+            # 设置页的候选（已滤掉 WARP）：用户想自己钉核显/独显时选它
+            "dml_choices": dxgi_devices.selectable(),
+            "dml_pinned": config.dml_device_setting(),
             "ov": {"installed": devs["installed"], "devices": devs["devices"],
                    "error": devs["error"], "source": devs["source"]},
             "compiled": {k: round(v.compile_s, 2)
                          for k, v in self._sessions.items()
                          if isinstance(v, ov_backend.OvChannel)},
         }
+
+    def set_dml_device(self, device_id: int | None) -> dict:
+        """钉住 DirectML 用哪块显卡（None = 自动按显存挑独显）。
+
+        为什么需要这个入口：自动规则只能保证「优先独显」，但双卡/双独显机器上
+        用户可能想指定另一块（或故意用核显省电）。开箱不能只有环境变量一条路 ——
+        打包版用户改不了环境变量。
+
+        落盘 → 强刷探测缓存 → 重建会话（device_id 只在建会话时生效，不重建不生效）。
+        """
+        with self._lock:
+            config.set_dml_device(device_id)
+            dxgi_devices.probe(force=True)
+            self._reload_all()
+        return self.accel_info()
 
     def set_accel(self, enabled: bool, channels: dict[str, str] | None = None) -> dict:
         """写入加速分配并重建全部会话（enabled=False = 回到旧的全局开关语义）。"""

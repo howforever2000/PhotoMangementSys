@@ -9623,14 +9623,17 @@
         "熔断": "junk_run 的人脸腿加 FACE_FAIL_LIMIT=3：连续 3 批失败认定整条腿挂了，打**一条** WARN 后放弃剩余照片（影调腿不受影响）。原来每批一条 WARN，一个 500 故障能刷上万行，真正的原因一行都看不到。",
         "诊断": "vision.rs 的 classify_batch 不再直接 .json()：先看状态码，非 2xx 直接把『HTTP 状态 + 响应体前 300 字』抛出来；解析失败也带上响应前 200 字。旧写法的 map_err 只打顶层 Display，reqwest 的『error decoding response body』把服务端 500 伪装成网络故障。",
         "指标口径": "pipeline._gpu_channels 的 eye_ratio / face_blur 先给 -1.0（未测）初值再进分支，杜绝 SCRFD 零检出时的 UnboundLocalError（就是那个 500）。",
-        "可见": "/health.gpu.dml 与 /accel.dml 暴露 {device_id, adapter, reason, adapters[]}，设置页『加速』在 GPU 那一行下面显示『GPU 绑定：Intel(R) Arc(TM) A750 Graphics · 8GB（auto:最大专用显存）』。"
+        "可见": "/health.gpu.dml 与 /accel.dml 暴露 {device_id, adapter, reason, adapters[]}，设置页『加速』在 GPU 那一行下面显示『GPU 绑定：Intel(R) Arc(TM) A750 Graphics · 8GB（auto:最大专用显存）』。",
+        "设置页可选显卡": "GET /accel 返回 dml_choices（已滤掉 WARP、同名同显存去重）+ dml_pinned；POST /accel/dml_device 落盘到 current_accel.json 的 dml_device_id → 强刷探测缓存 → 重建会话；宿主命令 set_vcr_dml_device → 设置页「加速」里的下拉框（自动 / 每块显卡，带显存）"
       },
       "highlights": [
         "实测本机：同一个 yolov8n-det 会话，核显 device_id=0 推理 18.71ms/次、建会话 1961ms；独显 Arc A750 device_id=1 推理 4.98ms/次、建会话 274ms（3.8× / 7×）",
         "人脸检测（face_det 是唯一走 DML 的常驻通道）单张 58ms → 11~17ms",
         "选卡规则 20 条单测覆盖：核显排 0 / 独显排 0 / 双独显 / 只有核显 / 只有 WARP / 空表 / env 命中 / env 写错 / 显存并列 / 坏配置文件",
         "真机三跑验证：auto → A750（32 张 2.4s）；VCR_DML_DEVICE_ID=0 → 核显（5.5s，慢 2.3×）；VCR_DML_DEVICE_ID=99 → 打一条说明后退回自动选 A750",
-        "所有路径都不硬编码型号：NVIDIA / AMD / 双卡 / 无卡 都是同一条规则"
+        "所有路径都不硬编码型号：NVIDIA / AMD / 双卡 / 无卡 都是同一条规则",
+        "用户可在设置页自己选核显/独显（自动规则之上的手动出口），切换后后台重建会话，几秒生效",
+        "闭眼通道顺手三修：eye 段 40.5→1.7ms/张、窗口跟眼距自适应、维度取反纠正（1511 张旧数据作废重测）"
       ],
       "tests": [
         "pytest python/tests/test_dxgi_device_pick.py：20 passed（选卡纯函数 + provider 参数构造 + 三级降级链 + 配置覆盖）",
@@ -9665,7 +9668,7 @@
         "error decoding response body"
       ],
       "created_at": "2026-12-05T01:30:00+08:00",
-      "updated_at": "2026-12-05T01:30:00+08:00"
+      "updated_at": "2026-12-05T15:10:00+08:00"
     }
   ],
   "updated": "2026-12-04T17:30:00.000+00:00"

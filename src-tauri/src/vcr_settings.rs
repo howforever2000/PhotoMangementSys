@@ -865,6 +865,33 @@ pub async fn set_vcr_accel(
 }
 
 
+/// BUG-2026-1204-003：选 DirectML 跑哪块显卡（device_id=None 表示自动）。
+///
+/// 用户原话：「性能设置中可以识别GPU设备用户可以自己选核显还是独显」。
+/// 自动规则（按专用显存挑独显）已能盖住绝大多数机器，但双卡/双独显 / 想用核显省电
+/// 的场景必须有手动出口；而且不能只靠环境变量 —— 打包版用户没地方设。
+#[tauri::command]
+pub async fn set_vcr_dml_device(
+    device_id: Option<i64>,
+    app: tauri::AppHandle,
+) -> Result<serde_json::Value, String> {
+    let _t = log_call!("set_vcr_dml_device", &format!("device_id={device_id:?}"));
+    let r = crate::vision::vcr_set_dml_device(&app, device_id).await;
+    match &r {
+        Ok(v) => crate::logger::log_call_end_with(
+            "set_vcr_dml_device",
+            _t,
+            &format!(
+                "OK | 已接受，后台重建中 | dml={}",
+                v.get("dml").map(|d| d.to_string()).unwrap_or_default()
+            ),
+        ),
+        Err(e) => crate::logger::log_call_end_with("set_vcr_dml_device", _t, &format!("ERR | {e}")),
+    }
+    r
+}
+
+
 /// FEAT-051：分类模型候选清单（含是否已下载 / 当前生效）
 #[tauri::command]
 pub async fn list_vcr_models(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
