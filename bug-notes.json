@@ -7609,7 +7609,58 @@
       "fix": "进度只带计数 + 重判降频 10s + 补测期列表限 200 行 + 缩略图批刷新 + ref 去重",
       "updated_at": "2026-12-05T14:45:00+08:00",
       "fixed_at": "2026-12-05T14:45:00+08:00"
+    },
+    {
+      "id": "BUG-2026-1205-004",
+      "date": "2026-12-05",
+      "status": "resolved",
+      "title": "取色器色环与选中色相差 90°：指到环上的红，方块里却是紫",
+      "module": "src/components/ui/PmColorPicker.vue（.cp-ring 的 conic-gradient）／src/utils/color.ts（wheelHueFromPoint / wheelPointForHue）",
+      "symptom": [
+        "自定义色盘里，白色圆点停在环上某个颜色上，内方块的纯色相和环上那一点不是同一个颜色",
+        "用户截图：圆点停在左侧（环那是青色），方块却是紫色 —— 环整体相对指针偏了 90°",
+        "反过来的表现同样错：点环上正上方的红，选出来的色号不是红"
+      ],
+      "root_cause": {
+        "summary": "「角度 → 颜色」由 CSS 写一半（`conic-gradient(from 90deg, …)`），「颜色 ↔ 坐标」由 JS 写一半（atan2 ±90，等价于「红在 12 点、顺时针递增」）。两份约定的起点差了 90°：from 90deg 把红色放在 3 点，而 JS 认为 0°（红）在 12 点。于是整圈颜色相对指针偏移 90°：拖动时圆点跟着手指（JS 自洽），但''指到的那一格到底是什么颜色''是另一回事。",
+        "detail": [
+          "Playwright 采样 264px 环的四方位像素：from 90deg → 12/3/6/9 点分别是 hue 270/0/90/180；from 0deg → 0/90/180/270",
+          "FEAT-118 的注释写着「from 90deg：让 0°（红）落在顶部」—— 这句本身就是错的，from 0deg 才是红在顶部；错注释把错误固化了",
+          "截图症状：圆点在左（JS 认为 hue 270 = 紫）、环上是青色（CSS 在 9 点画的是 hue 180）—— 正好差 90°，与四方位采样一致"
+        ]
+      },
+      "evidence_log": [
+        "[before] 点环 12 点 → 环上像素 hue 270，选中色 hue 0（偏差恒为 90°）",
+        "[after ] 点环 12/3/6/9 点 → 色号 hue 0/90/180/270；环上 8 方位像素最大偏差 0.4°",
+        "[after ] 输入 #4b483d（hue 47）→ 圆点落在 47.0°，同角度环上像素 hue 47"
+      ],
+      "solution": "环的起点改成 `conic-gradient(from 0deg, …)`（红在 12 点、顺时针递增）；两条换算抽成 utils/color.ts 的纯函数 wheelHueFromPoint / wheelPointForHue —— 角度约定只在 color.ts 写一份，CSS 那侧必须跟着它走，组件不再自己写 atan2。",
+      "lessons": [
+        "同一个几何约定被两种语言各写一半时（CSS 的 conic 起点 + JS 的 atan2 偏移），必须把其中一半变成带单测的纯函数，另一半只留一句「必须与 color.ts 对齐」的注释 —— 否则总会有人只改一边",
+        "注释里的技术断言也要验：那句「from 90deg 让红色落在顶部」是错的，错注释比没注释更贵，它让后来的人相信现状是对的",
+        "「拖到哪就是哪」和「显示的颜色对不对」是两件事：圆点跟手正确，完全不代表环的配色也对 —— 验收要比对『指针位置』与『像素实际颜色』，不是只看圆点有没有跟手"
+      ],
+      "related_files": [
+        "src/components/ui/PmColorPicker.vue",
+        "src/utils/color.ts",
+        "src/utils/color.test.ts"
+      ],
+      "keywords": [
+        "取色器",
+        "色盘",
+        "色相环",
+        "conic-gradient",
+        "from 90deg",
+        "atan2",
+        "色相偏移",
+        "HSV",
+        "feat118"
+      ],
+      "created_at": "2026-12-05T15:06:00+08:00",
+      "fix": "from 0deg + 角度换算抽成 utils/color.ts 纯函数（3 条单测）+ .visual/probe-color-wheel.cjs 真机像素验收",
+      "updated_at": "2026-12-05T15:06:00+08:00",
+      "fixed_at": "2026-12-05T15:06:00+08:00"
     }
   ],
-  "updated": "2026-12-05T06:45:00.000+00:00"
+  "updated": "2026-12-05T15:06:00+08:00"
 }

@@ -18,7 +18,7 @@
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useThemeStore } from "../../stores/theme";
-import { normalizeHex, hexToHsv, hsvToHex, type Hsv } from "../../utils/color";
+import { normalizeHex, hexToHsv, hsvToHex, wheelHueFromPoint, wheelPointForHue, type Hsv } from "../../utils/color";
 
 const props = defineProps<{
   visible: boolean;
@@ -153,9 +153,9 @@ function pointIn(el: HTMLElement, e: PointerEvent) {
 function dragRing(e: PointerEvent, el: HTMLElement | null = ringEl.value) {
   if (!el) return;
   const { x, y } = pointIn(el, e);
-  // atan2 的 0° 指向右侧；色相环的 0°（红）放在顶部，所以 +90°
-  const deg = (Math.atan2(y - 0.5, x - 0.5) * 180) / Math.PI + 90;
-  hsv.value = { ...hsv.value, h: ((deg % 360) + 360) % 360 };
+  // 环的朝向约定（色相 = 自 12 点起顺时针角）只在 utils/color 里写一份：
+  // 这里算坐标、那里算色相，两边用同一套换算，才能保证「指哪就是哪」。
+  hsv.value = { ...hsv.value, h: wheelHueFromPoint(x, y) };
   draft.value = hsvToHex(hsv.value);
 }
 
@@ -183,11 +183,8 @@ function startDrag(kind: "ring" | "sv", e: PointerEvent) {
 
 /** 色盘顶部的"当前色"圆点在环上的角度与在方块里的坐标 */
 const ringKnob = computed(() => {
-  const rad = ((hsv.value.h - 90) * Math.PI) / 180;
-  return {
-    left: `${50 + Math.cos(rad) * 50}%`,
-    top: `${50 + Math.sin(rad) * 50}%`,
-  };
+  const { x, y } = wheelPointForHue(hsv.value.h);
+  return { left: `${x * 100}%`, top: `${y * 100}%` };
 });
 const svKnob = computed(() => ({
   left: `${hsv.value.s * 100}%`,
@@ -402,9 +399,12 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKey, true));
   border-radius: 50%;
   cursor: crosshair;
   touch-action: none;
-  /* from 90deg：让 0°（红）落在顶部，与指针换算的 +90° 偏移对齐 */
+  /* from 0deg：0°（红）落在 12 点，顺时针递增。
+     必须与 utils/color 的 wheelHueFromPoint / wheelPointForHue 同一起点 ——
+     写成 from 90deg 会让整圈颜色相对指针偏移 90°（指红得紫），
+     实测四方位：from 0deg → 12/3/6/9 点分别是 hue 0/90/180/270。 */
   background: conic-gradient(
-    from 90deg,
+    from 0deg,
     #ff0000, #ffff00, #00ff00, #00ffff, #0000ff, #ff00ff, #ff0000
   );
   /* 挖空中心：62% 以内透明，63% 起实心 —— 1% 的过渡边避免锯齿 */

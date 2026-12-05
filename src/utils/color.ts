@@ -391,6 +391,35 @@ export function hexToHsv(hex: string): Hsv {
   return { h, s, v: max };
 }
 
+/* ── 色相环的极坐标约定（FEAT-118 取色器，BUG：色环与选中色相差 90°）────────
+   约定只有一句话：**色相 = 从 12 点起顺时针的角度**，0°（红）在正上方。
+
+   为什么要把这两条换算抽出来：环的朝向由 CSS 与 JS 各写一半 ——
+   CSS 的 `conic-gradient(from ?deg, …)` 决定「角度 → 颜色」，
+   这两个函数决定「颜色 ↔ 坐标」。两半必须用同一个起点，
+   写岔了就是实测那个症状：指到环上的红色，内方块却显示紫色。
+
+   实测（Playwright 采样 264px 环的四方位像素）：
+     from 90deg → 12 点 hue 270、3 点 0、6 点 90、9 点 180
+     from 0deg  → 12 点 hue 0、3 点 90、6 点 180、9 点 270  ← 与下面的换算一致
+   所以 CSS 必须写 `from 0deg`，改这里之前先改那边。
+
+   x/y 是色盘外接方形的归一化坐标（0~1），圆心固定在 (0.5, 0.5)。 */
+
+/** 归一化坐标 → 色相（0~360，红=0，顺时针递增）。圆心无角度，返回 0。 */
+export function wheelHueFromPoint(x: number, y: number): number {
+  // atan2 的 0° 指向右侧（3 点），要向 12 点起算的顺时针角靠，就 +90°
+  const deg = (Math.atan2(y - 0.5, x - 0.5) * 180) / Math.PI + 90;
+  return ((deg % 360) + 360) % 360;
+}
+
+/** 色相 → 归一化坐标（wheelHueFromPoint 的逆运算）。半径固定 50%（色盘外接方形的外沿），
+ *  与组件里 knob 的百分比定位一致。 */
+export function wheelPointForHue(h: number): { x: number; y: number } {
+  const rad = (((h - 90) % 360) * Math.PI) / 180;
+  return { x: 0.5 + Math.cos(rad) * 0.5, y: 0.5 + Math.sin(rad) * 0.5 };
+}
+
 export function hsvToHex({ h, s, v }: Hsv): string {
   const hh = ((h % 360) + 360) % 360;
   const c = v * s;

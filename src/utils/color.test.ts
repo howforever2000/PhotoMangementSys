@@ -8,7 +8,7 @@
  */
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { LINK_GOLD_HUE, LINK_GOLD_LIGHT, LINK_GOLD_SAT, TEMP_COOL, TEMP_WARM, TEXT_DARK, TEXT_LIGHT, applyTemperature, componentTone, contrastRatio, glassBandContrast, hexToRgb, hexToRgba, hslAtTargetLum, hslToRgb, isDarkText, linkOnGlass, mixRgb, normalizeHex, relLum, rgbToHsl, saturateColor, type Rgb, hexToHsv, hsvToHex } from "./color.ts";
+import { LINK_GOLD_HUE, LINK_GOLD_LIGHT, LINK_GOLD_SAT, TEMP_COOL, TEMP_WARM, TEXT_DARK, TEXT_LIGHT, applyTemperature, componentTone, contrastRatio, glassBandContrast, hexToRgb, hexToRgba, hslAtTargetLum, hslToRgb, isDarkText, linkOnGlass, mixRgb, normalizeHex, relLum, rgbToHsl, saturateColor, wheelHueFromPoint, wheelPointForHue, type Rgb, hexToHsv, hsvToHex } from "./color.ts";
 
 test("normalizeHex：归一化 #rgb/#RRGGBB，坏值回落白色", () => {
   assert.equal(normalizeHex("#FFFFFF"), "#ffffff");
@@ -321,5 +321,45 @@ test("hexToHsv/hsvToHex：全色域采样互逆（0~359 每 13°，5 档明度�
       assert.equal(hsvToHex(back), hex, `${hex} 往返后色值变了`);
     }
   }
+});
+
+/* ── 色相环的朝向约定（回归：色环与选中色相差 90°）───────────────────────
+   症状：指针停在环上的红色上，内方块却显示紫色，且环上被指到的那一点
+   和方块里的纯色相不是同一个颜色。根因是 CSS 的 `from 90deg` 与 JS
+   的 "自 12 点起顺时针" 各自成一套，整圈相对指针偏移了 90°。
+   下面把「色相 = 自 12 点起顺时针角」这条约定钉死：
+   CSS 那边必须写 `from 0deg`，实测四方位像素 hue = 0/90/180/270。 */
+test("色相环：四方位的色相 = 自 12 点起顺时针的角度（红在上、顺时针递增）", () => {
+  const cases: [string, number, number, number][] = [
+    ["12 点（上）", 0.5, 0, 0],
+    ["3 点（右）", 1, 0.5, 90],
+    ["6 点（下）", 0.5, 1, 180],
+    ["9 点（左）", 0, 0.5, 270],
+  ];
+  for (const [label, x, y, hue] of cases) {
+    assert.equal(wheelHueFromPoint(x, y), hue, `${label} 应为 hue ${hue}`);
+  }
+});
+
+test("色相环：色相 → 坐标 → 色相严格互逆（拖动不会偏 90°）", () => {
+  for (let h = 0; h < 360; h += 7) {
+    const { x, y } = wheelPointForHue(h);
+    assert.ok(Math.abs(wheelHueFromPoint(x, y) - h) < 1e-6, `hue ${h} 往返后变成了 ${wheelHueFromPoint(x, y)}`);
+  }
+  // 圆点必须落在色盘外接方形的边上（半径 50%），否则会缩进环带内侧
+  for (const h of [0, 45, 137, 280]) {
+    const { x, y } = wheelPointForHue(h);
+    const r = Math.hypot(x - 0.5, y - 0.5);
+    assert.ok(Math.abs(r - 0.5) < 1e-9, `hue ${h} 的半径应为 0.5，实测 ${r}`);
+  }
+});
+
+test("色相环：指到哪个色相，取出来的 hex 就是那个色相", () => {
+  // 环上 4 个方位点 → 与纯色相 hex 对齐（红在 12 点、黄绿在 3 点、青在 6 点、紫在 9 点）
+  const pure = (h: number) => hsvToHex({ h, s: 1, v: 1 });
+  assert.equal(pure(wheelHueFromPoint(0.5, 0)), "#ff0000");
+  assert.equal(pure(wheelHueFromPoint(1, 0.5)), "#80ff00");
+  assert.equal(pure(wheelHueFromPoint(0.5, 1)), "#00ffff");
+  assert.equal(pure(wheelHueFromPoint(0, 0.5)), "#8000ff");
 });
 
