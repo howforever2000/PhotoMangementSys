@@ -9683,19 +9683,26 @@
         "清晰度换算": "亮度/影调与尺度无关（50 张实测平均亮度差中位 0.31），但 Laplacian 方差随重采样变化：缩略图口径是原图口径的 1.88 倍（p10 1.59/p90 2.05）→ 引入 SHARP_THUMB_RATIO 除回去，阈值 30 不变、历史数据同尺度，单测钉死换算。",
         "人脸腿瘦身": "新增 POST /junk_face_metrics（services/junk_face.py）：解码 1600 → SCRFD 只取 5 点 → 闭眼模型 + 对齐 112 清晰度；不跑 YOLO det、ArcFace 嵌入、人物库读写、OCR、仲裁。照片级并行与 /classify_batch 同并发度。",
         "半截人物按需跑": "BackfillTarget 增加 needs_person_partial，只有还缺这个指标的照片才跑 det（实测 det 占这条腿一半开销），face_worker 分两组串行执行。",
-        "界面主线程": "report 改 shallowRef（3191 条命中 × 10 字段 ≈ 3 万个响应式代理 → 0）；补测期间列表只渲染 30 行预览，结束后恢复全量；缩略图合并成一次微任务刷新；函数式 ref 按 DOM 节点去重。"
+        "界面主线程": "report 改 shallowRef（3191 条命中 × 10 字段 ≈ 3 万个响应式代理 → 0）；补测期间列表只渲染 30 行预览，结束后恢复全量；缩略图合并成一次微任务刷新；函数式 ref 按 DOM 节点去重。",
+        "5 点写进人物库": "persons.db 的 faces 表新增 kps 列（幂等 ALTER TABLE），扫描时 svc.assign 把 SCRFD 的 5 点存下来；补测的人脸腿优先 kps_by_photos 批量读表，读不到才跑 SCRFD —— 这就是用户要的「已经检测过就直接读表」。",
+        "按需算单项": "请求新增 need_eyes / need_blur：只缺闭眼就不做对齐+Laplacian，只缺清晰度就不跑闭眼模型；半截人物仍单独由 need_partial 控制（它要 YOLO 人物框，占人脸腿约 5ms/张）。"
       },
       "highlights": [
         "影调腿：64.3ms → 3.22ms/张（单线程 20×），每万张单线程省 ~611s，同时 CPU 占用大幅下降（界面卡顿的主要来源之一）",
         "影调指标保真：平均亮度差中位 0.31（阈值 35），失焦判定 50 张里仅 1 张边缘翻转；换算系数 1.88 已写进单测",
         "人脸腿：不跑 det/ArcFace/人物库/OCR/仲裁后，同批 64 张实测 46.1 vs 52.0ms/张（1.13×）；含半截人物时 53.7ms（0.97×，持平）",
         "人脸指标口径与旧值逐位一致：闭眼 16/16 一致、清晰度比值中位 1.000（p10=p90=1.000）→ 阈值不用改、历史数据不用作废",
-        "「直接读 persons.db 的 bbox」实测不可行：faces 表没有 5 点关键点，按 bbox 估点后清晰度比值 0.517（p10 0.148）无法换算阈值；且不走检测反而更慢（93.7ms/张，因为串行解码）"
+        "「直接读 persons.db 的 bbox」实测不可行：faces 表没有 5 点关键点，按 bbox 估点后清晰度比值 0.517（p10 0.148）无法换算阈值；且不走检测反而更慢（93.7ms/张，因为串行解码）",
+        "人脸腿在 32 张 / 6 线程的稳定口径下：17.9ms/张（全部指标），含半截人物 23.3ms/张 —— 相对整链条 36~52ms 约 2~3×",
+        "「读表跳过 SCRFD」实测只省 ~0.6ms/张（17.3 vs 17.9，属于噪声级）：SCRFD 在 640 输入下本来就很便宜，人脸腿的墙钟下限是**解码**，不是检测 —— 这条结论值得记住，别再为「省一次检测」做架构改造",
+        "解码降到 1024 被数据否决：人脸清晰度比值 p10 0.171 / 中位 0.627 / p90 3.559，阈值 40 上 8/39 张判定翻转，闭眼一致率只剩 29/39 → 保 1600 解码（指标口径不动）",
+        "踩坑：人物库 kps 若按「每张照片一次查询」去拿，会把省下的 SCRFD 全吃回去（17.8 → 53.8ms/张）；必须每批一次批量查（kps_by_photos 分片 IN）"
       ],
       "tests": [
         "python/tests/test_junk_face.py：6 条（字段口径 / 无人脸=未测 / 并行保序 / need_partial 透传 / 空输入）",
         "src-tauri tone::tests::test_thumb_sharpness_is_normalized_back：缩略图口径必须除回原尺度且亮度逐位一致",
-        "pytest 33 passed（junk_face + eye_crop + dxgi）；cargo test --lib 301 passed；vue-tsc 通过"
+        "pytest 33 passed（junk_face + eye_crop + dxgi）；cargo test --lib 301 passed；vue-tsc 通过",
+        "python/tests/test_junk_face.py 扩到 6 条：kps 存在时不跑 SCRFD、needs 透传、并行保序、无人脸=未测"
       ],
       "related_files": [
         "src-tauri/src/tone.rs",
@@ -9708,7 +9715,10 @@
         "python/vcr/preprocess.py",
         "python/server.py",
         "src/stores/junk.ts",
-        "src/components/JunkPanel.vue"
+        "src/components/JunkPanel.vue",
+        "python/vcr/persistence/person_store.py",
+        "python/vcr/services/face_service.py",
+        "python/vcr/services/pipeline.py"
       ],
       "keywords": [
         "废片",
@@ -9723,7 +9733,7 @@
         "SHARP_THUMB_RATIO"
       ],
       "created_at": "2026-12-05T15:35:00+08:00",
-      "updated_at": "2026-12-05T15:35:00+08:00"
+      "updated_at": "2026-12-05T16:05:00+08:00"
     }
   ],
   "updated": "2026-12-04T17:30:00.000+00:00"

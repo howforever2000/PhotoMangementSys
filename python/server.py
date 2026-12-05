@@ -362,13 +362,15 @@ def _photo_pool() -> ThreadPoolExecutor:
 
 
 class JunkFaceRequest(BaseModel):
-    """废片人脸腿请求。
+    """废片人脸腿请求：只算**这一批真正缺的**指标。
 
-    `need_partial`：这批照片是否还缺「半截人物」。那个指标要 YOLO 人物框，
-    首轮扫描已经补过的照片不必再跑 det。
+    · need_partial：还缺「半截人物」→ 才跑 YOLO 人物框
+    · need_eyes / need_blur：还缺闭眼 / 人脸清晰度
     """
     paths: list[str]
     need_partial: bool = True
+    need_eyes: bool = True
+    need_blur: bool = True
 
 
 @app.post("/junk_face_metrics")
@@ -378,10 +380,22 @@ def junk_face_metrics(req: JunkFaceRequest):
     与 `/classify_batch` 的区别：不跑 ArcFace、不写人物库、不跑 OCR 与仲裁；
     只算闭眼比例 / 人脸清晰度（+ 按需的半截人物）。指标口径与整链逐位一致
     （解码长边 1600，对齐 112 的 Laplacian），阈值不用改、历史数据不用作废。
+
+    人脸 5 点优先从人物库读（扫描时已存），只有读不到才跑 SCRFD —— 这就是
+    用户说的「已经检测过就直接读表」。
     """
     paths = req.paths[: config.BATCH_CHUNK_MAX]
     reg = get_registry()
-    return {"results": junk_face.metrics_for_paths(paths, reg, need_partial=req.need_partial)}
+    return {
+        "results": junk_face.metrics_for_paths(
+            paths,
+            reg,
+            need_partial=req.need_partial,
+            need_eyes=req.need_eyes,
+            need_blur=req.need_blur,
+            store=get_store(),
+        )
+    }
 
 
 @app.post("/classify_batch")

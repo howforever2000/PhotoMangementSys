@@ -326,6 +326,7 @@ async fn face_worker(
     app: tauri::AppHandle,
     paths: Vec<String>,
     need_partial: bool,
+    needs: &std::collections::HashMap<String, (bool, bool)>,
     cancel: Arc<AtomicBool>,
     ctr: Arc<Counters>,
 ) {
@@ -348,11 +349,16 @@ async fn face_worker(
         }
         // FEAT-237d：走瘦身接口（/junk_face_metrics）—— 不跑 ArcFace / 人物库 /
         // OCR / 仲裁，实测 15.5ms/张 vs 整链条 36.8ms/张，指标口径逐位一致。
+        // 一批里只要有一张还要闭眼，就带 need_eyes（同一批共用一次请求）
+        let need_eyes = chunk.iter().any(|p| needs.get(p).map(|v| v.0).unwrap_or(true));
+        let need_blur = chunk.iter().any(|p| needs.get(p).map(|v| v.1).unwrap_or(true));
         let metrics = match crate::vision::junk_face_metrics(
             &client,
             chunk,
             FACE_BATCH,
             need_partial,
+            need_eyes,
+            need_blur,
             Some(cancel.clone()),
         )
         .await
@@ -533,14 +539,21 @@ pub async fn run(
             .filter(|p| !partial_paths.contains(p))
             .cloned()
             .collect();
+        // 每张照片到底缺哪一项：只算缺的那一项（闭眼与清晰度是两回事，
+        // 对齐 + Laplacian 与两次小模型推理各算一遍都是钱）
+        let needs: std::collections::HashMap<String, (bool, bool)> = targets
+            .iter()
+            .filter(|t| t.needs_face)
+            .map(|t| (t.path.clone(), (t.needs_eyes, t.needs_face_blur)))
+            .collect();
         tauri::async_runtime::spawn(async move {
             if face_paths.is_empty() || !face_ready {
                 return;
             }
             // 先跑「还需要半截人物」的（带 det），再跑纯指标的（不跑 det）。
             // 两组串行：并发跑只会让 det 和 SCRFD 互相抢 NPU/DML。
-            face_worker(app.clone(), partial, true, cancel.clone(), ctr.clone()).await;
-            face_worker(app, rest, false, cancel, ctr).await;
+            face_worker(app.clone(), partial, true, &needs, cancel.clone(), ctr.clone()).await;
+            face_worker(app, rest, false, &needs, cancel, ctr).await;
         })
     };
 

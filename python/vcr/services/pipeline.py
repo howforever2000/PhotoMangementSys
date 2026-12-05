@@ -58,6 +58,7 @@ server.classify_batch 注释；config.PHOTO_PARALLEL 可调（1 = 回到纯串�
 会带来 2 个线程的创建/销毁开销（约 50~100µs/张，在 150ms/张 的尺度上虽小，
 但属于纯浪费，且高频创建线程对 GC 不友好）。
 """
+import json
 import os
 import threading
 import time
@@ -196,7 +197,12 @@ def _gpu_channels(img, lb, registry, path: str, use_face: bool) -> tuple:
                 with _FACE_STORE_LOCK:
                     # 落库单独记：这是持锁的串行段，P 路并行时它会成为争用点
                     with timing.span("face.store"):
-                        pid, sim = svc.assign(emb, verdict, path, f"{f.bbox}")
+                        pid, sim = svc.assign(
+                    emb, verdict, path, f"{f.bbox}",
+                    # FEAT-237d：顺便把 5 点关键点存进人物库。废片补测日后要算闭眼/人脸清晰度
+                    # 时直接读它就行，不必再跑一次 SCRFD（用户原话：已经检测了就读表）。
+                    kps=json.dumps([round(float(v), 1) for v in np.asarray(f.kps).reshape(-1)]),
+                )
                 if pid is None:      # 边缘质量且未匹配上 → 不标号
                     continue
                 hits.append({"person_id": pid, "bbox": f.bbox, "sim": round(sim, 3)})

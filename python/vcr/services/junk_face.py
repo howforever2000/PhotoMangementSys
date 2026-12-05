@@ -53,10 +53,11 @@ from . import eye_service
 DECODE_LONG = max(512, int(os.environ.get("VCR_JUNK_FACE_DECODE", "1600")))
 
 
-def _one(path: str, registry, need_partial: bool = True) -> dict:
-    """单张：解码 → 检测人脸拿 5 点 → 闭眼比例 + 人脸清晰度（+ 可选半截人物）。"""
+def _one(path: str, registry, need_partial: bool = True, need_eyes: bool = True,
+         need_blur: bool = True, kps_rows: list[list[float]] | None = None) -> dict:
+    """单张：解码 → （传入 kps 就直接用，否则检测）→ 闭眼比例 + 清晰度。"""
     rec = {"path": path, "eyes_closed_ratio": -1.0, "face_blur_avg": -1.0,
-           "person_partial": None, "faces": 0}
+           "person_partial": None, "faces": 0, "from_store": False}
     with timing.span("junk_face.open"):
         img, orig = preprocess.open_image_ex(path, long_edge=DECODE_LONG)
     if img is None or orig is None:
@@ -72,13 +73,14 @@ def _one(path: str, registry, need_partial: bool = True) -> dict:
             with timing.span("junk_face.det_yolo"):
                 det_out = detector.run(lb, registry)
             rec["person_partial"] = bool(_person_partial(det_out, lb.size))
-        with timing.span("junk_face.det"):
-            faces = face_service.get_face_service(registry).detect_faces(lb)
-        if not faces:
+        if not (need_eyes or need_blur):
             return rec
-        kpss = [np.asarray(f.kps, dtype=np.float32) * lb.dec_scale for f in faces]
+        kpss = _kpss(lb, registry, kps_rows)
+        if not kpss:
+            return rec
         rec["faces"] = len(kpss)
-        st = eye_service.analyze_kps(img, kpss, registry)
+        st = eye_service.analyze_kps(img, kpss, registry,
+                                     want_closed=need_eyes, want_blur=need_blur)
         rec["eyes_closed_ratio"] = st["closed_ratio"]
         rec["face_blur_avg"] = st["face_blur_avg"]
     except Exception:  # noqa: BLE001  单张失败不影响整批（口径与整链一致：未测）
@@ -86,14 +88,44 @@ def _one(path: str, registry, need_partial: bool = True) -> dict:
     return rec
 
 
+def _kpss(lb, registry, kps_rows: list[list[float]] | None) -> list[np.ndarray]:
+    """有入库 kps 就直接用（扫描时已算过）；没有才跑一次 SCRFD。"""
+    if kps_rows:
+        # faces.kps 存的是**原图**坐标，与 SCRFD 的 kps 同口径
+        return [np.asarray(v, dtype=np.float32).reshape(5, 2) * lb.dec_scale for v in kps_rows]
+    with timing.span("junk_face.det"):
+        from . import face_service
+
+        faces = face_service.get_face_service(registry).detect_faces(lb)
+    return [np.asarray(f.kps, dtype=np.float32) * lb.dec_scale for f in faces]
+
+
 def metrics_for_paths(
-    paths: list[str], registry, workers: int | None = None, need_partial: bool = True
+    paths: list[str],
+    registry,
+    workers: int | None = None,
+    need_partial: bool = True,
+    need_eyes: bool = True,
+    need_blur: bool = True,
+    store=None,
 ) -> list[dict]:
     """批量算人脸质量指标（照片级并行，与 /classify_batch 同一套并发度）。"""
     if not paths:
         return []
+    # 人物库的 kps 查询**一次批量做完**：每张照片开一次 sqlite 连接会把
+    # 「省掉 SCRFD」的收益全吃回去（实测 17.8 → 53.8ms/张）。
+    kps_map: dict[str, list[list[float]]] = {}
+    if store is not None:
+        try:
+            kps_map = store.kps_by_photos(paths)
+        except Exception:  # noqa: BLE001  读库失败就全走检测，不影响正确性
+            kps_map = {}
     n = max(1, int(workers or config.PHOTO_PARALLEL))
+
+    def one(p: str) -> dict:
+        return _one(p, registry, need_partial, need_eyes, need_blur, kps_map.get(p))
+
     if n == 1 or len(paths) == 1:
-        return [_one(p, registry, need_partial) for p in paths]
+        return [one(p) for p in paths]
     with ThreadPoolExecutor(max_workers=n, thread_name_prefix="junk-face") as pool:
-        return list(pool.map(lambda p: _one(p, registry, need_partial), paths))
+        return list(pool.map(one, paths))

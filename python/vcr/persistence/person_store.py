@@ -18,6 +18,7 @@
   - merge/rename/list/delete 供前端管理人物
 仅 Python 侧使用，与 Rust 相册库完全解耦（独立 persons.db）。
 """
+import json
 import os
 import re
 import sqlite3
@@ -63,6 +64,14 @@ class PersonStore:
                     embedding BLOB NOT NULL,
                     created_at TEXT NOT NULL)"""
             )
+            # FEAT-237d：人脸 5 点关键点。历史库没有这列，用 ALTER 幂等补上。
+            #
+            # 为什么值得存：废片补测算「闭眼 / 人脸清晰度」只需要 5 点 + 眼部 crop，
+            # 而 SCRFD 检测是这条腿最贵的一段（~5~12ms/张）。扫描时本来就算出了 kps，
+            # 存下来就能让补测直接读表，不必再检测一遍（用户诉求）。
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(faces)")}
+            if "kps" not in cols:
+                conn.execute("ALTER TABLE faces ADD COLUMN kps TEXT")
             conn.execute(
                 """CREATE TABLE IF NOT EXISTS meta (
                     key TEXT PRIMARY KEY,
@@ -250,6 +259,7 @@ class PersonStore:
         *,
         allow_new: bool = True,
         update_centroid: bool = True,
+        kps: str | None = None,
     ) -> tuple[str | None, float]:
         """匹配或新建人物，返回 (person_id, sim)。
 
@@ -330,8 +340,9 @@ class PersonStore:
                         (row["face_count"] + 1, person_id),
                     )
             conn.execute(
-                "INSERT INTO faces(person_id, photo_path, bbox, embedding, created_at) VALUES(?,?,?,?,?)",
-                (person_id, photo_path, bbox, self._to_blob(emb), now),
+                "INSERT INTO faces(person_id, photo_path, bbox, embedding, created_at, kps) "
+                "VALUES(?,?,?,?,?,?)",
+                (person_id, photo_path, bbox, self._to_blob(emb), now, kps),
             )
         return person_id, sim
 
@@ -377,6 +388,39 @@ class PersonStore:
             cur = conn.execute("DELETE FROM persons WHERE id=?", (person_id,))
             return cur.rowcount > 0
 
+    def kps_by_photos(
+        self, photo_paths: list[str]
+    ) -> dict[str, list[list[float]]]:
+        """FEAT-237d：批量取「照片 → 已入库的 5 点关键点」。只读。
+
+        废片补测靠它实現「已经检测过就读表」：扫描时算过的 kps 存进了 faces.kps，
+        补测直接拿来算闭眼/清晰度，不必再跑 SCRFD。
+
+        口径：只返回**有 kps 且完整（10 个数）**的脸；一张照片只要有一张脸缺
+        kps，调用方就应退回检测（否则会少算人）。历史库里 kps 全为 NULL。
+        """
+        out: dict[str, list[list[float]]] = {}
+        uniq = list(dict.fromkeys(photo_paths))
+        with self._conn() as conn:
+            for i in range(0, len(uniq), 400):
+                chunk = uniq[i:i + 400]
+                marks = ",".join("?" * len(chunk))
+                try:
+                    rows = conn.execute(
+                        f"SELECT photo_path, bbox, kps FROM faces WHERE photo_path IN ({marks})",
+                        chunk,
+                    ).fetchall()
+                except Exception:  # noqa: BLE001
+                    continue
+                for path, bbox, kps in rows:
+                    got = _parse_kps(kps)
+                    if got is None:
+                        # 有一条缺 kps → 整张照片标「不可信」，让调用方去检测
+                        out[path] = []
+                        continue
+                    out.setdefault(path, []).append(got)
+        return out
+
     def representative_face(self, person_id: str) -> tuple[str, str] | None:
         """返回该人物的代表脸 (photo_path, bbox)，无脸时返回 None。
 
@@ -419,6 +463,19 @@ class PersonStore:
 
 
 _store: PersonStore | None = None
+
+
+def _parse_kps(raw: str | None) -> list[float] | None:
+    """faces.kps → 10 个浮点数（5 点 × (x,y)）；缺失/畸型返回 None。"""
+    if not raw:
+        return None
+    try:
+        vals = json.loads(raw)
+        if not isinstance(vals, list) or len(vals) != 10:
+            return None
+        return [float(v) for v in vals]
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def get_store() -> PersonStore:

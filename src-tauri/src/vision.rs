@@ -613,6 +613,8 @@ pub(crate) async fn junk_face_metrics(
     paths: &[String],
     batch_size: usize,
     need_partial: bool,
+    need_eyes: bool,
+    need_blur: bool,
     cancel: Option<Arc<AtomicBool>>,
 ) -> Result<Vec<JunkFaceMetric>, String> {
     if paths.is_empty() {
@@ -630,7 +632,12 @@ pub(crate) async fn junk_face_metrics(
         }
         let raw = client
             .post(format!("{}/junk_face_metrics", vcr_base()))
-            .json(&serde_json::json!({ "paths": chunk, "need_partial": need_partial }))
+            .json(&serde_json::json!({
+                "paths": chunk,
+                "need_partial": need_partial,
+                "need_eyes": need_eyes,
+                "need_blur": need_blur,
+            }))
             .send()
             .await
             .map_err(|e| format!("调用识别服务失败: {e}"))?;

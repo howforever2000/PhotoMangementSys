@@ -331,7 +331,12 @@ class FaceService:
 
     # ------------------------------------------------------------------
     def assign(
-        self, emb: np.ndarray, verdict: str, photo_path: str, bbox: str
+        self,
+        emb: np.ndarray,
+        verdict: str,
+        photo_path: str,
+        bbox: str,
+        kps: str | None = None,
     ) -> tuple[str | None, float]:
         """按质量档位落库（两条链路共用的唯一入口）。
 
@@ -343,9 +348,9 @@ class FaceService:
         """
         if verdict == QUALITY_MARGINAL:
             return self.store.register(
-                emb, photo_path, bbox, allow_new=False, update_centroid=False
+                emb, photo_path, bbox, allow_new=False, update_centroid=False, kps=kps
             )
-        return self.store.register(emb, photo_path, bbox)
+        return self.store.register(emb, photo_path, bbox, kps=kps)
 
     # ------------------------------------------------------------------
     def process_photo(self, img: Image.Image, photo_path: str) -> list[dict]:

@@ -124,11 +124,12 @@ def analyze_faces(img, faces, registry, dec_scale: float = 1.0) -> dict:
     return analyze_kps(img, kpss, registry)
 
 
-def analyze_kps(img, kpss, registry) -> dict:
+def analyze_kps(img, kpss, registry, want_closed: bool = True, want_blur: bool = True) -> dict:
     """按**已在解码图坐标系**的 5 点关键点批量判闭眼 + 人脸清晰度。
 
-    FEAT-237：抽成独立函数是为了「不检测也算得出指标」——废片补测直接用
-    persons.db 里已入库的人脸框估出 5 点即可，不必再跑一遍 SCRFD / ArcFace。
+    FEAT-237：抽成独立函数是为了「不检测也算得出指标」。
+    `want_closed` / `want_blur`：只算缺的那一项 —— 对齐 112 + Laplacian 与两次
+    小模型推理是两回事，只缺闭眼时不必再对齐，反之亦然。
 
     参数：
       img   ：解码图（PIL RGB）
@@ -147,7 +148,7 @@ def analyze_kps(img, kpss, registry) -> dict:
     try:
         from .face_service import aligned_blur
 
-        sess = registry.eye_closed
+        sess = registry.eye_closed if want_closed else None
         closed_n = 0
         judged = 0
         blur_sum = 0.0
@@ -155,12 +156,13 @@ def analyze_kps(img, kpss, registry) -> dict:
         for kps in kpss:
             kps = np.asarray(kps, dtype=np.float32)
             # 1) 清晰度：对齐 112 张量 → Laplacian 方差（与质量闸门同口径）
-            with timing.span("eye.pre"):
-                tensor = _align_or_none(img, kps)
-            if tensor is not None:
-                with timing.span("eye.blur"):
-                    blur_sum += aligned_blur(tensor)
-                blur_n += 1
+            if want_blur:
+                with timing.span("eye.pre"):
+                    tensor = _align_or_none(img, kps)
+                if tensor is not None:
+                    with timing.span("eye.blur"):
+                        blur_sum += aligned_blur(tensor)
+                    blur_n += 1
             # 2) 闭眼：左右眼各判一次取平均（模型缺失时整条跳过，指标保持未测语义）
             if sess is None:
                 continue
