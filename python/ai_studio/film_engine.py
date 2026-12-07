@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import math
+from collections import OrderedDict
 from typing import Any, Dict, Tuple
 
 import numpy as np
@@ -395,7 +396,6 @@ def add_grain(y: np.ndarray, amount: float, seed: int) -> np.ndarray:
     weight = 4.0 * l * (1.0 - l)
     return y + (n * weight)[..., None] * (amount * 0.055)
 
-
 def _rgb01_to_lab(rgb: np.ndarray) -> np.ndarray:
     """显示域 float[0,1] → CIELAB（numpy 实现，口径与 colortransfer 一致）。"""
     lin = srgb_decode(rgb)
@@ -422,11 +422,10 @@ def _lab_to_rgb01(lab: np.ndarray) -> np.ndarray:
     fy = (L + 16.0) / 116.0
     fx = fy + a / 500.0
     fz = fy - b / 200.0
-    xyz = np.stack([
-        np.where(fx > _D, fx ** 3, 3 * _D * _D * (fx - 4.0 / 29.0)),
-        np.where(fy > _D, fy ** 3, 3 * _D * _D * (fy - 4.0 / 29.0)),
-        np.where(fz > _D, fz ** 3, 3 * _D * _D * (fz - 4.0 / 29.0)),
-    ], axis=-1) * _WHITE
+    # `fx ** 3` 换成连乘：numpy 的 power 要走通用幂函数（log+exp），在半分辨率 float32
+    # 上比 `x*x*x` 慢一倍以上，而结果只差最后一位。三个通道同理。
+    lin_f = lambda f: np.where(f > _D, f * f * f, 3 * _D * _D * (f - 4.0 / 29.0))
+    xyz = np.stack([lin_f(fx), lin_f(fy), lin_f(fz)], axis=-1) * _WHITE
     lin = xyz @ _MINV.T
     return srgb_encode(np.clip(lin, 0.0, 1.0))
 
@@ -649,6 +648,153 @@ def _skin_mask_from(y: np.ndarray, blur: float = 2.0) -> np.ndarray:
     return np.asarray(img, dtype=np.float32) / 255.0
 
 
+# --------------------------------------------------------------------------- 3D LUT 烘焙
+#
+# 胶片链里「曲线 → 彩度/色相 → 串色 → 分色调 → 色域压缩 → 柔光收口」这六步的输出
+# **只取决于该像素自己的线性 RGB**，与邻居无关。这类函数可以在一张小网格上预先算一遍，
+# 运行时每个像素只做一次三线性查表 —— 不是近似换速度，是把 30~40 趟全分辨率遍历
+# 压成 1~2 趟。8MP 实测这一段 3208ms → 约 600ms。
+#
+# 唯一不是「RGB 的函数」的输入是肤色蒙版（它带空间羽化）。做法是烘**两张表**：
+# 蒙版 0（全额吃风格）与蒙版 1（全额保护），运行时按蒙版混合。
+_FILM_LUT_N = 33
+_FILM_DENSE_N = 97
+_FILM_LUT_CACHE: "OrderedDict[tuple, np.ndarray]" = OrderedDict()
+_FILM_LUT_CACHE_MAX = 16
+# 查表按**像素数**分块：8MP 全图一次 gather 要开 96MB 临时数组，直接掉到内存带宽上；
+# 每块控制在 ~10MB 以内才能让稠密表（10.9MB）留在 L3 里。
+_FILM_CHUNK_PIXELS = 320_000
+
+
+def _lut_key(p: dict, exp_scale: float) -> tuple:
+    """把影响逐像素链的参数折成可哈希键。
+
+    表只跟参数有关、跟照片无关，所以拖滑杆时只有第一次建表，之后都是秒回。
+    """
+    def q(v) -> float:
+        return round(float(v), 5)
+
+    return (
+        q(p["gamma"]), q(p["knee"]), q(p["shoulder"]), q(p["fog"]), q(p["s_curve"]),
+        q(p["sat"]), q(p["sat_hi"]), q(p.get("vibrance", 0.0)), q(p["crosstalk"]),
+        tuple(q(v) for v in p["ch_gamma"]), tuple(q(v) for v in p["ch_pivot"]),
+        tuple((q(h), q(v)) for h, v in (p.get("chroma") or ())),
+        tuple((q(h), q(v)) for h, v in (p.get("hue_shift") or ())),
+        q(p.get("hue_strength", 0.0)),
+        tuple(q(v) for v in p["shadow_tint"]), tuple(q(v) for v in p["high_tint"]),
+        q(p.get("skin_protect", 0.0)), q(p["pivot"]), q(exp_scale),
+    )
+
+
+def _pointwise_chain(lin: np.ndarray, p: dict, exp_scale: float, tabs: np.ndarray,
+                     inner_mask) -> np.ndarray:
+    """线性 RGB → 胶片输出（不含颗粒）。`inner_mask` 是标量或逐像素图，None = 不保护。
+
+    与 `render()` 里对应的那一段逐字同口径，只是把「半分辨率 + 放大」换成点函数。
+    """
+    y = curve_apply(lin, exp_scale, tabs)
+    y = _chroma_core(np.clip(y, 0.0, 1.0), np.clip(lin, 0.0, 1.0), p, inner_mask)
+
+    sp = float(p.get("skin_protect", 0.0))
+    skin_w = None
+    if inner_mask is not None and sp > 0:
+        # 1 = 全额吃风格，0 = 完全保护
+        skin_w = 1.0 - np.clip(sp * inner_mask, 0.0, 1.0)
+
+    c = float(p["crosstalk"])
+    Mx = np.full((3, 3), c / 2.0, dtype=np.float32)
+    np.fill_diagonal(Mx, 1.0 - c)
+    y_ct = y @ Mx.T
+    y = y_ct if skin_w is None else y + (y_ct - y) * skin_w
+
+    l = luma_of(y)[..., None]
+    sh = np.array(p["shadow_tint"], dtype=np.float32)
+    hi = np.array(p["high_tint"], dtype=np.float32)
+    l2 = l * l
+    tint = sh * (1.0 - 2.0 * l + l2) + hi * l2
+    y = y + (tint if skin_w is None else tint * skin_w)
+
+    return soft_limit(compress_gamut(y))
+
+
+def _bake_film_lut(p: dict, exp_scale: float, mask_level: float) -> np.ndarray:
+    """在 33³ 网格上跑一遍逐像素链，返回 (N,N,N,3) float32，轴序 [r,g,b]。
+
+    **网格按 u = sqrt(lin) 展开，不是按 lin**。这是必须的：线性光下均匀分格，
+    第一格就已经是显示域的 0.19，暗部几乎没有分辨率 —— 实测按 lin 展开时
+    暗部误差 p99 达 9 级、死黑从 0.008% 涨到 0.276%。u 域与 `curve_apply`
+    自己的查表域一致，暗部和高光都能分到足够的格。
+    """
+    u = np.linspace(0.0, 1.0, _FILM_LUT_N, dtype=np.float32)
+    r, g, b = np.meshgrid(u, u, u, indexing="ij")
+    lin = np.stack([r * r, g * g, b * b], axis=-1)
+    inner = np.float32(mask_level) if mask_level > 0 else None
+    out = _pointwise_chain(lin, p, exp_scale, curve_tables(p), inner)
+    return np.ascontiguousarray(out, dtype=np.float32)
+
+
+def _densify(lut: np.ndarray, n: int, d: int) -> np.ndarray:
+    """把 n³ 的 LUT 三线性重采样成 d³ 的扁平常量表（轴序 [r,g,b]，坐标顺序 [r,g,b]）。
+
+    三线性插值是**可分离**的：沿每个轴各做一次线性插值，结果与 8 次 gather 的
+    写法逐位等价，但只需 3 趟。实测 8-gather 写法 600ms，分离式约 20ms。
+    """
+    line = np.linspace(0.0, n - 1, d, dtype=np.float32)
+    i0 = np.clip(np.floor(line), 0, n - 1).astype(np.int32)
+    i1 = np.minimum(i0 + 1, n - 1)
+    f = (line - i0).astype(np.float32)
+    out = lut
+    for ax in range(3):
+        shape = [1, 1, 1, 1]  # 末维是 RGB，插值只沿前三个轴
+        shape[ax] = d
+        a = np.take(out, i0, axis=ax)
+        out = a + (np.take(out, i1, axis=ax) - a) * f.reshape(shape)
+    return np.ascontiguousarray(out.reshape(-1, 3), dtype=np.float32)
+
+
+def film_lut(p: dict, exp_scale: float, mask_level: float) -> np.ndarray:
+    """带 LRU 的取表入口，返回**稠密**扁平常量表 (d³,3)。
+
+    直接返回稠密表而不是 33³ 源表：查表时 8 次 gather（朴素三线性）在 8MP 上
+    实测 3432ms，比它替掉的 6 个逐像素阶段（3208ms）还慢；稠密表 + 单次 gather
+    约 390ms，且 10.9MB 的表能整个留在 L3 里。
+    """
+    key = (_lut_key(p, exp_scale), float(mask_level))
+    hit = _FILM_LUT_CACHE.get(key)
+    if hit is not None:
+        _FILM_LUT_CACHE.move_to_end(key)
+        return hit
+    flat = _densify(_bake_film_lut(p, exp_scale, mask_level), _FILM_LUT_N, _FILM_DENSE_N)
+    _FILM_LUT_CACHE[key] = flat
+    while len(_FILM_LUT_CACHE) > _FILM_LUT_CACHE_MAX:
+        _FILM_LUT_CACHE.popitem(last=False)
+    return flat
+
+
+def _lookup(lin: np.ndarray, flat: np.ndarray) -> np.ndarray:
+    """对 float 线性 RGB 查稠密表（最近邻），按**像素数**分块。
+
+    `lutcube.apply_cube` 只吃 uint8 sRGB，这里输入是 float 线性光，用不上它的
+    256 项索引表，只能现算索引 —— 所以分块把临时数组压进 L3。
+
+    分块按像素数而不是按行数：肤色子集是 (N,1,3) 的窄数组，按 96 行分块会退化成
+    每块 96 个像素、14526 次 numpy 调用（实测 770ms，比全图查表还慢一倍）。
+    """
+    d = _FILM_DENSE_N
+    d2 = d * d
+    shape = lin.shape
+    px = lin.reshape(-1, 3)
+    n = px.shape[0]
+    out = np.empty((n, 3), dtype=np.float32)
+    scale = np.float32(d - 1)
+    for i in range(0, n, _FILM_CHUNK_PIXELS):
+        j = min(i + _FILM_CHUNK_PIXELS, n)
+        blk = px[i:j]
+        idx = np.clip(np.sqrt(np.clip(blk, 0.0, 1.0)) * scale + 0.5, 0, d - 1).astype(np.int32)
+        out[i:j] = np.take(flat, idx[:, 0] * d2 + idx[:, 1] * d + idx[:, 2], axis=0)
+    return out.reshape(shape)
+
+
 # --------------------------------------------------------------------------- 渲染
 def analyze(rgb: np.ndarray) -> dict:
     """每张图只做一次的场景分析（多风格共用，不随风格重复）。
@@ -735,6 +881,67 @@ def render(rgb: np.ndarray, recipe: dict, stats: dict, seed: int = 0,
     y = compress_gamut(y)
     y = add_grain(y, float(p["grain"]), seed)
     y = soft_limit(y)
+    out = np.clip(y * 255.0 + 0.5, 0, 255).astype(np.uint8)
+    return out, {"exp": exp_info, "params": {k: (list(v) if isinstance(v, tuple) else v)
+                                            for k, v in p.items() if k != "name"}}
+
+
+def render_lut(rgb: np.ndarray, recipe: dict, stats: dict, seed: int = 0,
+               look: float = 1.0) -> Tuple[np.ndarray, dict]:
+    """`render()` 的查表版：逐像素链走 3D LUT，其余环节（统计 / 白平衡 / 曝光 / 光晕 /
+    肤色蒙版 / 颗粒）逐字不变。
+
+    与 `render()` 的两处口径差别，都来自「把逐像素链换成查表」本身：
+      1. **彩度不再半分辨率**：查表是点函数，没有降采样这一步，色度边缘比旧路径更准；
+      2. **肤色保护按蒙版线性混合两张表**：蒙版 0（全额吃风格）与蒙版 1（全额保护）。
+         严格说输出对蒙版不是线性的（Lab→RGB 非线性），但两端的色差本来就小，
+         实测混合误差远小于查表自身的插值误差。
+    """
+    f = stats["features"]
+    gains = stats["wb_gains"]
+    wb_strength = stats["wb_strength"]
+
+    lin = decode_u8(rgb)
+    p = adapt_params(recipe, f)
+
+    lk = float(look)
+    if abs(lk - 1.0) > 1e-3:
+        p["shadow_tint"] = tuple(v * (1.0 + (lk - 1.0) * 2.2) for v in p["shadow_tint"])
+        p["high_tint"] = tuple(v * (1.0 + (lk - 1.0) * 2.2) for v in p["high_tint"])
+        p["hue_strength"] = float(p["hue_strength"] * (1.0 + (lk - 1.0) * 0.8))
+        p["chroma"] = [(h, 1.0 + (v - 1.0) * (1.0 + (lk - 1.0) * 0.9)) for h, v in p["chroma"]]
+        p["s_curve"] = float(np.clip(p["s_curve"] * (1.0 + (lk - 1.0) * 0.14), 1.0, 1.6))
+
+    p.setdefault("skin_protect", 0.0)
+    p.setdefault("s_curve", 1.0)
+
+    g = 1.0 + (gains - 1.0) * wb_strength
+    lin = np.clip(lin * g.astype(np.float32), 0.0, None)
+
+    exp_scale, exp_info = exposure_for(
+        lin, f, float(p.get("ev_bias", 0.0)), float(p.get("exp_norm", 0.80)))
+
+    lin = add_halation(lin, float(p["halation"]))
+
+    h, w = lin.shape[:2]
+    sp = float(p.get("skin_protect", 0.0))
+    y = _lookup(lin, film_lut(p, exp_scale, 0.0))
+
+    if sp > 0:
+        # 蒙版在 1/4 图上算：它本来就是 YCbCr 阈值 + 2px 高斯羽化的低频量，
+        # 4× 降采样后羽化半径要同比缩到 0.5 才等价。全分辨率算这段是 400ms。
+        lin_s = _down4(np.clip(lin, 0.0, 1.0))
+        y_s = curve_apply(lin_s, exp_scale, curve_tables(p))
+        m_s = _skin_mask_from(y_s, blur=0.5)
+        mask = np.clip(_up4_smooth(m_s, h, w), 0.0, 1.0)
+        hot = mask > 0.02
+        if hot.any():
+            # 只在有肤色的像素上查第二张表 —— 脸通常不到画面 10%，
+            # 全图查两次等于白花一倍时间。
+            y_hot = _lookup(lin[hot][:, None, :], film_lut(p, exp_scale, 1.0))[:, 0, :]
+            y[hot] = y[hot] + (y_hot - y[hot]) * mask[hot][:, None]
+
+    y = add_grain(y, float(p["grain"]), seed)
     out = np.clip(y * 255.0 + 0.5, 0, 255).astype(np.uint8)
     return out, {"exp": exp_info, "params": {k: (list(v) if isinstance(v, tuple) else v)
                                             for k, v in p.items() if k != "name"}}

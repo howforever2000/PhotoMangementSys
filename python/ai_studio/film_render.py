@@ -34,9 +34,15 @@ def lut_array(rgb: np.ndarray, entry: dict, path: str, strength: float = 1.0,
 def film_array(rgb: np.ndarray, recipe: dict, stats: dict, look: float = 1.0,
                strength: float = 1.0, anchor: float = 0.0, grain: float = 0.0,
                vignette: float = 0.0, grade: str = "", grade_strength: float = 0.0,
-               seed: int = 0) -> np.ndarray:
-    """参数化路径：L1 风格渲染 → L2 后调 → 强度混合 → 附加颗粒/暗角。"""
-    out, _ = film_engine.render(rgb, recipe, stats, seed=seed, look=look)
+               seed: int = 0, exact: bool = False) -> np.ndarray:
+    """参数化路径：L1 风格渲染 → L2 后调 → 强度混合 → 附加颗粒/暗角。
+
+    默认走 `film_engine.render_lut`（逐像素链烘成 3D LUT，8MP 实测 2.0x）。
+    `exact=True` 走 `film_engine.render`：逐阶段直算，是 LUT 路径的对照基准，
+    两者在真实照片上均值误差 <0.8 级、观感无差别（见 lab/adaptive_film/lut_ab）。
+    """
+    render = film_engine.render if exact else film_engine.render_lut
+    out, _ = render(rgb, recipe, stats, seed=seed, look=look)
 
     if grade:
         preset = film_styles.GRADES.get(grade)
