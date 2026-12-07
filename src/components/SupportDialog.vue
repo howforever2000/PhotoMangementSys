@@ -16,6 +16,7 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useThemeStore } from "../stores/theme";
+import { copyTextToClipboard } from "../utils/clipboard";
 import qrSrc from "../assets/support/wechat-qr.jpg";
 import {
   SUPPORT_CREATOR,
@@ -63,13 +64,10 @@ async function onOpen() {
 
 async function onCopy() {
   actionError.value = "";
-  try {
-    await navigator.clipboard.writeText(SUPPORT_URL);
-    copyState.value = "ok";
-  } catch {
-    // 剪贴板不可用（权限/非安全上下文）时给出口：上面的地址本身可整体选中
-    copyState.value = "fail";
-  }
+  // FEAT-239：统一走 utils/clipboard（含非安全上下文的 textarea 降级）
+  const ok = await copyTextToClipboard(SUPPORT_URL);
+  // 剪贴板不可用时给出口：上面的地址本身可整体选中
+  copyState.value = ok ? "ok" : "fail";
   if (copyTimer) clearTimeout(copyTimer);
   copyTimer = setTimeout(() => (copyState.value = "idle"), 1800);
 }

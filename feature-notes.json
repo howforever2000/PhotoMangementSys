@@ -9792,7 +9792,40 @@
       ],
       "tests": "cargo test --lib 301 全过；vue-tsc 0 错；bug-notes BUG-2026-1205-009 已登记",
       "updated_at": "2026-12-05T23:30:00+08:00"
+    },
+    {
+      "id": "FEAT-239",
+      "name": "扫描分组工具逐张识别清单 + 智慧相册多选导出（复制地址 / 导出到文件夹）",
+      "status": "done",
+      "date": "2026-12-07",
+      "module": "src/utils/scanManifest.ts、src/components/scan/ScanManifestTable.vue、src/utils/clipboard.ts、src/composables/usePhotoExport.ts、src/views/TestScan.vue、src/components/PersonGallery.vue、CategoryGallery.vue、LocationGallery.vue、PhotoGrid.vue",
+      "purpose": "用户提两个需求：1) 扫描分组工具最后要显示逐张的识别清单（照片地址/年份/经纬度/地点/待移动目录）；2) 智慧相册里能多选照片的地方（人物、类型）要支持多选导出 —— 复制选择的地址，或复制到指定文件夹。",
+      "implementation": {
+        "清单逐张化": "右卡「分组结果预览」汇总树换成逐张清单表 ScanManifestTable（新组件）：一行一张照片，列 = 照片地址 / 年份 / 经纬度 / 地点 / 待移动目录；表头 sticky、内部滚动；地点 chip 筛选（可点读数，mono tabular-nums）；兜底值（未知年份/无地点/无 GPS）虚线斜体弱化，一眼看出是「没识别出来」。旧汇总树与其 CSS（.tree-*）一并删除，不留死样式",
+        "口径与后端对齐": "清单口径集中在 src/utils/scanManifest.ts（纯函数 + 11 条单测），逐字复刻后端 organize_test_photos：无拍摄时间 → 「未知年份」、无地点 → 「无地点」、地点里 Windows 非法字符 /\\:*?\"<>| → 「_」（sanitize_folder 复刻）、分隔符跟随根路径风格。后端口径见 src-tauri/src/test_scan.rs:492-500,577",
+        "口径纠正（前后端原本不一致）": "旧界面写「无拍摄时间的照片留在原目录 · 不移动」，但后端 test_scan.rs:492 对缺 year 的照片照样走 move 分支，落进 {根}/未知年份/{地点}/ —— 界面在许一个后端不兑现的承诺。本版改：清单逐张给出真实去向、读数条「无法归档」→「未知年份」（foot: 无时间信息 · 进「未知年份」文件夹）、organizePreview.movable 从 withTime 改为 total、脚条文案改「全部照片都会被移动」",
+        "清单导出": "「导出预览清单」改为导出逐张 TSV（Tab 分隔 —— 地点本身带逗号与反斜杠，逗号分隔会被引号规则搞乱；Tab 在路径与地点里都不出现，粘进 Excel 直接分列）；带表头 + 扫描元信息（导出时间/扫描目录/分层方式/合计）；走 utils/clipboard.ts 复制到剪贴板（不引入 tauri-plugin-fs，项目既定约束）",
+        "剪贴板收敛": "项目原有四份各写一遍的剪贴板降级实现（ImportErrorsDialog.vue / DataWindowApp.vue / OcrTool.vue / SupportDialog.vue），细节不一致（有的漏 isSecureContext 判定、有的样式不同），表现为「有时能复制有时不能」。收敛到 src/utils/clipboard.ts 的 copyTextToClipboard()：clipboard API 优先（带 isSecureContext 判定）→ textarea+execCommand 降级；四处旧调用点全部回填",
+        "多选导出": "新建 src/composables/usePhotoExport.ts：copyPaths() 把选中路径去重后每行一条复制到剪贴板；exportToFolder() 复用后端 export_photos 命令（原图复制到目标目录，含重名去重 file_1.jpg、同名跳过、生成「导出清单.txt」）。四个入口接入：人物 PersonGallery / 内容分类 CategoryGallery / 地点 LocationGallery 三处多选条加「📋 复制地址」+「📁 导出到文件夹」；相册页 PhotoGrid 已有「导出选中…」，只补「📋 复制地址」保持措辞一致",
+        "依赖零新增": "不引入 tauri-plugin-fs（写文件需新依赖，项目既定约束 C4）；「复制到文件夹」走既有 export_photos 命令，不新写后端 fs copy"
+      },
+      "keywords": [
+        "识别清单",
+        "逐张清单",
+        "待移动目录",
+        "未知年份",
+        "口径对齐后端",
+        "sanitize_folder",
+        "多选导出",
+        "复制地址",
+        "导出到文件夹",
+        "export_photos",
+        "剪贴板收敛",
+        "TSV"
+      ],
+      "tests": "node --test src/utils/scanManifest.test.ts 11 过（消毒/坐标/兜底/相对路径/POSIX/统计/TSV）；npm test 431 全过；vue-tsc 0 错；vite build 成功；cargo test --lib 301 全过（前端改动，后端无变更）",
+      "updated_at": "2026-12-07T22:50:00+08:00"
     }
   ],
-  "updated": "2026-12-04T17:30:00.000+00:00"
+  "updated": "2026-12-07T14:50:00.000+00:00"
 }

@@ -15,15 +15,21 @@
  *   ② **多线程 + 可调核数**：扫描走 rayon 线程池并行（`scan_test_photos_cancellable`），
  *      线程数在「⚙ 性能设置」里可调，并支持**按当前相册实测推荐最优值**。
  *
+ * FEAT-239 改版（识别清单逐张化）：
+ *   · 右侧「分组结果预览」汇总树换成**逐张识别清单表**：一行一张照片，
+ *     列出照片地址 / 年份 / 经纬度 / 地点 / 待移动目录；地点可按 chip 筛选；
+ *   · 口径纠正：没有拍摄时间的照片**照样会被移动**（进 `未知年份/`），
+ *     旧界面写的「留在原目录 · 不移动」与后端实际行为不符（后端 test_scan.rs:492）；
+ *   · 清单口径集中在 `utils/scanManifest.ts`（有单测钉住），与后端
+ *     `organize_test_photos` 逐字一致（未知年份 / 无地点 / 非法字符替换）；
+ *   · 「导出预览清单」改为导出逐张 TSV（Tab 分隔，可直接贴进 Excel）。
+ *
  * FEAT-SCAN-2026-12 改版（按 redesign-2026-12/scan-tool-mockup 效果图）：
  *   · 引导压缩成一行步骤条；主操作与规则控件合并进「分组规则」卡的行式控件
  *     （rule-row：目录 / 递归 / 预览方式 / 目录名 / 冲突处理），脚条按当前步给出
  *     唯一主操作 —— 步骤语义不变，只是从“大卡+分步表单”折成“规则表+上下文脚条”；
- *   · 右侧新增「分组结果预览」树：年份 → 地点两级，无时间的照片单列红色「未分类」
- *     档（留在原地，绝不移动）；「导出预览清单」复制到剪贴板（项目未装 fs 插件，
- *     不引入新依赖，见约束 C4）；
  *   · 读数条按效果图五格重映射：待分组 / 已识别时间 / 已识别 GPS / 将建文件夹 /
- *     无法归档（alert）；
+ *     未知年份（alert）；
  *   · 保留：后台任务卡（FEAT-064）、组织移动报告、扫描结果明细表（收进可折叠卡）、
  *     性能设置弹窗、两种空态。
  */
@@ -42,8 +48,11 @@ import EmptyState from "../components/EmptyState.vue";
 import PhotoLightbox from "../components/PhotoLightbox.vue";
 import PhotoZoomBar from "../components/PhotoZoomBar.vue";
 import ScanShell from "../components/scan/ScanShell.vue";
+import ScanManifestTable from "../components/scan/ScanManifestTable.vue";
 import ReadoutStrip, { type ReadoutItem } from "../components/ui/ReadoutStrip.vue";
 import { scanModuleTabs } from "../utils/scanModuleTabs";
+import { buildManifestRows, manifestStats, toManifestTsv } from "../utils/scanManifest";
+import { copyTextToClipboard } from "../utils/clipboard";
 const notify = useNotify();
 const task = useScanTaskStore();
 const router = useRouter();
@@ -517,126 +526,68 @@ function fmtTime(p: TestPhoto): string {
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
-   分组结果预览树（FEAT-SCAN-2026-12）：把「组织移动」将要发生的事先画出来
+   逐张识别清单（FEAT-239）：把「组织移动」将要发生的事**逐张**画出来
    ──────────────────────────────────────────────────────────────────────────
-   左卡是规则，右卡是这套规则**将要创建的文件夹树**：年份 → 地点两级，
-   每行带张数与去向（将移动 / 归入「未知」）。没有拍摄时间的照片进不了
-   {年份} 这一层 —— 单列「未分类」红档，如实告知它们**不会**被移动。
+   旧版是「年份 → 地点」的汇总树（每行一个文件夹 + 张数）。用户要的是
+   另一件事：「这张照片会被移到哪去？」—— 所以清单改成**逐张一行**：
+   照片地址 / 年份 / 经纬度 / 地点 / 待移动目录。
+
+   口径不在这里算，全在 `utils/scanManifest.ts`（那里有单测钉住）——
+   关键是「待移动目录」必须与后端 `organize_test_photos` 逐字一致：
+   无拍摄时间 → `未知年份/`，无地点 → `无地点/`，地点里的 Windows 非法
+   字符 → `_`。
+
+   ⚠️ 口径纠正（旧版界面说错了）：**没有拍摄时间的照片照样会被移动**，
+   进 `{根}/未知年份/{地点}/`（后端 `test_scan.rs:492`）。旧界面写的是
+   「留在原目录 · 不移动」，那是在对用户许一个后端并不兑现的承诺。
    ══════════════════════════════════════════════════════════════════════════ */
 
-/** 预览树里的一个地点行（{年份}/{地点} 的叶子文件夹） */
-interface PreviewPlaceRow {
-  /** 行号（01 起，纯展示序号） */
-  key: string;
-  /** 地点名（未解析到时显示「未识别地点」，实际落入「未知」文件夹） */
-  place: string;
-  /** 该地点的张数 */
-  count: number;
-  /** 是否未识别到地点（去向标注不同） */
-  isUnknown: boolean;
-}
-/** 预览树里的一个年份行 */
-interface PreviewYearRow {
-  year: string;
-  /** 该年份文件夹的完整目标路径（显示用，带尾分隔符） */
-  path: string;
-  count: number;
-  places: PreviewPlaceRow[];
-}
+/** 清单行（已算好去向；口径见 utils/scanManifest.ts） */
+const manifestRows = computed(() => buildManifestRows(dirPath.value, photos.value));
 
-/** 拼目标路径（显示口径；后端按平台实际分隔符创建） */
-function joinTarget(...parts: string[]): string {
-  const base = (dirPath.value || "").replace(/[\\/]+$/, "");
-  return [base, ...parts].filter(Boolean).join("\\");
-}
-
-/** 预览树：有拍摄时间的照片按 年 → 地点 折叠（年倒序，地点按张数降序） */
-const previewTree = computed<PreviewYearRow[]>(() => {
-  const map = new Map<string, Map<string, number>>();
-  for (const p of photos.value) {
-    if (!p.shoot_time) continue;
-    const y = p.year ?? p.shoot_time.slice(0, 4);
-    const raw = (p.place ?? "").trim();
-    const place = raw || "未识别地点";
-    let ys = map.get(y);
-    if (!ys) {
-      ys = new Map();
-      map.set(y, ys);
-    }
-    ys.set(place, (ys.get(place) ?? 0) + 1);
-  }
-  const rows: PreviewYearRow[] = [];
-  for (const [y, ps] of [...map.entries()].sort((a, b) => b[0].localeCompare(a[0], "zh"))) {
-    const places: PreviewPlaceRow[] = [...ps.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .map(([place, count], i) => ({
-        key: String(i + 1).padStart(2, "0"),
-        place,
-        count,
-        isUnknown: place === "未识别地点",
-      }));
-    rows.push({
-      year: y,
-      path: `${joinTarget(y)}\\`,
-      count: places.reduce((n, pl) => n + pl.count, 0),
-      places,
-    });
-  }
-  return rows;
-});
-
-/** 将建文件夹数 = 预览树里全部叶子（年份/地点 组合）之和 */
-const targetFolderCount = computed(() => previewTree.value.reduce((n, y) => n + y.places.length, 0));
-
-/** 无法归档 = 没有拍摄时间、进不了 {年份} 层的照片 */
-const unclassifiedCount = computed(() => stats.value.total - stats.value.withTime);
+/** 清单统计（读数条用；folderCount 含「未知年份」那批，因为后端真的会建那个目录） */
+const manifestStat = computed(() => manifestStats(manifestRows.value, stats.value.total));
 
 /**
- * 导出预览清单 → 复制到剪贴板
+ * 导出识别清单 → 复制到剪贴板（FEAT-239：逐张明细，替掉旧的年份·地点汇总）
  *
  * 为什么是剪贴板而不是「另存 .txt」：项目只装了 dialog 插件（写文件需要
  * tauri-plugin-fs，属新增依赖，确认不引入）。复制后粘贴到任意文本文件即为清单。
+ *
+ * 格式用 TSV（Tab 分隔）：地点里本身带逗号与反斜杠，逗号分隔会被引号规则搞乱；
+ * Tab 在路径与地点里都不会出现，粘进 Excel 直接分列。
  */
 async function exportPreviewList() {
-  if (!photos.value.length) return;
+  if (!manifestRows.value.length) return;
   const s = stats.value;
   const lines: string[] = [
-    "栖影 · 分组预览清单（只读扫描，未移动任何文件）",
+    "栖影 · 扫描识别清单（只读扫描，未移动任何文件）",
     `导出时间：${new Date().toLocaleString("zh-CN", { hour12: false })}`,
     `扫描目录：${dirPath.value || "（未选择）"}`,
     "分层方式：{年份}/{地点} · 冲突处理：同名跳过，不覆盖",
+    `合计 ${s.total} 张 · 将建 ${manifestStat.value.folderCount} 个文件夹 · 全部 ${s.total} 张都会被移动`,
     "",
+    toManifestTsv(manifestRows.value),
   ];
-  for (const yr of previewTree.value) {
-    lines.push(`【${yr.year}】${yr.count} 张 → ${joinTarget(yr.year)}`);
-    for (const pl of yr.places) {
-      const folder = pl.isUnknown ? "未知" : pl.place;
-      lines.push(`  ${pl.place}  ${pl.count} 张 → ${joinTarget(yr.year, folder)}`);
-    }
-  }
-  if (unclassifiedCount.value > 0) {
-    lines.push(`【未分类】${unclassifiedCount.value} 张（无拍摄时间 · 留在原目录）`);
-  }
-  lines.push("", `合计 ${s.total} 张 · 将移动 ${organizePreview.value.movable} 张`);
-  try {
-    await navigator.clipboard.writeText(lines.join("\r\n"));
-    notify.success("预览清单已复制", "已复制到剪贴板，可粘贴到文本文件保存", 4000);
-  } catch {
+  const ok = await copyTextToClipboard(lines.join("\r\n"));
+  if (ok) {
+    notify.success("识别清单已复制", "已复制到剪贴板，可粘贴到文本文件或 Excel 保存", 4000);
+  } else {
     notify.error("复制失败", "剪贴板不可用，请确认窗口处于前台后重试");
   }
 }
 
-/** 读数条（stacked 五格，按效果图重映射）：待分组 / 时间 / GPS / 将建文件夹 / 无法归档 */
+/** 读数条（stacked 五格）：待分组 / 时间 / GPS / 将建文件夹 / 未知年份 */
 const statItems = computed<ReadoutItem[]>(() => {
   const s = stats.value;
-  const noTime = s.total - s.withTime;
+  const m = manifestStat.value;
   return [
     { label: "待分组照片", value: s.total, unit: "张", foot: "所选目录内的图片" },
     {
       label: "已识别时间",
       value: s.withTime,
       unit: "张",
-      foot: noTime > 0 ? `三级兜底提取 · 缺失 ${noTime} 张` : "三级兜底提取拍摄时间",
+      foot: m.unknownYear > 0 ? `三级兜底提取 · 缺失 ${m.unknownYear} 张` : "三级兜底提取拍摄时间",
     },
     {
       label: "已识别 GPS",
@@ -646,16 +597,16 @@ const statItems = computed<ReadoutItem[]>(() => {
     },
     {
       label: "将建文件夹",
-      value: targetFolderCount.value,
+      value: m.folderCount,
       unit: "个",
       foot: "两级 · 年份 / 地点",
     },
     {
-      label: "无法归档",
-      value: noTime,
+      label: "未知年份",
+      value: m.unknownYear,
       unit: "张",
-      foot: "无时间信息 · 留在原地",
-      tone: noTime > 0 ? "alert" : "mute",
+      foot: "无时间信息 · 进「未知年份」文件夹",
+      tone: m.unknownYear > 0 ? "alert" : "mute",
     },
   ];
 });
@@ -786,20 +737,26 @@ const resolveBlockedReason = computed(() => {
   return "";
 });
 
-/** 第 4 步的结果预览：真实分组数 + 会被移动的张数 */
+/**
+ * 第 4 步的结果预览：真实分组数 + 会被移动的张数
+ *
+ * ⚠️ `movable` 是**全部张数**，不是「有拍摄时间的张数」——
+ * 后端 `organize_test_photos` 会把没有拍摄时间的照片也移进 `未知年份/`
+ * （`test_scan.rs:492`）。旧版这里写的是 `withTime`，等于告诉用户
+ * 「有时间的才动」，与后端行为不符；现在统一成「全部都会动」。
+ */
 const organizePreview = computed(() => {
   const groups = groupByTime();
-  const years = groups.length;
   const withTime = stats.value.withTime;
   const noTime = stats.value.total - withTime;
   const places = new Set(
     photos.value.map((p) => p.place).filter((x): x is string => !!x),
   );
   return {
-    years,
+    years: groups.length,
     months: groups.reduce((n, g) => n + g.months.length, 0),
     places: places.size,
-    movable: withTime,
+    movable: stats.value.total,
     noTime,
   };
 });
@@ -1025,8 +982,8 @@ const organizePreview = computed(() => {
                 已扫 <b>{{ stats.total }}</b> 张 · GPS <b>{{ stats.withGps }}</b> 张
               </template>
               <template v-else>
-                <b>{{ previewTree.length }}</b> 个年份 ·
-                <b>{{ targetFolderCount }}</b> 个文件夹 ·
+                <b>{{ manifestStat.yearCount }}</b> 个年份 ·
+                <b>{{ manifestStat.folderCount }}</b> 个文件夹 ·
                 <b>{{ organizePreview.movable }}</b> 张将被移动
               </template>
             </span>
@@ -1079,12 +1036,14 @@ const organizePreview = computed(() => {
           </div>
         </section>
 
-        <!-- 右：分组结果预览（将要创建的文件夹树） -->
-        <section class="dp-card" aria-label="分组结果预览">
+        <!-- 右：逐张识别清单（FEAT-239：每张照片的识别结果 + 待移动目录） -->
+        <section class="dp-card" aria-label="识别清单">
           <div class="dp-card-head">
             <div class="ch-main">
-              <span class="card-title">分组结果预览</span>
-              <span class="card-meta">{{ previewTree.length }} 年 · {{ targetFolderCount }} 个目标文件夹</span>
+              <span class="card-title">识别清单</span>
+              <span class="card-meta">
+                {{ manifestRows.length }} 张 · {{ manifestStat.folderCount }} 个目标文件夹
+              </span>
             </div>
             <div class="ch-side">
               <span v-if="photos.length" class="dp-tag is-on">待确认</span>
@@ -1092,59 +1051,26 @@ const organizePreview = computed(() => {
             </div>
           </div>
 
-          <div v-if="previewTree.length || unclassifiedCount" class="tree">
-            <div v-for="yr in previewTree" :key="yr.year" class="tree-yr">
-              <div class="tree-yr-head">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M3.5 7A2.5 2.5 0 0 1 6 4.5h3.1a2 2 0 0 1 1.6.8l1 1.4H18A2.5 2.5 0 0 1 20.5 9.2V17A2.5 2.5 0 0 1 18 19.5H6A2.5 2.5 0 0 1 3.5 17z" />
-                </svg>
-                <span class="tree-yr-name">{{ yr.year }}</span>
-                <span class="tree-yr-path" :title="yr.path">{{ yr.path }}</span>
-                <span class="dp-tag">{{ yr.count }} 张</span>
-              </div>
-              <div v-for="pl in yr.places" :key="pl.key + pl.place" class="tree-mo">
-                <span class="tkey">{{ pl.key }}</span>
-                <span class="tname" :title="pl.place">{{ pl.place }}</span>
-                <span class="tn">{{ pl.count }}</span>
-                <span class="tstate">{{ pl.isUnknown ? "归入「未知」" : "将移动" }}</span>
-              </div>
-            </div>
-
-            <!-- 无时间的照片进不了 {年份} 层：单列红档，如实告知不会被移动 -->
-            <div v-if="unclassifiedCount" class="tree-yr is-warn">
-              <div class="tree-yr-head">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M12 4.2 21 19.4H3z" />
-                  <path d="M12 9.8v4" />
-                  <path d="M12 16.6h.01" />
-                </svg>
-                <span class="tree-yr-name">未分类</span>
-                <span class="tree-yr-path">留在原目录</span>
-                <span class="dp-tag is-danger">{{ unclassifiedCount }} 张</span>
-              </div>
-              <div class="tree-mo">
-                <span class="tkey">—</span>
-                <span class="tname">无拍摄时间 · 无法分年</span>
-                <span class="tn">{{ unclassifiedCount }}</span>
-                <span class="tstate">不移动</span>
-              </div>
-            </div>
-          </div>
-          <p v-else class="tree-empty">
-            扫描完成后，这里会按「年份 / 地点」列出将要创建的两级文件夹与各文件夹张数。
-          </p>
+          <!-- 清单表：逐张一行（地址 / 年份 / 经纬度 / 地点 / 待移动目录） -->
+          <ScanManifestTable
+            :rows="manifestRows"
+            :root="dirPath"
+            class="manifest-table"
+          />
 
           <div class="foot-bar">
             <span class="foot-read">
-              {{ photos.length ? "预览与实际移动一致 · 移动后原目录将被清空" : "扫描后这里会显示将要创建的文件夹" }}
+              {{
+                photos.length
+                  ? "清单与实际移动一致 · 全部照片都会被移动"
+                  : "扫描后这里会逐张列出识别结果与待移动目录"
+              }}
             </span>
             <span class="foot-sp" />
             <button
               class="dp-mini"
               :disabled="!photos.length"
-              title="复制预览清单到剪贴板（可粘贴到文本文件保存）"
+              title="复制识别清单到剪贴板（可粘贴到文本文件或 Excel 保存）"
               @click="exportPreviewList"
             >
               导出预览清单
@@ -1749,101 +1675,13 @@ const organizePreview = computed(() => {
   height: 14px;
 }
 
-/* ---- 右卡：预览树 ----
-   min-height:96px：矮窗压缩时树至少露出一个年份档，行溢出交给自身滚动。 */
-.tree {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+/* ---- 右卡：识别清单表 ----
+   清单表自带内部滚动（ScanManifestTable 的 .mt-scroll 有 max-height），
+   所以外层只给 flex:1 + min-height，不重复设滚动。 */
+.manifest-table {
   flex: 1;
-  min-height: 96px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-.tree-yr {
-  border-radius: 10px;
-  border: 1px solid var(--rule);
-  background: var(--hover);
-}
-.tree-yr-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
-  border-bottom: 1px solid var(--rule);
-}
-.tree-yr-head svg {
-  width: 12px;
-  height: 12px;
-  flex: none;
-  color: var(--fg-2);
-}
-.tree-yr.is-warn .tree-yr-head svg {
-  color: var(--c-danger);
-}
-.tree-yr-name {
-  font-size: 12.5px;
-  font-weight: 660;
-  white-space: nowrap;
-  color: var(--fg);
-}
-.tree-yr-path {
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 9.5px;
-  color: var(--fg-2);
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  min-height: 220px;
   min-width: 0;
-  flex: 1;
-}
-.tree-mo {
-  display: grid;
-  grid-template-columns: 64px minmax(0, 1fr) 52px 72px;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 10px;
-  font-size: 11.5px;
-  color: var(--fg-2);
-}
-.tree-mo + .tree-mo {
-  border-top: 1px solid var(--rule);
-}
-.tree-mo .tkey {
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 10px;
-  color: var(--fg-2);
-}
-.tree-mo .tname {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.tree-mo .tn {
-  font-variant-numeric: tabular-nums;
-  font-weight: 620;
-  color: var(--fg);
-  text-align: right;
-}
-.tree-mo .tstate {
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 10px;
-  color: var(--fg-2);
-  text-align: right;
-  white-space: nowrap;
-}
-.tree-empty {
-  margin: 0;
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  padding: 24px 10px;
-  font-size: 12px;
-  line-height: 1.8;
-  color: var(--fg-2);
 }
 
 /* ---- 脚条（两卡共用）：读数 + 主操作 ---- */

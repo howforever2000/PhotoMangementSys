@@ -26,6 +26,7 @@ import PhotoDeleteDialog, { type DeleteMode } from "./PhotoDeleteDialog.vue";
 import SelectAllCheckbox from "./SelectAllCheckbox.vue";
 import PhotoZoomBar from "./PhotoZoomBar.vue";
 import { usePhotoActions } from "../composables/usePhotoActions";
+import { usePhotoExport } from "../composables/usePhotoExport";
 import { useRememberedParams } from "../composables/useRememberedParams";
 import type { PhotoMarkState } from "../types/photo";
 
@@ -334,6 +335,11 @@ const ctxMenu = ref<{ x: number; y: number; entries: ContextMenuEntry[] } | null
  * FEAT-095：归档 / 隐藏动作（与 PersonGallery / CategoryGallery 共用同一套语义）
  */
 const photoActions = usePhotoActions();
+
+/**
+ * FEAT-239：多选导出（复制地址清单；「导出选中…」另走本组件自带的 doExport）
+ */
+const photoExport = usePhotoExport();
 
 /** 格子尺寸默认值：既是复位目标，也是「本就不需要复位」的判据 */
 const CELL_SIZE_DEFAULT = 180;
@@ -972,6 +978,13 @@ function onKey(e: KeyboardEvent) {
         <button class="btn" :disabled="!selectedPaths.size || merging" @click="openMerge">合并到相册…</button>
         <button class="btn" :disabled="!selectedPaths.size || busyRating" @click="openRating">打分…</button>
         <button class="btn" :disabled="!selectedPaths.size || exporting" @click="doExport">导出选中…</button>
+        <!-- FEAT-239：复制地址清单（与三个画廊的「📋 复制地址」同一套措辞与实现） -->
+        <button
+          class="btn"
+          :disabled="!selectedPaths.size"
+          :title="selectedPaths.size ? `复制这 ${selectedPaths.size} 张的照片地址到剪贴板` : '请先勾选照片'"
+          @click="photoExport.copyPaths([...selectedPaths])"
+        >📋 复制地址</button>
         <!-- FEAT-187：选中照片一起送进创意工坊（与单张入口同一份编排） -->
         <button
           class="btn"

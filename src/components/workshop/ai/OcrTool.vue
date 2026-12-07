@@ -15,6 +15,7 @@ import { useAiStudioStore } from "../../../stores/aiStudio";
 import { useContentStore } from "../../../stores/content";
 import { useNotify } from "../../../composables/useNotify";
 import { dirName, joinPath } from "../../../utils/pathParts";
+import { copyTextToClipboard } from "../../../utils/clipboard";
 import OutputDirField from "./OutputDirField.vue";
 import LocalModelHint from "./LocalModelHint.vue";
 import AiResultPanel from "./AiResultPanel.vue";
@@ -93,33 +94,11 @@ async function onCancel() {
   if (id) await store.cancel(id);
 }
 
-/** 复制识别全文：clipboard API 优先，非安全上下文回落 textarea execCommand（先例 ImportErrorsDialog） */
+/** 复制识别全文：统一走 utils/clipboard（clipboard API 优先，非安全上下文回落 textarea） */
 async function copyText() {
   const text = lastText.value;
   if (!text) return;
-  let ok = false;
-  if (navigator.clipboard && window.isSecureContext) {
-    try {
-      await navigator.clipboard.writeText(text);
-      ok = true;
-    } catch {
-      ok = false;
-    }
-  }
-  if (!ok) {
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    ta.style.position = "fixed";
-    ta.style.opacity = "0";
-    document.body.appendChild(ta);
-    ta.select();
-    try {
-      ok = document.execCommand("copy");
-    } catch {
-      ok = false;
-    }
-    document.body.removeChild(ta);
-  }
+  const ok = await copyTextToClipboard(text);
   if (ok) {
     notify.success("已复制", "识别文本已复制到剪贴板");
   } else {

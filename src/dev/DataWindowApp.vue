@@ -14,6 +14,7 @@
  */
 import { computed, onMounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+import { copyTextToClipboard } from "../utils/clipboard";
 
 /** 一条运行态路径（对应 Rust devdata::PathEntry） */
 interface PathEntry {
@@ -121,21 +122,8 @@ function fmtNum(n: number): string {
 }
 
 async function copyText(text: string, what: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    // WebView2 下 clipboard 偶发不可用（非安全上下文/焦点问题）：退回到临时 textarea
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    ta.style.cssText = "position:fixed;opacity:0";
-    document.body.appendChild(ta);
-    ta.select();
-    try {
-      document.execCommand("copy");
-    } finally {
-      document.body.removeChild(ta);
-    }
-  }
+  // FEAT-239：统一走 utils/clipboard（clipboard API → textarea execCommand 降级）
+  await copyTextToClipboard(text);
   notice.value = `已复制${what}`;
   window.setTimeout(() => (notice.value = ""), 1500);
 }

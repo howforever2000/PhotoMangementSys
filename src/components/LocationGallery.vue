@@ -23,6 +23,7 @@ import SelectAllCheckbox from "./SelectAllCheckbox.vue";
 import LocationMap from "./ui/LocationMap.vue";
 import StatBand, { type StatItem } from "./ui/StatBand.vue";
 import { usePhotoActions } from "../composables/usePhotoActions";
+import { usePhotoExport } from "../composables/usePhotoExport";
 import { trace } from "../utils/trace";
 import type { ContentSearchHit, LocationGroupRow } from "../types/content";
 
@@ -282,6 +283,8 @@ const selected = ref<Set<string>>(new Set());
 const modeDialogPaths = ref<string[] | null>(null);
 /** FEAT-095：归档 / 隐藏（与全站共用同一套语义） */
 const photoActions = usePhotoActions();
+/** FEAT-239：多选导出（复制地址 / 导出原图到指定文件夹） */
+const photoExport = usePhotoExport();
 
 const ctxTarget = ref<{ x: number; y: number; paths: string[] } | null>(null);
 
@@ -566,6 +569,19 @@ onBeforeUnmount(() => {
             :title="selected.size ? `把选中的 ${selected.size} 张送到创意工坊` : '请先勾选照片'"
             @click="photoActions.openInWorkshop([...selected])"
           >🧰 创意工坊（{{ selected.size }}）</button>
+          <!-- FEAT-239：多选导出 —— 复制地址清单 / 复制原图到指定文件夹 -->
+          <button
+            class="btn"
+            :disabled="!selected.size"
+            :title="selected.size ? `复制这 ${selected.size} 张的照片地址到剪贴板` : '请先勾选照片'"
+            @click="photoExport.copyPaths([...selected])"
+          >📋 复制地址</button>
+          <button
+            class="btn"
+            :disabled="!selected.size || photoExport.busy.value"
+            :title="selected.size ? `把这 ${selected.size} 张的原图复制到指定文件夹` : '请先勾选照片'"
+            @click="photoExport.exportToFolder([...selected])"
+          >📁 导出到文件夹</button>
           <button class="btn btn-danger" :disabled="!selected.size" @click="openModeDialog([...selected])">
             🗑 删除选中（{{ selected.size }}）
           </button>

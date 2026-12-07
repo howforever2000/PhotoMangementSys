@@ -18,6 +18,7 @@
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useThemeStore } from "../stores/theme";
+import { copyTextToClipboard } from "../utils/clipboard";
 import type { ImportResult } from "../stores/album";
 
 interface ParsedError {
@@ -194,17 +195,8 @@ function reimport() {
 /** 复制单条错误到剪贴板（便于贴到 issue / 工单） */
 async function copyOne(e: ParsedError) {
   const text = `${e.folder}: ${e.message}`;
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    // 旧 WebView 可能无 clipboard：降级用 textarea execCommand
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    document.body.appendChild(ta);
-    ta.select();
-    try { document.execCommand("copy"); } catch { /* ignore */ }
-    document.body.removeChild(ta);
-  }
+  // FEAT-239：统一走 utils/clipboard（clipboard API → textarea execCommand 降级）
+  await copyTextToClipboard(text);
 }
 
 /* ---- 主题 & 弹层行为 ---- */

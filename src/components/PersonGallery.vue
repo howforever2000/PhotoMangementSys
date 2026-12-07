@@ -28,6 +28,7 @@ import SelectAllCheckbox from "./SelectAllCheckbox.vue";
 import { useAlbumStore } from "../stores/album";
 import { useThemeStore } from "../stores/theme";
 import { usePhotoActions } from "../composables/usePhotoActions";
+import { usePhotoExport } from "../composables/usePhotoExport";
 import { useRememberedParams } from "../composables/useRememberedParams";
 import type { PhotoMarkState } from "../types/photo";
 
@@ -418,6 +419,8 @@ const modeDialogPaths = ref<string[] | null>(null);
 const deleting = ref(false);
 /** FEAT-095：归档 / 隐藏动作（与全站共用同一套语义） */
 const photoActions = usePhotoActions();
+/** FEAT-239：多选导出（复制地址 / 导出原图到指定文件夹） */
+const photoExport = usePhotoExport();
 
 /** 后端 `FaceMoveOutcome` 的前端投影（只取提示需要的字段） */
 interface FaceMoveOutcome {
@@ -940,6 +943,19 @@ const vFocus: Directive<HTMLElement> = {
             :title="selected.size ? `把选中的 ${selected.size} 张送到创意工坊` : '请先勾选照片'"
             @click="photoActions.openInWorkshop([...selected])"
           >🧰 工坊（{{ selected.size }}）</button>
+          <!-- FEAT-239：多选导出 —— 复制地址清单 / 复制原图到指定文件夹 -->
+          <button
+            class="mini-btn"
+            :disabled="!selected.size"
+            :title="selected.size ? `复制这 ${selected.size} 张的照片地址到剪贴板` : '请先勾选照片'"
+            @click="photoExport.copyPaths([...selected])"
+          >📋 复制地址</button>
+          <button
+            class="mini-btn"
+            :disabled="!selected.size || photoExport.busy.value"
+            :title="selected.size ? `把这 ${selected.size} 张的原图复制到指定文件夹` : '请先勾选照片'"
+            @click="photoExport.exportToFolder([...selected])"
+          >📁 导出到文件夹</button>
           <button class="mini-btn danger" :disabled="!selected.size || deleting" @click="openDeleteDialog">
             🗑 删除选中（{{ selected.size }}）
           </button>
