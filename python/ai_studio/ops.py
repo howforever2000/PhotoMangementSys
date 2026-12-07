@@ -156,7 +156,7 @@ def op_local_film(
     引擎分支统一在 `film_render.apply`，与批量工作流 `workflows/film_sim` 同一份像素实现，
     避免「预览一个样、出片另一个样」。
     """
-    style_id = str(params.get("style") or params.get("lut") or "provia")
+    style_id = str(params.get("style") or params.get("lut") or "provia_base")
     engine, _recipe = film_styles.resolve(style_id, str(params.get("engine") or "auto"))
 
     lut_path = None

@@ -59,8 +59,11 @@ export const TOOL_PARAMS_VERSION = 1;
 export const REMEMBERED_FIELDS: Record<string, readonly string[]> = {
   /** 自动调色：只记力度（风格档不记） */
   auto_grade: ["strength"],
-  /** 胶片模拟：两条强度线 + 颗粒/暗角 + 胶片档与调色档（用户明确要记风格档） */
-  film_sim: ["lut", "strength", "look", "grade", "gradeStrength", "grain", "vignette"],
+  /**
+   * 胶片模拟：只记风格档与强度（2026-12-07 起界面只有这两项 ——
+   * 风格内部的风味参数全部收回后端，不再有 look/grade/颗粒/暗角滑条）
+   */
+  film_sim: ["lut", "strength"],
   /** 参考图调色：只记强度（保护肤色开关按「肤色不记」的口径排除） */
   color_transfer: ["strength"],
   /** 人像形变：瘦脸 / 大眼 / 眼睛提亮 / 鼻翼收窄 —— 用户点名要记 */

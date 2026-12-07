@@ -195,20 +195,47 @@ test("双向值域：自然饱和度默认滑杆在中间 50，左右对称映�
   const s = defaultStep("local_vibrance");
   assert.equal(sliderOf(s, "vibrance"), 50, "默认 0 必须落在滑条中间，不是最左");
   assert.equal(applySlider(s, "vibrance", 50).vibrance, 0, "滑条 50 = 不做");
-  assert.equal(applySlider(s, "vibrance", 100).vibrance, 0.25, "最右 = +0.25 提升");
-  assert.equal(applySlider(s, "vibrance", 0).vibrance, -0.25, "最左 = -0.25 收敛");
+  assert.equal(applySlider(s, "vibrance", 100).vibrance, 0.6, "最右 = +0.6 提升");
+  assert.equal(applySlider(s, "vibrance", 0).vibrance, -0.6, "最左 = -0.6 收敛");
+});
+
+test("独立饱和度同样双向，默认滑杆在中间 50", () => {
+  const s = defaultStep("local_vibrance");
+  assert.equal(sliderOf(s, "saturation"), 50, "默认 0 必须落在滑条中间");
+  assert.equal(applySlider(s, "saturation", 50).saturation, 0);
+  assert.equal(applySlider(s, "saturation", 100).saturation, 0.4);
+  assert.equal(applySlider(s, "saturation", 0).saturation, -0.4);
 });
 
 test("枚举参数带中文标签（复用 aiPresets / LUT 表）", () => {
   const film = defaultStep("local_film");
-  assert.equal(enumText(film, "lut"), "标准彩负");
+  assert.equal(enumText(film, "lut"), "富士自然");
   const views = paramViews(film);
   const lut = views.find((v) => v.key === "lut");
   assert.equal(lut?.kind, "select");
-  assert.ok((lut?.options.length ?? 0) >= 7);
+  // 只给新版 5 套自适应风格；老 .cube 风格不再进下拉
+  assert.equal(lut?.options.length, 5);
+  assert.ok(lut?.options.every((o) => !["provia", "velvia", "astia"].includes(o.value)));
+  // 主名是最易懂的中文，不出现 Provia / Portra / CLASSIC CHROME 这类缩写
+  assert.ok(lut?.options.every((o) => !/Provia|Portra|CLASSIC|NC|CC/.test(o.label)));
 
   const grade = defaultStep("auto_grade");
   assert.equal(enumText(grade, "style"), "自然");
+});
+
+test("老链条里的下架风格 id 仍有「旧版」占位，不会显示成空白", () => {
+  const film = defaultStep("local_film");
+  film.params.lut = "velvia";
+  const lut = paramViews(film).find((v) => v.key === "lut");
+  assert.equal(lut?.value, "velvia");
+  assert.equal(lut?.options[0].value, "velvia");
+  assert.ok(lut?.options[0].label.includes("旧版"));
+});
+
+test("胶片步骤只暴露风格与强度（风味细节收回后端）", () => {
+  const film = defaultStep("local_film");
+  const keys = paramViews(film).map((v) => v.key);
+  assert.deepEqual(keys.sort(), ["lut", "strength"]);
 });
 
 test("云端算子的枚举也有中文标签（美颜 / 滤镜迁移 / 云端超分）", () => {
@@ -224,7 +251,7 @@ test("云端算子的枚举也有中文标签（美颜 / 滤镜迁移 / 云端�
 test("步骤摘要先枚举后滑杆，且不超过两项滑杆", () => {
   const film = defaultStep("local_film");
   const s = stepSummary(film);
-  assert.ok(s.startsWith("标准彩负"));
+  assert.ok(s.startsWith("富士自然"));
   assert.ok(s.split("·").length <= 3);
 });
 
@@ -252,8 +279,21 @@ test("从配方起步保留配方参数，不是 catalog 默认值", () => {
     "local_vibrance",
   ]);
   const film = s.find((x) => x.op === "local_film");
-  // recipes.json 里人像配方的胶片强度是 0.22，catalog 默认是 1.0
-  assert.equal(film?.params.strength, 0.22);
+  // recipes.json 里人像配方的胶片强度是 0.3（2026-12-07 换成 portra400 后由 0.22 提到 0.3），
+  // catalog 默认是 1.0
+  assert.equal(film?.params.strength, 0.3);
+  assert.equal(film?.params.lut, "portra400", "人像配方必须用人像专用风格");
+});
+
+test("通透 / 胶片配方带局部层次，且层次排在磨皮之前", () => {
+  for (const id of ["clear", "film"]) {
+    const ops = opsOf(chainFromRecipe(id));
+    assert.ok(ops.includes("local_clarity"), `${id} 缺局部层次`);
+    assert.ok(
+      ops.indexOf("local_clarity") < ops.indexOf("local_vibrance"),
+      `${id} 的局部层次必须排在自然饱和度之前`,
+    );
+  }
 });
 
 test("未知配方 → 空链条", () => {

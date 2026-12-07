@@ -283,12 +283,20 @@ def wb_strength_for(f: dict, cast_stops: float) -> float:
     return float(np.clip(s, 0.0, 0.75))
 
 
-def exposure_for(lin: np.ndarray, f: dict, ev_bias: float = 0.0) -> Tuple[float, dict]:
+def exposure_for(lin: np.ndarray, f: dict, ev_bias: float = 0.0,
+                 norm: float = 0.80) -> Tuple[float, dict]:
+    """自动曝光归一。
+
+    `norm` 是「归一力度」指数：1.0 = 把中灰完全拉到目标值（最像相机测光），
+    0 = 完全不动原图曝光。默认 0.80 是 lab 实测出来的老口径；新版 4 套风格
+    用 0.5 左右 —— 滤镜的职责是给「颜色与反差的风味」，不是替用户重新曝光，
+    归一太狠会把明亮的日光片整体压暗 7%（实测），那不叫自然。
+    """
     y_lin = luma_of(lin)
     p50 = float(np.percentile(y_lin, 50))
     p995 = float(np.percentile(y_lin, 99.5))
     target_mid = TARGET_MID - 0.014 * f["w_sunset"] - 0.010 * f["w_backlit"]
-    s_mid = (target_mid / max(p50, 1e-5)) ** 0.80
+    s_mid = (target_mid / max(p50, 1e-5)) ** float(norm)
     s_mid *= 2.0 ** ev_bias
     s_hi = 0.86 / max(p995, 1e-5)
     scale = min(s_mid, s_hi)
@@ -445,20 +453,15 @@ def _lookup_hue(lut: np.ndarray, h_s: np.ndarray) -> np.ndarray:
     return np.take(lut, idx)
 
 
-def apply_chroma(y: np.ndarray, lin_src: np.ndarray, p: dict, skin_mask) -> np.ndarray:
-    """用「原图彩度 × 风格系数」重建彩度，再按 Lab 色相分区做风格偏移。
+def _chroma_core(y: np.ndarray, lin_src: np.ndarray, p: dict, inner_mask) -> np.ndarray:
+    """`apply_chroma` 的**逐像素内核**：不降采样，输入输出同尺寸。
 
-    与 lab 版同口径，但为速度做了两处工程取舍：
-      1. **半分辨率**：CIELAB 的 a/b 是低频量，在 1/2 图上算「彩度/色相改动量」，
-         再把 RGB 增量放大回全图。明度完全走全图，细节不受影响；
-      2. 源色相直接从**线性光**算 Lab，省一次 encode→decode；指纹式的
-         「分区彩度比」折进这里的 s（按源色相查表），省掉渲染后再做一次 Lab 往返。
+    抽出来的原因：烘 3D LUT 时要在 33³ 的立方体上跑同一条色彩链，而立方体上做
+    `_down2` / `_up2_smooth` 没有意义（会把网格点当邻居混起来）。所以把数学部分
+    与「半分辨率」这个工程取舍解耦，`apply_chroma` 保留原样调用它。
     """
-    h, w = y.shape[:2]
-    y_s = _down2(np.clip(y, 0.0, 1.0))
-    ls_s = _down2(np.clip(lin_src, 0.0, 1.0))
-    lab_o = _rgb01_to_lab(y_s)
-    lab_s = _lin_to_lab(ls_s)
+    lab_o = _rgb01_to_lab(y)
+    lab_s = _lin_to_lab(lin_src)
 
     a_o, b_o = lab_o[..., 1], lab_o[..., 2]
     a_s, b_s = lab_s[..., 1], lab_s[..., 2]
@@ -477,18 +480,23 @@ def apply_chroma(y: np.ndarray, lin_src: np.ndarray, p: dict, skin_mask) -> np.n
     if chroma_tab:
         s = s * _lookup_hue(_hue_lut(chroma_tab), h_s)
 
-    inner_mask = None
-    if skin_mask is not None and float(p.get("skin_protect", 0.0)) > 0:
-        inner_mask = _down2(skin_mask)
-        s = s * (1.0 - float(p["skin_protect"]) * inner_mask)
+    sp = float(p.get("skin_protect", 0.0))
+    if inner_mask is not None and sp > 0:
+        # 肤色保护 = 把「风格彩度系数」拉回 **1.0（原图彩度）**，而不是拉向 0。
+        # 旧实现写成 `s * (1 - sp*mask)`：那是在脸上**减饱和**（实测 2383 肤色
+        # 彩度比 0.818），与「保护」正好相反。sp=0.55 时旧式等价于拉向 0.45。
+        k = np.clip(sp * inner_mask, 0.0, 1.0)
+        s = s + (1.0 - s) * k
 
     shift = np.zeros_like(h_o)
     hue_ctrl = p.get("hue_shift")
     if hue_ctrl:
         shift = np.deg2rad(_lookup_hue(_hue_lut(hue_ctrl), h_s)) \
             * float(p.get("hue_strength", 0.0))
-        if inner_mask is not None:
-            shift = shift * (1.0 - 0.8 * inner_mask)
+        if inner_mask is not None and sp > 0:
+            # 色相偏移的压制随 skin_protect 走（0.55 → 0.80，与旧写死的 0.8 等价）
+            damp = float(np.clip(sp * 1.45, 0.0, 0.95))
+            shift = shift * (1.0 - damp * inner_mask)
 
     target = c_s * s
     wgt = smoothstep(c_s, 3.0, 12.0)
@@ -501,9 +509,26 @@ def apply_chroma(y: np.ndarray, lin_src: np.ndarray, p: dict, skin_mask) -> np.n
     lab_new = lab_o.copy()
     lab_new[..., 1] = c_new * np.cos(h_new)
     lab_new[..., 2] = c_new * np.sin(h_new)
-    rgb_new = _lab_to_rgb01(lab_new)
-    delta = rgb_new - y_s
-    return y + _up2_smooth(delta, h, w)
+    return _lab_to_rgb01(lab_new)
+
+
+def apply_chroma(y: np.ndarray, lin_src: np.ndarray, p: dict, skin_mask) -> np.ndarray:
+    """用「原图彩度 × 风格系数」重建彩度，再按 Lab 色相分区做风格偏移。
+
+    与 lab 版同口径，但为速度做了两处工程取舍：
+      1. **半分辨率**：CIELAB 的 a/b 是低频量，在 1/2 图上算「彩度/色相改动量」，
+         再把 RGB 增量放大回全图。明度完全走全图，细节不受影响；
+      2. 源色相直接从**线性光**算 Lab，省一次 encode→decode；指纹式的
+         「分区彩度比」折进这里的 s（按源色相查表），省掉渲染后再做一次 Lab 往返。
+
+    数学部分在 `_chroma_core`，本函数只负责降采样 / 放大。
+    """
+    h, w = y.shape[:2]
+    y_s = _down2(np.clip(y, 0.0, 1.0))
+    ls_s = _down2(np.clip(lin_src, 0.0, 1.0))
+    inner_mask = _down2(skin_mask) if skin_mask is not None else None
+    rgb_new = _chroma_core(y_s, ls_s, p, inner_mask)
+    return y + _up2_smooth(rgb_new - y_s, h, w)
 
 
 def compress_gamut(y: np.ndarray, rounds: int = 10, pull: float = 0.82) -> np.ndarray:
@@ -578,13 +603,41 @@ def adapt_params(recipe: dict, f: dict) -> dict:
     p["grain"] = float(np.clip(
         recipe["grain"] * (1.0 + 0.5 * f["w_night"]) * (1.0 - 0.35 * f["w_bluesky"]), 0.0, 0.12))
     p["sat_hi"] = float(np.clip(recipe["sat_hi"] + 0.20 * f["w_sunset"], 0.2, 0.85))
-    p["skin_protect"] = float(np.clip(0.55 * f["w_skin"], 0.0, 0.55))
+    # 肤色保护：配方自带 skin_protect 时按配方走（只随场景做 ±10% 的微调）。
+    # 旧实现写死 `0.55 * w_skin`，而 w_skin 是**整幅画面的肤色占比**（smoothstep 2%~15%）
+    # —— 小脸（占画面 5%）几乎拿不到保护，人像滤镜最该保护的那类照片反而裸奔。
+    # 保护强度现在由逐像素蒙版承担，画面占比只做微调。
+    #
+    # 微调幅度从 ±25% 收到 ±10%：±25% 时真实照片（脸占 4.3%）只能拿到声明值的 76%，
+    # 复古胶片 nc_neg 实测脸彩度比 0.876 —— 合成人像（脸占大半）测不出这个问题，
+    # 单测全绿但真实小脸仍然被减饱和。收到 ±10% 后小脸至少拿到 90%。
+    if "skin_protect" in recipe:
+        p["skin_protect"] = float(np.clip(
+            float(recipe["skin_protect"]) * (0.90 + 0.10 * f["w_skin"]), 0.0, 0.85))
+    else:
+        p["skin_protect"] = float(np.clip(0.55 * f["w_skin"], 0.0, 0.55))
     p["pivot"] = float(recipe["pivot"])
+
+    # 色彩风格的场景收敛：照片本身越接近无色（黑白 / 极低饱和），越不该硬塞颜色。
+    # `color_look` 声明这套风格「有多依赖照片里已有的颜色」：0 = 不收敛（老配方默认）。
+    color_look = float(recipe.get("color_look", 0.0))
+    if color_look > 0:
+        k = 1.0 - color_look * float(1.0 - smoothstep(np.float32(f["sat_mean"]), 0.04, 0.16))
+        if k < 0.999:
+            p["hue_strength"] = float(p.get("hue_strength", 0.0)) * k
+            if recipe.get("chroma"):
+                p["chroma"] = [(h, 1.0 + (v - 1.0) * k) for h, v in recipe["chroma"]]
+            p["shadow_tint"] = tuple(v * k for v in p["shadow_tint"])
+            p["high_tint"] = tuple(v * k for v in p["high_tint"])
     return p
 
 
-def _skin_mask_from(y: np.ndarray) -> np.ndarray:
-    """显示域判定肤色 → 羽化。只在 w_skin>0 时才走到这里。"""
+def _skin_mask_from(y: np.ndarray, blur: float = 2.0) -> np.ndarray:
+    """显示域判定肤色 → 羽化。只在 w_skin>0 时才走到这里。
+
+    `blur` 是**当前分辨率下**的高斯半径：在 1/4 图上算蒙版时要传 0.5，
+    才能得到与全分辨率 2.0 相同的羽化宽度（4× 降采样后 2.0px ≈ 0.5px）。
+    """
     from PIL import Image, ImageFilter
 
     y8 = luma_of(y)
@@ -592,7 +645,7 @@ def _skin_mask_from(y: np.ndarray) -> np.ndarray:
     cr = 0.5 + 0.713 * (y[..., 0] - y8)
     m = ((y8 > 0.30) & (y8 < 0.85) & (cr > 0.56) & (cr < 0.70) & (cb > 0.40) & (cb < 0.53))
     m8 = (m.astype(np.float32) * 255.0)
-    img = Image.fromarray(m8.astype(np.uint8), mode="L").filter(ImageFilter.GaussianBlur(2.0))
+    img = Image.fromarray(m8.astype(np.uint8), mode="L").filter(ImageFilter.GaussianBlur(blur))
     return np.asarray(img, dtype=np.float32) / 255.0
 
 
@@ -633,10 +686,12 @@ def render(rgb: np.ndarray, recipe: dict, stats: dict, seed: int = 0,
 
     lk = float(look)
     if abs(lk - 1.0) > 1e-3:
-        p["shadow_tint"] = tuple(v * (1.0 + (lk - 1.0) * 2.2) for v in recipe["shadow_tint"])
-        p["high_tint"] = tuple(v * (1.0 + (lk - 1.0) * 2.2) for v in recipe["high_tint"])
+        # 注意是在**已按场景收敛过的 p** 上放大，不是 recipe 原始值 ——
+        # 否则 look != 1.0 时会把 adapt_params 的 color_look 收敛整个抵消掉。
+        p["shadow_tint"] = tuple(v * (1.0 + (lk - 1.0) * 2.2) for v in p["shadow_tint"])
+        p["high_tint"] = tuple(v * (1.0 + (lk - 1.0) * 2.2) for v in p["high_tint"])
         p["hue_strength"] = float(p["hue_strength"] * (1.0 + (lk - 1.0) * 0.8))
-        p["chroma"] = [(h, 1.0 + (v - 1.0) * (1.0 + (lk - 1.0) * 0.9)) for h, v in recipe["chroma"]]
+        p["chroma"] = [(h, 1.0 + (v - 1.0) * (1.0 + (lk - 1.0) * 0.9)) for h, v in p["chroma"]]
         p["s_curve"] = float(np.clip(p["s_curve"] * (1.0 + (lk - 1.0) * 0.14), 1.0, 1.6))
 
     p.setdefault("skin_protect", 0.0)
@@ -645,26 +700,37 @@ def render(rgb: np.ndarray, recipe: dict, stats: dict, seed: int = 0,
     g = 1.0 + (gains - 1.0) * wb_strength
     lin = np.clip(lin * g.astype(np.float32), 0.0, None)
 
-    exp_scale, exp_info = exposure_for(lin, f, float(p.get("ev_bias", 0.0)))
+    exp_scale, exp_info = exposure_for(
+        lin, f, float(p.get("ev_bias", 0.0)), float(p.get("exp_norm", 0.80)))
 
     lin = add_halation(lin, float(p["halation"]))
     y = curve_apply(lin, exp_scale, curve_tables(p))
 
     skin_mask = None
-    if p.get("skin_protect", 0.0) > 0:
+    skin_w = None
+    sp = float(p.get("skin_protect", 0.0))
+    if sp > 0:
         skin_mask = _skin_mask_from(y)
+        # 1 = 全额吃风格，0 = 完全保护。串色与分色调层也按它衰减 ——
+        # 旧实现只在 apply_chroma 里保护肤色，青橙/暖高光这类**分色调**照样染脸。
+        skin_w = (1.0 - np.clip(sp * skin_mask, 0.0, 1.0))[..., None]
 
     y = apply_chroma(y, lin, p, skin_mask)
 
     c = float(p["crosstalk"])
     Mx = np.full((3, 3), c / 2.0, dtype=np.float32)
     np.fill_diagonal(Mx, 1.0 - c)
-    y = y @ Mx.T
+    y_ct = y @ Mx.T
+    y = y_ct if skin_w is None else y + (y_ct - y) * skin_w
 
     l = luma_of(y)[..., None]
     sh = np.array(p["shadow_tint"], dtype=np.float32)
     hi = np.array(p["high_tint"], dtype=np.float32)
-    y = y + sh * ((1.0 - l) ** 2) + hi * (l ** 2)
+    # `(1-l)**2` 与 `l**2` 都换成连乘：numpy 的 `**` 走通用幂函数，全分辨率 float32
+    # 上比 `x*x` 慢得多（实测这段 482ms 里有相当一部分是它）。
+    l2 = l * l
+    tint = sh * (1.0 - 2.0 * l + l2) + hi * l2
+    y = y + (tint if skin_w is None else tint * skin_w)
 
     y = compress_gamut(y)
     y = add_grain(y, float(p["grain"]), seed)

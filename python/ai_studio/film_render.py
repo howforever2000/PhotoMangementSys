@@ -71,7 +71,7 @@ def apply(rgb: np.ndarray, opts: dict, lut_file_path: str | None = None,
       grade_strength 后调强度 0~1.4
       anchor / grain / vignette   与老参数同义
     """
-    style_id = str(opts.get("style") or opts.get("lut") or "provia")
+    style_id = str(opts.get("style") or opts.get("lut") or "provia_base")
     engine, recipe = film_styles.resolve(style_id, str(opts.get("engine") or "auto"))
     look = float(opts.get("look", 1.0) or 1.0)
     strength = float(opts.get("strength", 1.0) if opts.get("strength") is not None else 1.0)

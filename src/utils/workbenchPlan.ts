@@ -209,21 +209,23 @@ export function planRunnable(steps: WbChainStep[]): boolean {
 const RANGE_MAX_RAW = 1;
 
 /**
- * 内置胶片 LUT 的 id → 中文名。
- * 单一真相源：步骤链与单步微调共用这一份；id 与 `python/ai_studio/config.LUTS` 对齐。
+ * 内置胶片风格的 id → 中文名。
+ * 单一真相源：步骤链与单步微调共用这一份；id 与 `python/ai_studio/film_styles.NEW_STYLES` 对齐。
  * `local_film.lut` 在 `op_catalog.json` 里只有 id 枚举、没有中文标签，标签只在前端。
+ *
+ * 只列**新版 5 套自适应风格**：老 .cube 风格（provia / velvia / astia / classic_chrome /
+ * classic_neg / eterna / nostalgic_neg / kodak_2383）仍留在 catalog 的 `values` 里，
+ * 保证老计划 / 老配方 / 历史产物继续可执行，但不再出现在下拉里。
+ *
+ * 命名口径：主名用**最易懂的中文**，品牌 / 型号放 `sub`（副标题）。用户不需要认识
+ * Provia / Portra / CLASSIC CHROME 这些缩写 —— 看到「自然 / 人像 / 青橙 / 纪实 / 复古」就能选。
  */
-const FILM_LUTS: { value: string; label: string }[] = [
-  { value: "provia", label: "标准彩负" },
-  { value: "velvia", label: "艳丽" },
-  { value: "astia", label: "柔和" },
-  { value: "classic_chrome", label: "纪事" },
-  { value: "classic_neg", label: "经典负片" },
-  { value: "eterna", label: "电影" },
-  { value: "nostalgic_neg", label: "怀旧" },
-  // 场景化新增：没有 .cube，走参数化引擎（id 与 film_styles.RECIPES 对齐）
-  { value: "portra400", label: "人像（Portra 400）" },
-  { value: "kodak_2383", label: "电影印片（2383）" },
+const FILM_LUTS: { value: string; label: string; sub: string }[] = [
+  { value: "provia_base", label: "富士自然", sub: "Provia 基准 · 通透耐看" },
+  { value: "portra400", label: "暖调人像", sub: "柯达 Portra 400 · 肤质柔和" },
+  { value: "teal_orange", label: "电影青橙", sub: "红橙 / 绿黄 / 蓝青" },
+  { value: "cc_chrome", label: "经典纪实", sub: "富士 CLASSIC CHROME · 低饱和、硬朗" },
+  { value: "nc_neg", label: "复古胶片", sub: "富士 CLASSIC Neg. · 色彩浓、层次深" },
 ];
 
 /** 枚举标签：复用 aiPresets 的既有表，不另抄一份 */
@@ -297,6 +299,12 @@ export function paramViews(step: WbChainStep): ChainParamView[] {
     if (p.type === "enum") {
       const opts = enumOptions(step.op, key);
       const raw = String(step.params[key] ?? p.default);
+      // 老链条里可能还带着已下架的风格 id（例如 `velvia`）：options 里没有它时
+      // 补一个「旧版」占位，否则 <select> 会显示成空白，用户以为参数丢了。
+      const options =
+        opts.length && !opts.some((o) => o.value === raw)
+          ? [{ value: raw, label: `${raw}（旧版）` }, ...opts]
+          : opts;
       return {
         key,
         label: p.label,
@@ -304,7 +312,7 @@ export function paramViews(step: WbChainStep): ChainParamView[] {
         min: 0,
         max: 100,
         slider: 0,
-        options: opts,
+        options,
         value: raw,
       };
     }

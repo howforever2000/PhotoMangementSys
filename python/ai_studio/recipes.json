@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "note": "懒人配方：一条线性有序的算子列表 + 参数。人工选配方与大模型产出同构，共用 pipeline.execute_plan。optional 步由 ops.local_op_ready 判资源，缺资源只摘该步 + warning，不整单失败。2026-11-17：全配方移除 local_upscale —— 它把 6000 长边先压到 2000 再放大 2 倍，净效果是丢 33% 像素且每张多耗 21 秒（BUG-2026-1117-003）。",
+  "note": "懒人配方：一条线性有序的算子列表 + 参数。人工选配方与大模型产出同构，共用 pipeline.execute_plan。optional 步由 ops.local_op_ready 判资源，缺资源只摘该步 + warning，不整单失败。2026-11-17：全配方移除 local_upscale —— 它把 6000 长边先压到 2000 再放大 2 倍，净效果是丢 33% 像素且每张多耗 21 秒（BUG-2026-1117-003）。2026-12-07：滤镜换成 5 套自适应风格（provia_base 富士自然 / portra400 暖调人像 / teal_orange 电影青橙 / cc_chrome 经典纪实 / nc_neg 复古胶片），老 .cube 风格不再进配方；通透与胶片两条配方加入 local_clarity 补层次（它在磨皮之前跑，毛孔放大交给后续磨皮收掉）。",
   "recipes": [
     {
       "id": "natural",
@@ -25,7 +25,7 @@
     {
       "id": "clear",
       "label": "通透",
-      "desc": "自适应调色打底 + 轻胶片，画面更干净；2026-11-18：降叠加饱和（第二步 astia 的 Δsat 从 +0.035 降到 +0.022），胶片强度 0.45→0.30、调色力度 0.9→0.8；不加 anchor——astia 不抬黑位，anchor 的黑场拉伸反会推高饱和",
+      "desc": "自适应调色打底 + Provia 基准轻胶片 + 局部层次，画面更干净、更有层次；2026-12-07：胶片由老 astia(.cube) 换成 provia_base（参数化、自适应、带肤色保护），并加入 local_clarity 0.35 补中频层次",
       "steps": [
         {
           "op": "auto_grade",
@@ -37,11 +37,14 @@
         {
           "op": "local_film",
           "params": {
-            "lut": "astia",
-            "strength": 0.3,
-            "anchor": 0.0,
-            "grain": 0.0,
-            "vignette": 0.0
+            "lut": "provia_base",
+            "strength": 0.3
+          }
+        },
+        {
+          "op": "local_clarity",
+          "params": {
+            "clarity": 0.35
           }
         },
         {
@@ -55,7 +58,7 @@
     {
       "id": "film",
       "label": "胶片",
-      "desc": "经典负片打底，带一点颗粒与暗角；2026-11-18：加 anchor 0.4 把 LUT 抬起的黑位按比例拉回，修「胶片过后发灰」",
+      "desc": "复古胶片（富士 NC）打底，带一点颗粒与暗角；2026-12-07：由老 classic_neg(.cube) 换成参数化自适应的 nc_neg（色彩浓、影调硬朗、层次深、带肤色保护），加 local_clarity 0.40 补层次",
       "steps": [
         {
           "op": "auto_grade",
@@ -67,11 +70,16 @@
         {
           "op": "local_film",
           "params": {
-            "lut": "classic_neg",
-            "strength": 0.75,
-            "anchor": 0.4,
+            "lut": "nc_neg",
+            "strength": 0.6,
             "grain": 0.12,
             "vignette": 0.15
+          }
+        },
+        {
+          "op": "local_clarity",
+          "params": {
+            "clarity": 0.4
           }
         },
         {
@@ -85,7 +93,7 @@
     {
       "id": "portrait",
       "label": "人像",
-      "desc": "调色 → 轻胶片 → 瘦脸大眼 → 磨皮 → 肤色保真；形变严格先于磨皮，肤色保真以原图肤色为锚放在磨皮后。参数为保守档，用户可在样片上微调",
+      "desc": "调色 → Portra 400 轻胶片 → 瘦脸大眼 → 磨皮 → 肤色保真；形变严格先于磨皮，肤色保真以原图肤色为锚放在磨皮后。2026-12-07：胶片由老 classic_neg(.cube) 换成 portra400（人像专用、带肤色蒙版），强度 0.22→0.30",
       "steps": [
         {
           "op": "auto_grade",
@@ -97,10 +105,8 @@
         {
           "op": "local_film",
           "params": {
-            "lut": "classic_neg",
-            "strength": 0.22,
-            "grain": 0.0,
-            "vignette": 0.0
+            "lut": "portra400",
+            "strength": 0.3
           }
         },
         {

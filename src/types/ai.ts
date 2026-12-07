@@ -162,6 +162,12 @@ export interface LocalModelEntry {
 export interface LocalLutEntry {
   id: string;
   name: string;
+  /**
+   * 副标题：品牌 / 型号 / 一句话性格。
+   * 主名 `name` 是最易懂的中文（富士自然 / 暖调人像 / 电影青橙 / 经典纪实 / 复古胶片），
+   * 用户不需要认识 Provia / Portra / CLASSIC CHROME 这些缩写。老风格没有这个字段。
+   */
+  subtitle?: string;
   file: string;
   exists: boolean;
   /** 默认引擎：lut（老的 .cube） / film（参数化自适应渲染） */
@@ -176,6 +182,11 @@ export interface LocalLutEntry {
   why?: string;
   /** 本次新增（没有对应 .cube） */
   new?: boolean;
+  /**
+   * 已下架的老风格：后端仍然认（历史产物名 / 老配方写死了这些 id），
+   * 但界面不再渲染。`film_styles.catalog()` 给老 .cube 与 kodak_2383 打上这个标记。
+   */
+  legacy?: boolean;
 }
 
 export interface LocalModelsStatus {
