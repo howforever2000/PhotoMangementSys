@@ -11,6 +11,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildFolderTree,
   buildManifestRow,
   buildManifestRows,
   buildTargetDir,
@@ -134,4 +135,55 @@ test("TSV：表头 + 逐张一行，列序与表头一致", () => {
 
 test("TSV：空清单只有表头", () => {
   assert.equal(toManifestTsv([]), MANIFEST_TSV_HEADER.join("\t"));
+});
+
+test("文件夹树：年 → 地点，年份倒序、地点按张数降序", () => {
+  const rows = buildManifestRows("D:\\photos", [
+    photo({ path: "a.jpg", file_name: "a.jpg", year: "2024", place: "达州市" }),
+    photo({ path: "b.jpg", file_name: "b.jpg", year: "2024", place: "达州市" }),
+    photo({ path: "c.jpg", file_name: "c.jpg", year: "2024", place: "成都市" }),
+    photo({ path: "d.jpg", file_name: "d.jpg", year: "2023", place: "绵阳市" }),
+  ]);
+  const tree = buildFolderTree(rows);
+  assert.equal(tree.length, 2);
+  // 年份倒序：2024 在前
+  assert.equal(tree[0].year, "2024");
+  assert.equal(tree[0].count, 3);
+  // 同年内地点按张数降序：达州市 2 在前
+  assert.equal(tree[0].places[0].place, "达州市");
+  assert.equal(tree[0].places[0].count, 2);
+  assert.equal(tree[0].places[1].place, "成都市");
+  assert.equal(tree[0].places[1].count, 1);
+  assert.equal(tree[1].year, "2023");
+});
+
+test("文件夹树：兜底年份排最后，兜底地点有标记", () => {
+  const rows = buildManifestRows("D:\\photos", [
+    photo({ path: "a.jpg", file_name: "a.jpg" }),
+    photo({ path: "b.jpg", file_name: "b.jpg", year: null, shoot_time: null }),
+    photo({ path: "c.jpg", file_name: "c.jpg", place: null }),
+  ]);
+  const tree = buildFolderTree(rows);
+  // 未知年份必须在最后
+  assert.equal(tree[tree.length - 1].year, UNKNOWN_YEAR);
+  assert.equal(tree[tree.length - 1].isUnknown, true);
+  // 未知年份下的地点照常取真值（只是年份兜底，地点没兜底）
+  const unknownYear = tree[tree.length - 1];
+  assert.equal(unknownYear.places[0].place, "四川省 · 达州市");
+  assert.equal(unknownYear.places[0].isUnknown, false);
+  // 正常年份下的兜底地点（无地点）才有 isUnknown 标记
+  const normal = tree.find((t) => !t.isUnknown)!;
+  const noPlace = normal.places.find((p) => p.isUnknown)!;
+  assert.equal(noPlace.place, UNKNOWN_PLACE);
+});
+
+test("文件夹树的路径与清单行的待移动目录一致（同源，不会打架）", () => {
+  const rows = buildManifestRows("D:\\photos", [photo()]);
+  const tree = buildFolderTree(rows);
+  assert.equal(tree[0].path, rows[0].targetAbs);
+  assert.equal(tree[0].places[0].path, rows[0].targetAbs);
+});
+
+test("文件夹树：空清单得到空树", () => {
+  assert.deepEqual(buildFolderTree([]), []);
 });

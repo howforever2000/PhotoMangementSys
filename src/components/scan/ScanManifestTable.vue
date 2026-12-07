@@ -218,6 +218,12 @@ function togglePlace(key: string) {
   background: color-mix(in srgb, var(--fg) 5%, transparent);
   color: var(--fg);
 }
+/* 上千行（真实相册 4672 张）：视口外的行跳过布局与绘制。
+   与本页照片卡片墙（JunkPanel / .ph-card）同款参数 —— 表格行高固定 32px。 */
+.mt-table tbody tr {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 32px;
+}
 /* 兜底值（未知年份 / 无地点 / 无 GPS）：虚线框 + 弱化，一眼看出是「没识别出来」 */
 .mt-table td.is-fallback {
   color: var(--fg-2);

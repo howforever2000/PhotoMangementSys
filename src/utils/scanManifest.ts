@@ -204,3 +204,81 @@ export function toManifestTsv(rows: ManifestRow[]): string {
   }
   return lines.join("\r\n");
 }
+
+/* ══════════════════════════════════════════════════════════════════════════
+   文件夹树（最终会创建哪些文件夹）
+   ══════════════════════════════════════════════════════════════════════════ */
+
+/** 树里的一个地点叶子（一个待创建文件夹） */
+export interface FolderTreePlace {
+  /** 地点名（无地点时是「无地点」） */
+  place: string;
+  /** 该文件夹的照片张数 */
+  count: number;
+  /** 是否是兜底地点（没解析出地名） */
+  isUnknown: boolean;
+  /** 该文件夹的完整路径 */
+  path: string;
+}
+
+/** 树里的一个年份节点（{年份} 这一层） */
+export interface FolderTreeYear {
+  /** 年份（无拍摄时间时是「未知年份」） */
+  year: string;
+  /** 是否是兜底年份（没有拍摄时间） */
+  isUnknown: boolean;
+  /** 该年份下的总张数 */
+  count: number;
+  /** 该年份的文件夹绝对路径 */
+  path: string;
+  /** 各地点（按张数降序） */
+  places: FolderTreePlace[];
+}
+
+/**
+ * 清单行 → 文件夹树（年 → 地点）
+ *
+ * 树是从**清单行**推出来的，不是另算一遍 —— 这样「清单里写的待移动目录」
+ * 与「树里画的文件夹」必然一致，不会出现两处口径打架。
+ *
+ * 排序：年份倒序（新的在前）；同年内地点按张数降序，同张数按名称。
+ */
+export function buildFolderTree(rows: ManifestRow[]): FolderTreeYear[] {
+  const years = new Map<string, { isUnknown: boolean; path: string; places: Map<string, { count: number; isUnknown: boolean; path: string }> }>();
+  for (const r of rows) {
+    let y = years.get(r.year);
+    if (!y) {
+      y = { isUnknown: r.yearUnknown, path: r.targetAbs, places: new Map() };
+      years.set(r.year, y);
+    }
+    let p = y.places.get(r.place);
+    if (!p) {
+      p = { count: 0, isUnknown: r.placeUnknown, path: r.targetAbs };
+      y.places.set(r.place, p);
+    }
+    p.count += 1;
+  }
+  return [...years.entries()]
+    .map(([year, y]) => {
+      const places = [...y.places.entries()]
+        .map(([place, p]) => ({
+          place,
+          count: p.count,
+          isUnknown: p.isUnknown,
+          path: p.path,
+        }))
+        .sort((a, b) => b.count - a.count || a.place.localeCompare(b.place, "zh"));
+      return {
+        year,
+        isUnknown: y.isUnknown,
+        count: places.reduce((n, pl) => n + pl.count, 0),
+        path: y.path,
+        places,
+      };
+    })
+    .sort((a, b) => {
+      // 兜底年份（未知年份）永远排最后 —— 它是兜底档，不是正常年份
+      if (a.isUnknown !== b.isUnknown) return a.isUnknown ? 1 : -1;
+      return b.year.localeCompare(a.year, "zh");
+    });
+}

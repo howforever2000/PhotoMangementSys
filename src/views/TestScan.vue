@@ -49,9 +49,10 @@ import PhotoLightbox from "../components/PhotoLightbox.vue";
 import PhotoZoomBar from "../components/PhotoZoomBar.vue";
 import ScanShell from "../components/scan/ScanShell.vue";
 import ScanManifestTable from "../components/scan/ScanManifestTable.vue";
+import ScanFolderTree from "../components/scan/ScanFolderTree.vue";
 import ReadoutStrip, { type ReadoutItem } from "../components/ui/ReadoutStrip.vue";
 import { scanModuleTabs } from "../utils/scanModuleTabs";
-import { buildManifestRows, manifestStats, toManifestTsv } from "../utils/scanManifest";
+import { buildFolderTree, buildManifestRows, manifestStats, toManifestTsv } from "../utils/scanManifest";
 import { copyTextToClipboard } from "../utils/clipboard";
 const notify = useNotify();
 const task = useScanTaskStore();
@@ -549,6 +550,14 @@ const manifestRows = computed(() => buildManifestRows(dirPath.value, photos.valu
 const manifestStat = computed(() => manifestStats(manifestRows.value, stats.value.total));
 
 /**
+ * 文件夹树（年 → 地点）：将要创建的两级文件夹
+ *
+ * 从**清单行**推导而不是另算一遍 —— 这样树里画的文件夹与清单里写的
+ * 「待移动目录」必然一致，两处口径不会打架（见 utils/scanManifest.ts）。
+ */
+const folderTree = computed(() => buildFolderTree(manifestRows.value));
+
+/**
  * 导出识别清单 → 复制到剪贴板（FEAT-239：逐张明细，替掉旧的年份·地点汇总）
  *
  * 为什么是剪贴板而不是「另存 .txt」：项目只装了 dialog 插件（写文件需要
@@ -1036,13 +1045,13 @@ const organizePreview = computed(() => {
           </div>
         </section>
 
-        <!-- 右：逐张识别清单（FEAT-239：每张照片的识别结果 + 待移动目录） -->
-        <section class="dp-card" aria-label="识别清单">
+        <!-- 右：最终文件夹树（将要创建的两级文件夹） -->
+        <section class="dp-card" aria-label="分组结果预览">
           <div class="dp-card-head">
             <div class="ch-main">
-              <span class="card-title">识别清单</span>
+              <span class="card-title">分组结果预览</span>
               <span class="card-meta">
-                {{ manifestRows.length }} 张 · {{ manifestStat.folderCount }} 个目标文件夹
+                {{ folderTree.length }} 年 · {{ manifestStat.folderCount }} 个目标文件夹
               </span>
             </div>
             <div class="ch-side">
@@ -1051,19 +1060,15 @@ const organizePreview = computed(() => {
             </div>
           </div>
 
-          <!-- 清单表：逐张一行（地址 / 年份 / 经纬度 / 地点 / 待移动目录） -->
-          <ScanManifestTable
-            :rows="manifestRows"
-            :root="dirPath"
-            class="manifest-table"
-          />
+          <!-- 文件夹树：年 → 地点两级（从清单行推导，与清单同源） -->
+          <ScanFolderTree :tree="folderTree" class="folder-tree" />
 
           <div class="foot-bar">
             <span class="foot-read">
               {{
                 photos.length
-                  ? "清单与实际移动一致 · 全部照片都会被移动"
-                  : "扫描后这里会逐张列出识别结果与待移动目录"
+                  ? "预览与实际移动一致 · 全部照片都会被移动"
+                  : "扫描后这里会显示将要创建的文件夹"
               }}
             </span>
             <span class="foot-sp" />
@@ -1252,6 +1257,29 @@ const organizePreview = computed(() => {
         </div>
       </div>
 
+      <!-- ⑦ 识别清单（全宽，最末）：逐张一行 —— 地址 / 年份 / 经纬度 / 地点 / 待移动目录。
+           放在最下面是因为它是**核对用**的明细（几千行），不该跟上面的
+           规则卡/文件夹预览/卡片墙抢同一屏空间；用户想核对时往下滚即可。 -->
+      <div v-if="photos.length" class="dp-card manifest-card">
+        <div class="dp-card-head">
+          <div class="ch-main">
+            <span class="card-title">识别清单</span>
+            <span class="card-meta">
+              {{ manifestRows.length }} 张 · 每行一张照片的识别结果与待移动目录
+            </span>
+          </div>
+          <div class="ch-side">
+            <span class="dp-tag is-on">与实际移动一致</span>
+          </div>
+        </div>
+
+        <ScanManifestTable
+          :rows="manifestRows"
+          :root="dirPath"
+          class="manifest-table"
+        />
+      </div>
+
       <!-- ⑥ 空态：未开始 / 扫到 0 张，两种原因文案不同 -->
       <EmptyState
         v-else-if="!running && !error && task.snapshot.status === 'idle'"
@@ -1322,12 +1350,26 @@ const organizePreview = computed(() => {
   }
 }
 
+/* ---- 正文容器 ----
+   ⚠️ **不要写 `flex: 1` + `min-height: 0`**（FEAT-239 修掉的踩坑）：
+   本层是 .scan-body（flex 列 + overflow-y:auto）里的**内容块**。写 flex:1 会让
+   它被压成 .scan-body 的高度，于是里面的卡片（.dp-card 默认 overflow:visible）
+   各自被压扁、内容溢出画到下一张卡上 —— 表现为「分组规则」标题与上方任务卡的
+   「解析地名 完成」叠字、结果卡只有 28px 高却盖住下面的清单卡。
+
+   正确做法：正文块按**自然高度**排版（flex: none），滚动交给 .scan-body。
+   这样每张卡都拿到自己的真实高度，页面自然往下延伸。 */
 .tool-body {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  flex: 1;
+  flex: none;
   min-height: 0;
+}
+
+/* 直接子卡片一律不参与压缩（内容多高卡就多高） */
+.tool-body > .dp-card {
+  flex: none;
 }
 
 /* 空态允许收缩（EmptyState 自带 72px 大 padding，矮窗下不收会把
@@ -1536,15 +1578,15 @@ const organizePreview = computed(() => {
 
 /* ---- ③ 规则 + 预览双栏 ----
    ⚠️ min-height 下限（BUG-2026-1202-003 结论迁移，与 DedupePanel 同款）：
-   本页处在 ScanShell 100vh flex 链上，规则卡 3 个 rule-row + 脚条 ≈ 240px、
-   预览卡头部 + ≥1 个年份档 ≈ 260px；只写 min-height:0 时矮窗会把两卡压塌，
-   rule-row / seg-mini / tree 行以 overflow:visible 画出卡框互相叠压。
+   规则卡 3 个 rule-row + 脚条 ≈ 240px、预览卡头部 + ≥1 个年份档 ≈ 260px；
+   只写 min-height:0 时矮窗会把两卡压塌，rule-row / seg-mini / tree 行以
+   overflow:visible 画出卡框互相叠压。
    空间不足由 .scan-body 出滚动条。 */
 .rule-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
   gap: 12px;
-  flex: 1;
+  flex: none;
   min-height: 340px;
 }
 .rule-row {
@@ -1675,12 +1717,22 @@ const organizePreview = computed(() => {
   height: 14px;
 }
 
-/* ---- 右卡：识别清单表 ----
-   清单表自带内部滚动（ScanManifestTable 的 .mt-scroll 有 max-height），
-   所以外层只给 flex:1 + min-height，不重复设滚动。 */
-.manifest-table {
+/* ---- 右卡：文件夹树 ----
+   树自带内部滚动（.ft-tree overflow-y:auto），外层只给 flex:1 + min-height。 */
+.folder-tree {
   flex: 1;
-  min-height: 220px;
+  min-height: 200px;
+  min-width: 0;
+}
+
+/* ---- 底部：识别清单（全宽卡） ----
+   清单是**核对用**的明细（几千行），放在最下面独占一整行；
+   它自带内部滚动（ScanManifestTable 的 .mt-scroll 有 max-height）。 */
+.manifest-card {
+  flex: none;
+  min-height: 0;
+}
+.manifest-table {
   min-width: 0;
 }
 
