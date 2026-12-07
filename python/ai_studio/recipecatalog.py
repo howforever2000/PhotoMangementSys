@@ -88,7 +88,9 @@ TUNABLE_PARAMS: Dict[str, frozenset] = {
     # 不再进 catalog/白名单，由 SkinParams.from_raw 在单滑条契约下按 brighten 联动推导
     # （白皙侧自然白、黝黑侧晒黑暖调）。显式四键的旧存档由 from_raw 双契约兼容。
     "skin_tone": frozenset({"brighten", "blush"}),
-    "local_vibrance": frozenset({"vibrance"}),
+    "local_vibrance": frozenset({"saturation", "vibrance"}),
+    # 局部层次（2026-12-07）：只有强度一个键；半径/细节带权重/肤色压制都是后端常量。
+    "local_clarity": frozenset({"clarity"}),
 }
 
 

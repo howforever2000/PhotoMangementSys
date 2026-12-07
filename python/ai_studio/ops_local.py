@@ -24,6 +24,7 @@ from PIL import Image
 from . import (
     autograde,
     blemish,
+    clarity,
     colortransfer,
     eyebright,
     faceparse,
@@ -490,12 +491,33 @@ def op_color_transfer(
 def op_local_vibrance(
     img: Image.Image, params: Dict[str, Any], providers: Any, ctx: RunContext = EMPTY_CTX
 ) -> Image.Image:
-    """独立自然饱和度（FEAT-206）：双向微调，0 = 原样通过。见 `autograde.vibrance_adjust`。"""
-    amount = float(params.get("vibrance", 0.0) or 0.0)
-    if abs(amount) < 1e-3:
+    """独立色彩浓度（FEAT-206）：整体饱和度 + 自然饱和度，都是双向，0 = 原样通过。
+
+    见 `autograde.chroma_adjust`。两个旋钮的分工：
+      saturation  整体缩放彩度，淡色艳色一起动（「更浓 / 更淡」）
+      vibrance    按当前彩度给权重，只提淡色、艳色不动（「更通透」）
+    """
+    saturation = float(params.get("saturation", 0.0) or 0.0)
+    vibrance = float(params.get("vibrance", 0.0) or 0.0)
+    if abs(saturation) < 1e-3 and abs(vibrance) < 1e-3:
         return img
     arr = np.asarray(img.convert("RGB"), dtype=np.uint8)
-    return Image.fromarray(autograde.vibrance_adjust(arr, amount))
+    return Image.fromarray(autograde.chroma_adjust(arr, saturation, vibrance))
+
+def op_local_clarity(
+    img: Image.Image, params: Dict[str, Any], providers: Any, ctx: RunContext = EMPTY_CTX
+) -> Image.Image:
+    """局部层次（清晰度）：多尺度局部对比，带暗部/高光/肤色保护。见 `clarity`。
+
+    0 = 原样通过（不做任何数组拷贝）。参数只有 `clarity` 一个强度：半径、两个细节带的
+    权重、肤色压制比例全部是后端常量 —— 属于「风味细节不交给前端调」的同一口径。
+    """
+    strength = float(params.get("clarity", 0.5) or 0.0)
+    if strength <= 1e-3:
+        return img
+    arr = np.asarray(img.convert("RGB"), dtype=np.uint8)
+    return Image.fromarray(clarity.apply_clarity(arr, strength))
+
 
 def _pair_faces(
     faces_cur: list[FaceAnalysis], faces_src: list[FaceAnalysis]
@@ -647,6 +669,7 @@ def op_skin_tone(
 OPS_LOCAL = {
     "auto_grade": op_auto_grade,
     "color_transfer": op_color_transfer,
+    "local_clarity": op_local_clarity,
     "face_reshape": op_face_reshape,
     "skin_smooth": op_skin_smooth,
     "skin_tone": op_skin_tone,
@@ -664,6 +687,7 @@ __all__ = [
     "skin_tone_image",
     "op_auto_grade",
     "op_color_transfer",
+    "op_local_clarity",
     "op_face_reshape",
     "op_skin_smooth",
     "op_skin_tone",

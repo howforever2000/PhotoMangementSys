@@ -81,6 +81,8 @@ a = Analysis(
         'ai_studio.lutcube', 'ai_studio.colortransfer', 'ai_studio.facedetect',
         'ai_studio.localmodels', 'ai_studio.autograde', 'ai_studio.faceparse',
         'ai_studio.skinretouch', 'ai_studio.landmark', 'ai_studio.facewarp',
+        # 局部层次（2026-12-07）：由 ops_local 引入，纯 numpy，显式列出防静态分析漏掉
+        'ai_studio.clarity',
         # FEAT-171：文字提取（纯 numpy det 后处理 + rec CTC 解码），供 ocr 工作流用
         'ai_studio.ocr_engine',
         'ai_studio.workflows.base',

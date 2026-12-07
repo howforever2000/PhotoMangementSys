@@ -431,6 +431,46 @@ def _from_lab(lab: np.ndarray) -> np.ndarray:
     return colortransfer.lab_to_rgb(lab).astype(np.float32) / 255.0
 
 
+# ---------------- 自然饱和度的 LUT 化 ----------------
+_VIBRANCE_LUT_SIZE = 33
+# 低于这个像素数走逐像素直算：33³ 建表约 50ms，小图直算更快且零误差。
+_VIBRANCE_LUT_MIN_PIXELS = 250_000
+# 按 amount 缓存建好的 33³ LUT：批量里每张图都用同一个 amount，不必重复建表。
+_VIBRANCE_LUT_CACHE: dict[tuple[float, float], tuple[np.ndarray, int]] = {}
+_VIBRANCE_LUT_CACHE_MAX = 16
+
+
+def build_vibrance_lut(amount: float, size: int = _VIBRANCE_LUT_SIZE,
+                      saturation: float = 0.0) -> tuple[np.ndarray, int]:
+    """把 `_chroma_lch` 烘成 3D LUT，返回 (lut[n,n,n,3] 轴序 [b,g,r], n)。
+
+    之所以能烘：饱和度/自然饱和度都只依赖**单个颜色**（按彩度给权重、只缩放 C），
+    没有任何空间运算 —— 与 `eval_colors` 同一性质，所以可以照 `build_lut` 的做法预计算。
+    轴序与 `lutcube` / Adobe `.cube` 一致（红变化最快 → 数组轴 [b,g,r]）。
+    """
+    n = int(max(9, min(65, size)))
+    line = np.linspace(0.0, 1.0, n, dtype=np.float32)
+    b, g, r = np.meshgrid(line, line, line, indexing="ij")
+    grid = np.stack([r, g, b], axis=-1).astype(np.float32)
+    return _chroma_lch(grid, float(saturation), float(amount)).astype(np.float32), n
+
+
+def _chroma_lut_cached(saturation: float, amount: float) -> tuple[np.ndarray, int]:
+    key = (round(float(saturation), 4), round(float(amount), 4))
+    hit = _VIBRANCE_LUT_CACHE.get(key)
+    if hit is not None:
+        return hit
+    lut = build_vibrance_lut(key[1], saturation=key[0])
+    if len(_VIBRANCE_LUT_CACHE) >= _VIBRANCE_LUT_CACHE_MAX:
+        _VIBRANCE_LUT_CACHE.pop(next(iter(_VIBRANCE_LUT_CACHE)))
+    _VIBRANCE_LUT_CACHE[key] = lut
+    return lut
+
+
+def _vibrance_lut_cached(amount: float) -> tuple[np.ndarray, int]:
+    return _chroma_lut_cached(0.0, amount)
+
+
 def _saturate_lch(x: np.ndarray, k: float) -> np.ndarray:
     """第 5 步的 LCh 版：彩度乘 k，色相与明度保持；越界部分按 headroom 回收。
 
@@ -444,6 +484,25 @@ def _saturate_lch(x: np.ndarray, k: float) -> np.ndarray:
     out[..., 1] *= eff
     out[..., 2] *= eff
     return _from_lab(out)
+
+
+def _chroma_lch(x: np.ndarray, saturation: float, vibrance: float) -> np.ndarray:
+    """`local_vibrance` 算子的两个旋钮合成一次。
+
+    顺序固定：**先整体饱和度、再自然饱和度**。原因是自然饱和度的权重来自「当前彩度」，
+    整体饱和度先把彩度改掉，之后的权重才反映用户真正看到的颜色 —— 反过来做的话，
+    拉高饱和度会让淡色变成艳色，自然饱和度反而对其失效（权重归零），两个旋钮互相抵消。
+
+    刻意**不做单趟合并**（`(1+s)·(1+v·w)` 之类）：`_chroma_headroom` 在两步之间会变，
+    合并式等于把「先削后提」改成「先提后削」，贴色域边界的颜色结果不同。这里按顺序
+    调两次 `_saturate_lch` / `_vibrance_lch`，语义与单步版本逐位一致。
+    """
+    out = x
+    if abs(saturation) > 1e-6:
+        out = _saturate_lch(out, 1.0 + float(saturation))
+    if abs(vibrance) > 1e-6:
+        out = _vibrance_lch(out, float(vibrance))
+    return out
 
 
 def _vibrance_lch(x: np.ndarray, amount: float) -> np.ndarray:
@@ -574,10 +633,51 @@ def vibrance_adjust(img_u8: np.ndarray, amount: float) -> np.ndarray:
 
     `amount` 双向：>0 提升淡色饱和（自然饱和度语义），<0 收敛，0 = 原样返回
     （不做任何数组拷贝，配方默认值下与旧版逐字节一致）。输入输出都是 uint8 RGB。
+
+    **为什么大图走 LUT**：`_vibrance_lch` 里的 `_chroma_headroom` 要做 6 轮二分，
+    每轮都是一次全图 Lab↔线性转换 —— 实测 24MP 单张 **11.6s**、37.7MP **17.2s**，
+    而它其实只依赖单个颜色（无空间运算），与 `eval_colors` 同一性质，因此可以
+    照 `build_lut` 的做法烘成 33³ LUT 再查表。实测（3 张真实照片）：
+
+        24MP   11.6s → 0.93s      37.7MP  17.2s → 0.52s      24MP  11.2s → 0.35s
+
+    误差（对同一张图与直算逐像素比较）：均值 < 0.8 级、p99.9 ≤ 3 级、最大 6~8 级，
+    超过 4 级的像素占比 ≤ 0.006% —— 与调色链路既有的 LUT 量化误差同一量级
+    （既有单测的口径是均值 < 2 级）。
+    33³ 已经够：65³ 的最大误差没有变小，而建表从 50ms 涨到 400ms。
     """
     amt = float(amount or 0.0)
     if abs(amt) < 1e-3:
         return img_u8
-    x = img_u8.astype(np.float32) / 255.0
-    x = _vibrance_lch(x, amt)
-    return np.clip(x * 255.0 + 0.5, 0, 255).astype(np.uint8)
+    # 小图直算：33³ 建表约 50ms，小图直算更快且零误差。两条路径的差异只在
+    # 上表那点量化误差内（真实照片实测），不影响「淡色多动、艳色少动」的语义。
+    if img_u8.shape[0] * img_u8.shape[1] < _VIBRANCE_LUT_MIN_PIXELS:
+        x = img_u8.astype(np.float32) / 255.0
+        x = _vibrance_lch(x, amt)
+        return np.clip(x * 255.0 + 0.5, 0, 255).astype(np.uint8)
+    from . import lutcube
+
+    return lutcube.apply_cube(img_u8, _vibrance_lut_cached(amt), strength=1.0)
+
+
+def chroma_adjust(img_u8: np.ndarray, saturation: float = 0.0,
+                  vibrance: float = 0.0) -> np.ndarray:
+    """`local_vibrance` 算子的入口：整体饱和度 + 自然饱和度，两个旋钮都双向。
+
+    与 `vibrance_adjust` 的关系：后者是本函数 `saturation=0` 的特例，保留它是为了
+    不动既有调用与单测。两个旋钮都是 0 时**原样返回**（不做数组拷贝）。
+
+    `saturation` 整体缩放彩度（淡色艳色一起动），`vibrance` 按当前彩度给权重
+    （淡色多动、艳色少动）。顺序与理由见 `_chroma_lch`。
+    """
+    sat = float(saturation or 0.0)
+    vib = float(vibrance or 0.0)
+    if abs(sat) < 1e-3 and abs(vib) < 1e-3:
+        return img_u8
+    if img_u8.shape[0] * img_u8.shape[1] < _VIBRANCE_LUT_MIN_PIXELS:
+        x = img_u8.astype(np.float32) / 255.0
+        x = _chroma_lch(x, sat, vib)
+        return np.clip(x * 255.0 + 0.5, 0, 255).astype(np.uint8)
+    from . import lutcube
+
+    return lutcube.apply_cube(img_u8, _chroma_lut_cached(sat, vib), strength=1.0)
