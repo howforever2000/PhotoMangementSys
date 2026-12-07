@@ -875,10 +875,15 @@ const organizePreview = computed(() => {
         任务失败：{{ jobError }}
       </p>
 
-      <!-- ═══ ③ 规则 + 预览 双栏 ════════════════════════════════════════ -->
+      <!-- ═══ ③ 分组规则（置顶横条）+ 分组结果预览（置下全宽） ═══════════════
+           用户反馈：左右双栏在宽屏下右侧被拉得太散、左侧大片留白，
+           而「设置」只有三行控件却占了半屏。改成**上下排布**：
+           设置收成一条横杠置顶（目录 / 递归 / 预览方式并排），
+           下面的文件夹树占满整宽 —— 树的每行本来就是「地名 + 完整路径 + 张数」，
+           宽一点才读得舒服。 -->
       <div class="rule-grid">
-        <!-- 左：分组规则（行式控件 + 按当前步的主操作） -->
-        <section class="dp-card" aria-label="分组规则">
+        <!-- 上：分组规则（横条：一行一件事） -->
+        <section class="dp-card rule-card" aria-label="分组规则">
           <div class="dp-card-head">
             <div class="ch-main">
               <span class="card-title">分组规则</span>
@@ -916,61 +921,62 @@ const organizePreview = computed(() => {
             </div>
           </div>
 
-          <div class="rule-row">
-            <span class="rule-label">扫描目录</span>
-            <input
-              v-model="dirPath"
-              class="rule-input"
-              placeholder="输入文件夹路径，或点右侧选择"
-              :disabled="running"
-              aria-label="要扫描的文件夹路径"
-              @keyup.enter="scanPhotos"
-            />
-            <button
-              class="iconbtn is-bordered"
-              type="button"
-              aria-label="选择文件夹"
-              title="选择文件夹…"
-              :disabled="running"
-              @click="browseDir"
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M3.5 7A2.5 2.5 0 0 1 6 4.5h3.1a2 2 0 0 1 1.6.8l1 1.4H18A2.5 2.5 0 0 1 20.5 9.2V17A2.5 2.5 0 0 1 18 19.5H6A2.5 2.5 0 0 1 3.5 17z" />
-              </svg>
-            </button>
-          </div>
-
-          <div class="rule-row">
-            <span class="rule-label">递归子目录</span>
-            <span class="seg-mini" role="group" aria-label="是否递归子目录">
-              <button type="button" :class="{ 'is-on': recursive }" :disabled="running" @click="recursive = true">开</button>
-              <button type="button" :class="{ 'is-on': !recursive }" :disabled="running" @click="recursive = false">关</button>
-            </span>
-            <span></span>
-          </div>
-
-          <div class="rule-row">
-            <span class="rule-label">预览方式</span>
-            <span class="seg-mini" role="group" aria-label="预览分组方式">
+          <!-- 设置项并排一行（窄窗折行） -->
+          <div class="rule-rows">
+            <div class="rule-row">
+              <span class="rule-label">扫描目录</span>
+              <input
+                v-model="dirPath"
+                class="rule-input"
+                placeholder="输入文件夹路径，或点右侧选择"
+                :disabled="running"
+                aria-label="要扫描的文件夹路径"
+                @keyup.enter="scanPhotos"
+              />
               <button
+                class="iconbtn is-bordered"
                 type="button"
-                :class="{ 'is-on': viewMode === 'time' }"
-                title="同时控制下方「扫描结果明细」的分组方式"
-                @click="viewMode = 'time'"
+                aria-label="选择文件夹"
+                title="选择文件夹…"
+                :disabled="running"
+                @click="browseDir"
               >
-                按时间
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3.5 7A2.5 2.5 0 0 1 6 4.5h3.1a2 2 0 0 1 1.6.8l1 1.4H18A2.5 2.5 0 0 1 20.5 9.2V17A2.5 2.5 0 0 1 18 19.5H6A2.5 2.5 0 0 1 3.5 17z" />
+                </svg>
               </button>
-              <button
-                type="button"
-                :class="{ 'is-on': viewMode === 'place' }"
-                title="同时控制下方「扫描结果明细」的分组方式"
-                @click="viewMode = 'place'"
-              >
-                按地点
-              </button>
-            </span>
-            <span></span>
+            </div>
+
+            <div class="rule-row is-compact">
+              <span class="rule-label">递归子目录</span>
+              <span class="seg-mini" role="group" aria-label="是否递归子目录">
+                <button type="button" :class="{ 'is-on': recursive }" :disabled="running" @click="recursive = true">开</button>
+                <button type="button" :class="{ 'is-on': !recursive }" :disabled="running" @click="recursive = false">关</button>
+              </span>
+            </div>
+
+            <div class="rule-row is-compact">
+              <span class="rule-label">预览方式</span>
+              <span class="seg-mini" role="group" aria-label="预览分组方式">
+                <button
+                  type="button"
+                  :class="{ 'is-on': viewMode === 'time' }"
+                  title="同时控制下方「扫描结果明细」的分组方式"
+                  @click="viewMode = 'time'"
+                >
+                  按时间
+                </button>
+                <button
+                  type="button"
+                  :class="{ 'is-on': viewMode === 'place' }"
+                  title="同时控制下方「扫描结果明细」的分组方式"
+                  @click="viewMode = 'place'"
+                >
+                  按地点
+                </button>
+              </span>
+            </div>
           </div>
 
           <!-- 目录名 / 冲突处理两行静态只读控件已删（用户反馈：没法输入、没啥用）——
@@ -1045,7 +1051,7 @@ const organizePreview = computed(() => {
           </div>
         </section>
 
-        <!-- 右：最终文件夹树（将要创建的两级文件夹） -->
+        <!-- 下：最终文件夹树（将要创建的两级文件夹）—— 全宽 -->
         <section class="dp-card" aria-label="分组结果预览">
           <div class="dp-card-head">
             <div class="ch-main">
@@ -1576,28 +1582,42 @@ const organizePreview = computed(() => {
   color: var(--fg-2);
 }
 
-/* ---- ③ 规则 + 预览双栏 ----
-   ⚠️ min-height 下限（BUG-2026-1202-003 结论迁移，与 DedupePanel 同款）：
-   规则卡 3 个 rule-row + 脚条 ≈ 240px、预览卡头部 + ≥1 个年份档 ≈ 260px；
-   只写 min-height:0 时矮窗会把两卡压塌，rule-row / seg-mini / tree 行以
-   overflow:visible 画出卡框互相叠压。
-   空间不足由 .scan-body 出滚动条。 */
+/* ---- ③ 规则（置顶横条）+ 预览（置下全宽） ----
+   ⚠️ 上下排布，不左右（用户反馈：宽屏下右栏被拉得太散、左侧大片留白，
+   而设置只有三行控件却占了半屏）。
+   规则条本身也别再撑高度：设置项并排一行，窄窗才折行。 */
 .rule-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  display: flex;
+  flex-direction: column;
   gap: 12px;
   flex: none;
-  min-height: 340px;
+}
+
+/* 设置项并排：目录占剩余宽度，两个分段控件按内容宽 */
+.rule-rows {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
 }
 .rule-row {
   display: grid;
   grid-template-columns: 74px minmax(0, 1fr) 28px;
   align-items: center;
   gap: 9px;
-  padding: 6px 0;
+  flex: 1 1 340px;
+  min-width: 0;
+}
+/* 紧凑项（分段控件）：标签 + 控件，按内容宽，不占剩余空间 */
+.rule-row.is-compact {
+  grid-template-columns: auto auto;
+  flex: 0 0 auto;
 }
 .rule-row + .rule-row {
   border-top: 1px solid var(--rule);
+}
+.rule-rows .rule-row + .rule-row {
+  border-top: none;
 }
 .rule-label {
   font-size: 11.5px;
@@ -1717,11 +1737,12 @@ const organizePreview = computed(() => {
   height: 14px;
 }
 
-/* ---- 右卡：文件夹树 ----
-   树自带内部滚动（.ft-tree overflow-y:auto），外层只给 flex:1 + min-height。 */
+/* ---- 文件夹树（置下全宽卡） ----
+   树自带内部滚动（.ft-tree overflow-y:auto），外层只给 flex:1 + min-height。
+   全宽后每行能同时放下「地名 + 完整路径 + 张数」，路径不再被截断。 */
 .folder-tree {
   flex: 1;
-  min-height: 200px;
+  min-height: 320px;
   min-width: 0;
 }
 
@@ -2310,20 +2331,21 @@ const organizePreview = computed(() => {
 }
 
 /* ---- 窄屏 ---- */
-@media (max-width: 1180px) {
-  .rule-grid {
-    grid-template-columns: minmax(0, 1fr);
-    /* 单栏纵向堆叠后内容更高：下限交给自然高度 + 滚动，不再强制撑 */
-    min-height: 0;
-    flex: none;
-  }
-}
 @media (max-width: 900px) {
   .step-title {
     display: none;
   }
-  .rule-row {
+  /* 设置项在窄窗改为整行堆叠（标签在上、控件在下） */
+  .rule-rows {
+    gap: 10px;
+  }
+  .rule-row,
+  .rule-row.is-compact {
     grid-template-columns: 64px minmax(0, 1fr) 28px;
+    flex: 1 1 100%;
+  }
+  .rule-row.is-compact {
+    grid-template-columns: 64px auto;
   }
   .dp-card {
     padding: 12px;
