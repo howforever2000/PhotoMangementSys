@@ -208,7 +208,7 @@ test("白名单字段名必须在默认对象里存在（防字段名漂移）",
     { toolId: "auto_grade", defaults: { strength: 50 } },
     {
       toolId: "film_sim",
-      defaults: { lut: "kodak", strength: 50, look: "classic", grade: "warm", gradeStrength: 50, grain: 10, vignette: 10 },
+      defaults: { lut: "provia_base", strength: 50 },
     },
     { toolId: "color_transfer", defaults: { strength: 50 } },
     { toolId: "face_reshape", defaults: { slim: "0.15", eyes: "0.2", eyeBright: 10, nose: 0 } },

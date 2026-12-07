@@ -251,6 +251,8 @@ describe("样片微调白名单与清单同源（FEAT-186）", () => {
   });
 
   // FEAT-206：独立自然饱和度算子（批量套用「调色完之后/最后一步」）
+  // 2026-12-07：值域由 ±0.25 放宽到 ±0.6 —— 实测 ±0.25 拉到头只有 ΔE 1.7、彩度 +8.9%，
+  // 低于「刚能察觉」的量级，用户拖到底也看不出区别。
   test("local_vibrance：独立算子、双向值域、默认 0（中性）", () => {
     const c = json("python/ai_studio/op_catalog.json");
     const op = c.ops.find((o: { id: string }) => o.id === "local_vibrance");
@@ -259,8 +261,23 @@ describe("样片微调白名单与清单同源（FEAT-186）", () => {
     const v = op.params.vibrance;
     assert.equal(v.type, "range");
     assert.equal(v.default, 0, "默认必须是 0（中性），否则四条配方出图会变");
-    assert.equal(v.min, -0.25, "必须双向值域，中性 0 才能落在滑条中间 50");
-    assert.equal(v.max, 0.25);
+    assert.equal(v.min, -0.6, "必须双向值域，中性 0 才能落在滑条中间 50");
+    assert.equal(v.max, 0.6, "±0.25 时拉到头仅 ΔE 1.7，不足以可见");
+  });
+
+  // 2026-12-07：新增独立「饱和度」旋钮 —— 整体缩放彩度，不分淡艳。
+  // 自然饱和度刻意只动淡色（艳色权重归零），用户想要「整体更浓」时它做不到。
+  // 上限定在 ±0.4：实测 ΔE 5.4 / 彩度 +31%，明显可见；再往上高光截断从 7.9% 涨到
+  // 8.7% 而彩度只多 5pp，收益递减（截断是 `_chroma_headroom` 在色域边界拦住，不是削细节）。
+  test("local_vibrance：带独立饱和度旋钮，同样双向、默认 0", () => {
+    const c = json("python/ai_studio/op_catalog.json");
+    const op = c.ops.find((o: { id: string }) => o.id === "local_vibrance");
+    const s = op?.params?.saturation;
+    assert.ok(s, "缺独立饱和度参数");
+    assert.equal(s.type, "range");
+    assert.equal(s.default, 0, "默认必须是 0（中性），否则四条配方出图会变");
+    assert.equal(s.min, -0.4);
+    assert.equal(s.max, 0.4);
   });
 
   test("四条配方都以 local_vibrance 收尾（调色完之后的最后一步）", () => {

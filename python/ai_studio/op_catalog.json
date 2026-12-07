@@ -63,7 +63,7 @@
   {
    "id": "local_film",
    "label": "胶片模拟",
-   "desc": "7 套内置 .cube LUT + 参数化自适应引擎（含人像 Portra 400 / 电影 2383），可加颗粒与暗角",
+   "desc": "5 套自适应风格（富士自然 / 暖调人像 / 电影青橙 / 经典纪实 CC / 复古胶片 NC）：都按照片自身影调渲染，并带肤色蒙版保护。风格细节全部在后端，界面只给风格与强度",
    "backend": "local",
    "stage": 1,
    "module": "ai_studio.ops",
@@ -71,6 +71,11 @@
     "lut": {
      "type": "enum",
      "values": [
+      "provia_base",
+      "portra400",
+      "teal_orange",
+      "cc_chrome",
+      "nc_neg",
       "provia",
       "velvia",
       "astia",
@@ -78,11 +83,10 @@
       "classic_neg",
       "eterna",
       "nostalgic_neg",
-      "portra400",
       "kodak_2383"
      ],
-     "default": "provia",
-     "label": "胶片"
+     "default": "provia_base",
+     "label": "风格"
     },
     "engine": {
      "type": "enum",
@@ -139,7 +143,8 @@
      "max": 1,
      "default": 0.0,
      "step": 0.05,
-     "label": "黑白场还原"
+     "label": "黑白场还原",
+     "hidden": true
     },
     "grain": {
      "type": "range",
@@ -147,7 +152,8 @@
      "max": 1,
      "default": 0.0,
      "step": 0.05,
-     "label": "颗粒"
+     "label": "颗粒",
+     "hidden": true
     },
     "vignette": {
      "type": "range",
@@ -155,7 +161,8 @@
      "max": 1,
      "default": 0.0,
      "step": 0.05,
-     "label": "暗角"
+     "label": "暗角",
+     "hidden": true
     }
    },
    "requires": {
@@ -166,11 +173,34 @@
    ]
   },
   {
+   "id": "local_clarity",
+   "label": "局部层次",
+   "desc": "多尺度局部对比（清晰度）：该亮的更亮、该暗的更暗，补上全局影调给不了的层次；带暗部兜底、高光收口与肤色压制，不改变整体亮度与色相。0 = 不做",
+   "backend": "local",
+   "stage": 2,
+   "group": "tone",
+   "module": "ai_studio.ops_local",
+   "params": {
+    "clarity": {
+     "type": "range",
+     "min": 0,
+     "max": 1,
+     "default": 0.5,
+     "step": 0.05,
+     "label": "层次"
+    }
+   },
+   "requires": {},
+   "requiresBefore": [
+    "auto_grade"
+   ]
+  },
+  {
    "id": "face_reshape",
    "label": "人像形变",
    "desc": "68 点关键点驱动的瘦脸 + 大眼 + 眼睛提亮 + 鼻翼收窄：局部液化，五官比例不变；瘦脸逐脸按发长收敛（男性约为滑条值的 2/3），大眼与眼睛提亮不分性别；鼻翼收窄（默认 0，不动）只横向压窄鼻翼，不放大也不是鼻梁高度",
    "backend": "local",
-   "stage": 2,
+   "stage": 3,
    "module": "ai_studio.ops_local",
    "params": {
     "slim": {
@@ -221,7 +251,7 @@
    "label": "分区磨皮",
    "desc": "只磨皮肤区，五官与眼饰强制排除；默认先祛痘去红印（按局部偏色/偏暗判别，不吃毛孔），再压高频并回注毛孔质感；形变之后执行才对得上掩码",
    "backend": "local",
-   "stage": 3,
+   "stage": 4,
    "module": "ai_studio.ops_local",
    "params": {
     "strength": {
@@ -256,7 +286,7 @@
    "label": "肤色保真",
    "desc": "以原图肤色为锚，抵消调色/胶片带来的偏色；一个滑条控制白皙↔黝黑——中点 50 为中性，往右自然白（提亮 + 白黄收红 + 彩度往白净收，不是干提曝光也不是更红）带高光保护，往左晒黑暖调带暗部保护。逐像素增量保留面部色相层次，只作用识别出的皮肤区（含鼻部，调色推红的鼻头也会被拉回原图）。逐脸按发长侧重：长发连嫩红一起生效，其余只去掉嫩红、白度照档位（磨皮之后执行可复用其人脸分析，不重复推理）",
    "backend": "local",
-   "stage": 4,
+   "stage": 5,
    "group": "portrait",
    "module": "ai_studio.ops_local",
    "params": {
@@ -293,16 +323,24 @@
   {
    "id": "local_vibrance",
    "label": "自然饱和度",
-   "desc": "独立自然饱和度：淡色多加、艳色少加，负值收敛；放在调色/滤镜之后作最后一步。0 = 不做，滑条中间 50 即中性",
+   "desc": "两个独立的色彩浓度旋钮：饱和度整体缩放彩度（不分淡艳）；自然饱和度只提淡色、艳色不动。都是双向，0 = 不做，滑条中间 50 即中性",
    "backend": "local",
-   "stage": 6,
+   "stage": 7,
    "group": "tone",
    "module": "ai_studio.ops_local",
    "params": {
+    "saturation": {
+     "type": "range",
+     "min": -0.4,
+     "max": 0.4,
+     "default": 0.0,
+     "step": 0.05,
+     "label": "饱和度"
+    },
     "vibrance": {
      "type": "range",
-     "min": -0.25,
-     "max": 0.25,
+     "min": -0.6,
+     "max": 0.6,
      "default": 0.0,
      "step": 0.05,
      "label": "自然饱和度"
@@ -317,7 +355,7 @@
    "desc": "Real-ESRGAN 2×/4×，最贵，放链路最后避免前面都跑在高分辨率上",
    "backend": "local",
    "preview": false,
-   "stage": 5,
+   "stage": 6,
    "module": "ai_studio.ops",
    "params": {
     "scale": {
@@ -594,7 +632,7 @@
   {
    "id": "film_sim",
    "label": "胶片模拟",
-   "desc": "7 套胶片 LUT（默认，行为不变）+ 参数化自适应引擎，新增人像 Portra 400 / 电影 2383（本机、免费）",
+   "desc": "4 套自适应风格：Provia 基准 / NC·CC 自然绿 / Portra 400 人像 / 青橙。都按照片自身影调渲染，带肤色蒙版保护（本机、免费）",
    "icon": "film",
    "runtime": "python",
    "backend": "local",

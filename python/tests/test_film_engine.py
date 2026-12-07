@@ -38,24 +38,48 @@ class TestStyleCatalog(unittest.TestCase):
     def test_old_ids_keep_lut_engine(self):
         for sid in ("provia", "velvia", "classic_chrome", "classic_neg", "eterna"):
             eng, _ = film_styles.resolve(sid, "auto")
-            self.assertEqual(eng, "lut", f"{sid} 默认引擎必须仍是 lut（重合时保留老的）")
+            self.assertEqual(eng, "lut", f"{sid} 默认引擎必须仍是 lut（老行为逐位不变）")
 
     def test_new_ids_are_film_only(self):
-        for sid in ("portra400", "kodak_2383"):
-            self.assertFalse(film_styles.has_lut(sid))
+        for sid in film_styles.NEW_STYLES:
+            self.assertFalse(film_styles.has_lut(sid), f"{sid} 不该有 .cube")
             eng, recipe = film_styles.resolve(sid, "auto")
             self.assertEqual(eng, "film")
             self.assertIn("gamma", recipe)
 
+    def test_new_ids_all_declare_adaptive_keys(self):
+        """新版 5 套必须同时声明肤色保护 / 场景收敛 / 曝光归一力度 —— 少了就是「不自适应」。"""
+        for sid in film_styles.NEW_STYLES:
+            r = film_styles.RECIPES[sid]
+            self.assertGreater(r.get("skin_protect", 0.0), 0.3, f"{sid} 缺肤色保护")
+            self.assertGreater(r.get("color_look", 0.0), 0.0, f"{sid} 缺场景收敛")
+            self.assertLess(r.get("exp_norm", 0.8), 0.8, f"{sid} 曝光归一不该用老口径")
+
+    def test_legacy_ids_still_executable(self):
+        """老 id 一个都不能删：历史产物名与老配方里写死了它们。"""
+        for sid in film_styles.LEGACY_STYLES:
+            self.assertIn(sid, film_styles.RECIPES, f"老风格 {sid} 的配方被删了")
+            eng, _ = film_styles.resolve(sid, "auto")
+            self.assertIn(eng, ("lut", "film"))
+
     def test_lut_engine_on_new_style_raises(self):
         with self.assertRaises(ValueError):
-            film_styles.resolve("portra400", "lut")
+            film_styles.resolve("provia_base", "lut")
 
-    def test_catalog_order_and_flags(self):
+    def test_default_style_is_new_baseline(self):
+        eng, recipe = film_styles.resolve("", "auto")
+        self.assertEqual(eng, "film")
+        self.assertEqual(recipe["name"], film_styles.RECIPES["provia_base"]["name"])
+
+    def test_catalog_new_first_legacy_flagged(self):
         cat = film_styles.catalog()
-        self.assertEqual([c["id"] for c in cat][-2:], ["portra400", "kodak_2383"])
-        self.assertTrue(all(c["hasLut"] for c in cat[:7]))
-        self.assertTrue(all(c["new"] for c in cat[-2:]))
+        ids = [c["id"] for c in cat]
+        n = len(film_styles.NEW_STYLES)
+        self.assertEqual(ids[:n], list(film_styles.NEW_STYLES))
+        self.assertTrue(all(c["new"] and not c["legacy"] for c in cat[:n]))
+        self.assertTrue(all(c["legacy"] for c in cat[n:]))
+        self.assertIn("kodak_2383", ids, "老版 2383 必须仍在清单里（兼容）")
+        self.assertTrue(all(c["hasLut"] for c in cat if c["engine"] == "lut"))
 
 
 class TestLutPathUnchanged(unittest.TestCase):
@@ -73,7 +97,7 @@ class TestLutPathUnchanged(unittest.TestCase):
 class TestFilmOutput(unittest.TestCase):
     def test_clip_budget(self):
         rgb = synth()
-        for sid in ("portra400", "kodak_2383", "provia"):
+        for sid in film_styles.NEW_STYLES + ("kodak_2383", "provia"):
             out, meta = film_render.apply(rgb, {"style": sid, "engine": "film"})
             clip = float((out >= 254).any(axis=2).mean() * 100.0)
             self.assertEqual(meta["engine"], "film")
@@ -98,6 +122,87 @@ class TestFilmOutput(unittest.TestCase):
         o2, _ = film_render.apply(rgb, {"style": "velvia", "engine": "film", "look": 1.4})
         self.assertEqual(o1.shape, o2.shape)
         self.assertGreater(np.abs(o2.astype(np.int16) - o1.astype(np.int16)).mean(), 1.0)
+
+
+class TestAdaptiveContract(unittest.TestCase):
+    """新版 4 套的三条硬约束：脸不变色、无色照片不硬塞颜色、不替用户重新曝光。"""
+
+    @staticmethod
+    def _portrait(h: int = 384, w: int = 512) -> np.ndarray:
+        """一块肤色（YCbCr 落在肤色域内）+ 一块蓝天 + 一块绿地的合成图。"""
+        img = np.zeros((h, w, 3), dtype=np.float32)
+        img[:, :] = [0.55, 0.62, 0.80]              # 蓝天底
+        img[h // 2:, : w // 2] = [0.82, 0.62, 0.50]  # 左下肤色块
+        img[h // 2:, w // 2:] = [0.35, 0.58, 0.28]  # 右下草地
+        img += np.random.default_rng(3).normal(0.0, 0.01, img.shape)
+        return np.clip(img * 255.0 + 0.5, 0, 255).astype(np.uint8)
+
+    @staticmethod
+    def _lab(rgb_u8: np.ndarray) -> np.ndarray:
+        return film_engine._rgb01_to_lab(rgb_u8.astype(np.float32) / 255.0)
+
+    def _skin_region(self, rgb: np.ndarray) -> np.ndarray:
+        m = film_engine._skin_mask_from(rgb.astype(np.float32) / 255.0)
+        return m > 0.5
+
+    def test_skin_chroma_and_hue_are_preserved(self):
+        """脸的彩度比应接近 1、色相偏移应 < 4°（旧实现是在脸上减饱和，2383 实测 0.818）。"""
+        src = self._portrait()
+        m = self._skin_region(src)
+        self.assertGreater(int(m.sum()), 500, "合成图里没认出肤色块，测试无意义")
+        l0 = self._lab(src)
+        for sid in film_styles.NEW_STYLES:
+            out, _ = film_render.apply(src, {"style": sid, "strength": 1.0})
+            l1 = self._lab(out)
+            c0 = np.hypot(l0[..., 1], l0[..., 2])[m]
+            c1 = np.hypot(l1[..., 1], l1[..., 2])[m]
+            h0 = np.degrees(np.arctan2(l0[..., 2], l0[..., 1]))[m]
+            h1 = np.degrees(np.arctan2(l1[..., 2], l1[..., 1]))[m]
+            ratio = float((c1 / np.maximum(c0, 1e-3)).mean())
+            dh = float(np.abs((h1 - h0 + 180.0) % 360.0 - 180.0).mean())
+            self.assertGreater(ratio, 0.92, f"{sid} 脸被减饱和到 {ratio:.3f}")
+            self.assertLess(ratio, 1.12, f"{sid} 脸被加饱和到 {ratio:.3f}")
+            self.assertLess(dh, 4.0, f"{sid} 脸色相偏了 {dh:.2f}°")
+
+    def test_skin_is_protected_more_than_the_rest(self):
+        """同一张图上，脸的色度变化必须明显小于非脸区域 —— 证明蒙版真的在起作用。"""
+        src = self._portrait()
+        m = self._skin_region(src)
+        l0 = self._lab(src)
+        out, _ = film_render.apply(src, {"style": "teal_orange", "strength": 1.0})
+        l1 = self._lab(out)
+        dab = np.hypot(l0[..., 1] - l1[..., 1], l0[..., 2] - l1[..., 2])
+        self.assertLess(float(dab[m].mean()), float(dab[~m].mean()) * 0.6,
+                        "脸的色度变化没有明显小于背景，蒙版没生效")
+
+    def test_near_monochrome_photo_gets_no_colour(self):
+        """近乎无色的照片不该被青橙硬塞颜色（color_look 场景收敛）。"""
+        rng = np.random.default_rng(11)
+        g = np.clip(0.45 + 0.25 * rng.normal(0, 1, (256, 320)), 0.02, 0.98)
+        src = np.clip(np.stack([g, g, g], axis=-1) * 255.0, 0, 255).astype(np.uint8)
+        for sid in film_styles.NEW_STYLES:
+            out, _ = film_render.apply(src, {"style": sid, "strength": 1.0})
+            x = out.astype(np.float32)
+            spread = float((x.max(axis=2) - x.min(axis=2)).mean())
+            self.assertLess(spread, 6.0, f"{sid} 给黑白照片塞了颜色（通道差 {spread:.1f}）")
+
+    def test_bright_photo_is_not_pulled_dark(self):
+        """曝光归一力度降低后，明亮照片的亮度中位数不该被大幅压暗（老口径实测 -10.7 级）。"""
+        src = self._portrait()
+        y0 = float(np.median(src.astype(np.float32) @ film_engine.LUMA))
+        for sid in film_styles.NEW_STYLES:
+            out, _ = film_render.apply(src, {"style": sid, "strength": 1.0})
+            y1 = float(np.median(out.astype(np.float32) @ film_engine.LUMA))
+            self.assertLess(abs(y1 - y0), 0.06 * 255.0,
+                            f"{sid} 亮度中位数漂移 {y1 - y0:+.1f} 级")
+
+    def test_look_and_strength_still_continuous(self):
+        src = self._portrait()
+        o1, _ = film_render.apply(src, {"style": "teal_orange", "look": 1.0})
+        o2, _ = film_render.apply(src, {"style": "teal_orange", "look": 1.4})
+        self.assertGreater(np.abs(o2.astype(np.int16) - o1.astype(np.int16)).mean(), 0.8)
+        o0, _ = film_render.apply(src, {"style": "teal_orange", "strength": 0.0})
+        self.assertLessEqual(int(np.abs(o0.astype(np.int16) - src.astype(np.int16)).max()), 1)
 
 
 class TestColorRoundTrip(unittest.TestCase):

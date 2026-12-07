@@ -62,14 +62,23 @@ class TestApplyOverrides(unittest.TestCase):
 
     def test_vibrance_on_standalone_step_whitelisted_and_clamped(self):
         """FEAT-206/207：自然饱和度只在 local_vibrance 独立步上可覆盖，
-        越界值按 catalog 夹到 -0.25~0.25；auto_grade 不再内嵌 vibrance。"""
+        越界值按 catalog 夹到 -0.6~0.6；auto_grade 不再内嵌 vibrance。
+
+        2026-12-07：值域由 ±0.25 放宽到 ±0.6 —— 实测 ±0.25 的 ΔE 只有 1.74，低于
+        「刚能察觉」量级，滑条拖到头也没感觉。±0.6 实测 ΔE 3.62 / 彩度 +21%。
+        """
         p = recipecatalog.apply_overrides("natural", {"local_vibrance": {"vibrance": 0.2}})
         step = next(s for s in p["steps"] if s["op"] == "local_vibrance")
         self.assertAlmostEqual(step["params"]["vibrance"], 0.2)
 
         p2 = recipecatalog.apply_overrides("natural", {"local_vibrance": {"vibrance": -9.0}})
         step2 = next(s for s in p2["steps"] if s["op"] == "local_vibrance")
-        self.assertGreaterEqual(step2["params"]["vibrance"], -0.25)
+        self.assertGreaterEqual(step2["params"]["vibrance"], -0.6)
+
+        p4 = recipecatalog.apply_overrides("natural", {"local_vibrance": {"saturation": 9.0}})
+        step4 = next(s for s in p4["steps"] if s["op"] == "local_vibrance")
+        self.assertLessEqual(step4["params"]["saturation"], 0.4,
+                             "独立饱和度旋钮同样按 catalog 夹到 ±0.4")
 
         p3 = recipecatalog.apply_overrides("natural", {"auto_grade": {"vibrance": 0.2}})
         self.assertNotIn("vibrance", next(

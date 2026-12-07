@@ -47,7 +47,7 @@ def run(req, progress, cancel) -> dict:
     warnings: list[str] = []
     req.paths = filter_inputs(list(req.paths), warnings)
 
-    style_id = str(opts.get("style") or opts.get("lut") or "provia")
+    style_id = str(opts.get("style") or opts.get("lut") or "provia_base")
     engine, _recipe = film_styles.resolve(style_id, str(opts.get("engine") or "auto"))
     strength = _num(opts, "strength", 1.0)
     look = _num(opts, "look", 1.0)

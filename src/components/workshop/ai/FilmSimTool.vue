@@ -1,8 +1,14 @@
 <script setup lang="ts">
 /**
- * 胶片模拟（FEAT-163）
- * 两条引擎：内置 .cube LUT（默认，老行为不变）与参数化自适应渲染（新增 2 款风格只有这条）。
- * 强度分两条线：look（轻/标准/浓）动「偏离原厂」的程度，strength 动「成片与原图」的混合比例。
+ * 胶片模拟（FEAT-163 → 2026-12-07 重做）
+ *
+ * 界面只暴露两件事：**风格** 与 **强度**。
+ * 风格内部怎么调色（色相分区、彩度表、分色调、串色、肤色蒙版、场景收敛、曝光归一力度）
+ * 全部在后端 `film_styles.RECIPES` + `film_engine` 里，不做成滑杆 —— 那是「风味细节」，
+ * 交给用户调只会调出四不像，而且每多一个滑杆就多一条与后端漂移的路径。
+ *
+ * 老 .cube 风格（provia / velvia / … / kodak_2383）不再出现在下拉里，
+ * 但后端仍然认这些 id：历史产物名与老配方里写死了它们。
  */
 import { computed, onMounted, ref, toRef, watch } from "vue";
 import { useAiStudioStore } from "../../../stores/aiStudio";
@@ -18,41 +24,31 @@ const store = useAiStudioStore();
 const notify = useNotify();
 
 const luts = ref<LocalLutEntry[]>([]);
+/** 只渲染新版自适应风格；老风格带 `legacy: true`，这里过滤掉。 */
+const styles = computed(() => luts.value.filter((l) => !l.legacy));
 /**
- * 参数跨会话记住：两条强度线 + 颗粒/暗角 + 胶片档与调色档。
- * `lut` 的合法性由下面 onMounted 的 LUT 列表兜底（记的档案已不存在就回落第一款）。
+ * 参数跨会话记住：只有风格与强度两项。
+ * `lut` 的合法性由下面 onMounted 的风格列表兜底（记的档案已下架就回落第一款）。
  */
 const { params: remembered, resetToDefault } = useRememberedParams(
   "film_sim",
-  { lut: "provia", strength: 100, look: 100, grade: "", gradeStrength: 100, grain: 0, vignette: 0 },
-  {
-    clamp: {
-      strength: [0, 100],
-      look: [60, 140],
-      gradeStrength: [0, 140],
-      grain: [0, 100],
-      vignette: [0, 100],
-    },
-  },
+  { lut: "provia_base", strength: 100 },
+  { clamp: { strength: [0, 100] } },
 );
 const lut = toRef(remembered, "lut");
 const strength = toRef(remembered, "strength");
-const look = toRef(remembered, "look");
-const grade = toRef(remembered, "grade");
-const gradeStrength = toRef(remembered, "gradeStrength");
-const grain = toRef(remembered, "grain");
-const vignette = toRef(remembered, "vignette");
 const outputDir = ref("");
 const outputTouched = ref(false);
 
-const selected = computed(() => luts.value.find((l) => l.id === lut.value));
-const isFilm = computed(() => selected.value?.engine === "film");
+const selected = computed(() => styles.value.find((l) => l.id === lut.value));
 
 onMounted(async () => {
   try {
     const st = await store.localModels();
     luts.value = st.luts;
-    if (st.luts.length && !st.luts.some((l) => l.id === lut.value)) lut.value = st.luts[0].id;
+    if (styles.value.length && !styles.value.some((l) => l.id === lut.value)) {
+      lut.value = styles.value[0].id;
+    }
   } catch {
     /* 状态拿不到时不阻塞：后端仍会按 id 校验 */
   }
@@ -88,13 +84,9 @@ async function run() {
       outputDir: outputDir.value,
       options: {
         lut: lut.value,
-        engine: selected.value?.engine ?? "auto",
+        // 引擎由后端按 id 判定（有 .cube 走老路径，新风格走参数化引擎）
+        engine: "auto",
         strength: strength.value / 100,
-        look: look.value / 100,
-        grade: isFilm.value ? grade.value : "",
-        grade_strength: gradeStrength.value / 100,
-        grain: grain.value / 100,
-        vignette: vignette.value / 100,
       },
     });
   } catch (e) {
@@ -117,52 +109,24 @@ async function onCancel() {
   <section class="ai-tool">
     <div class="ai-panel">
       <div class="ai-field">
-        <label class="ai-label">胶片风格</label>
+        <label class="ai-label">风格</label>
         <div class="ai-row">
           <select v-model="lut" class="ai-sel" :disabled="busy">
-            <option v-for="l in luts" :key="l.id" :value="l.id">{{ l.name }}</option>
-            <option v-if="!luts.length" value="provia">Provia 标准</option>
+            <option v-for="l in styles" :key="l.id" :value="l.id">{{ l.name }}</option>
+            <option v-if="!styles.length" value="provia_base">富士自然</option>
           </select>
         </div>
+        <p v-if="selected?.subtitle" class="ai-note" style="margin-top: 6px">
+          {{ selected.subtitle }}
+        </p>
         <p v-if="selected?.scene" class="ai-note" style="margin-top: 6px">
           {{ selected.scene }}<template v-if="selected.why"> · {{ selected.why }}</template>
         </p>
       </div>
 
       <div class="ai-field">
-        <label class="ai-label">滤镜强度 {{ strength }}%</label>
+        <label class="ai-label">强度 {{ strength }}%</label>
         <input v-model.number="strength" type="range" min="0" max="100" :disabled="busy" />
-      </div>
-
-      <template v-if="isFilm">
-        <div class="ai-field">
-          <label class="ai-label">风格强度（轻 / 标准 / 浓）{{ look }}%</label>
-          <input v-model.number="look" type="range" min="60" max="140" :disabled="busy" />
-        </div>
-        <div class="ai-field">
-          <label class="ai-label">后调（偏色层）</label>
-          <div class="ai-row">
-            <select v-model="grade" class="ai-sel" :disabled="busy">
-              <option value="">不叠加</option>
-              <option value="teal_orange">青橙</option>
-              <option value="vintage_amber">复古琥珀</option>
-              <option value="cold_cyan">冷青灰</option>
-            </select>
-          </div>
-        </div>
-        <div v-if="grade" class="ai-field">
-          <label class="ai-label">后调强度 {{ gradeStrength }}%</label>
-          <input v-model.number="gradeStrength" type="range" min="0" max="140" :disabled="busy" />
-        </div>
-      </template>
-
-      <div class="ai-field">
-        <label class="ai-label">胶片颗粒 {{ grain }}%</label>
-        <input v-model.number="grain" type="range" min="0" max="100" :disabled="busy" />
-      </div>
-      <div class="ai-field">
-        <label class="ai-label">暗角 {{ vignette }}%</label>
-        <input v-model.number="vignette" type="range" min="0" max="100" :disabled="busy" />
       </div>
     </div>
 
@@ -171,8 +135,9 @@ async function onCancel() {
     </div>
 
     <p class="ai-note ai-note-block">
-      内置富士系 LUT（老路径，逐位不变）与参数化自适应引擎（按场景统计渲染，高光截断 ≤0.5%）。
-      新增「人像 Portra 400 / 电影 2383」只有参数化版；全程本机，照片不上传，输出为新 JPG。
+      5 套风格都按<strong>照片自身的影调</strong>渲染（读场景统计 → 只补色偏 → 轻曝光归一），
+      并带<strong>肤色蒙版</strong>：脸的色相与彩度基本不动。风格内部的风味参数都在后端，
+      这里只给风格与强度。全程本机，照片不上传，输出为新 JPG。
     </p>
 
     <div class="ai-actions">
