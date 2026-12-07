@@ -28,7 +28,7 @@
 import type { HeaderTab } from "../types/ui";
 
 /** 页内可切换的分区（状态型 tab） */
-export type ScanSectionKey = "global" | "dedupe" | "health";
+export type ScanSectionKey = "global" | "dedupe" | "junk" | "health";
 
 export interface ScanSection {
   key: ScanSectionKey;
@@ -55,6 +55,13 @@ export const SCAN_SECTIONS: ScanSection[] = [
     title: "重复扫描清理",
     icon: "🧹",
     blurb: "全库找重复：内容哈希一致的字节副本 + 画面相似的尺寸/格式副本",
+  },
+  {
+    key: "junk",
+    navLabel: "废片清理",
+    title: "疑似废片识别",
+    icon: "🎞️",
+    blurb: "按规则找废片：失焦 / 过暗 / 人物闭眼 / 人物半截（排除截图与文字类）",
   },
   {
     key: "health",

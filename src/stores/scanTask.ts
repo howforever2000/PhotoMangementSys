@@ -244,15 +244,25 @@ export const useScanTaskStore = defineStore("scanTask", {
     /**
      * 拉取扫描结果照片列表
      *
-     * 后端快照刻意**不塞整表**（万张相册序列化会卡），所以列表由本动作单独取：
-     * 扫描/解析地名完成后调用一次即可。取用 `get_scan_job` 的 dir + recursive
-     * 重跑一次后端扫描函数（不落库、只读，幂等）。
+     * 优先走 `get_scan_job_photos`：任务收尾（scan / resolve）已把完整列表存进
+     * 后端状态（BUG-2026-1205-009 修复 —— 此前列表被丢弃，前端只能用纯 EXIF
+     * 扫描命令回读，resolve 之后地点列会被冲掉、永远显示「—」）。
+     * 回退条件：后端列表为空但快照说有照片（旧版本后端 / 状态被清），此时
+     * 保持旧行为重跑一次只读扫描（不落库、幂等）。
      */
     async loadPhotos(dir: string, recursive: boolean) {
-      const list = await invoke<TestPhoto[]>("scan_test_photos", {
-        path: dir,
-        recurse: recursive,
-      });
+      let list: TestPhoto[] = [];
+      try {
+        list = await invoke<TestPhoto[]>("get_scan_job_photos");
+      } catch {
+        /* 旧后端没有该命令 → 走回退 */
+      }
+      if (!list.length) {
+        list = await invoke<TestPhoto[]>("scan_test_photos", {
+          path: dir,
+          recurse: recursive,
+        });
+      }
       this.photos = list;
       this.photosLoaded = true;
       return list;

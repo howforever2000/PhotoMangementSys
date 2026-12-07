@@ -786,7 +786,7 @@ pub mod commands {
                 Ok(list) => {
                     let gps = list.iter().filter(|p| p.lat.is_some()).count();
                     // 无取消 → done；有取消 → 先写结果再置 cancelled（部分结果保留可查）
-                    owned.finish_scan_ok(job_id, list.len(), gps, 0);
+                    owned.finish_scan_ok(job_id, list.clone());
                     if was_cancelled {
                         owned.finish_cancelled(job_id);
                     }
@@ -855,7 +855,10 @@ pub mod commands {
             match r {
                 Ok(list) => {
                     let placed = list.iter().filter(|p| p.place.is_some()).count();
-                    owned.finish_resolve_ok(job_id, list.len(), placed);
+                    // 修复（BUG-2026-1205-009）：把带地点的完整列表存进任务状态，
+                    // 供 get_scan_job_photos 回读；此前只写计数、列表被丢弃，
+                    // 前端回读走纯 EXIF 扫描，地点列永远为空。
+                    owned.finish_resolve_ok(job_id, list.clone());
                     if was_cancelled {
                         owned.finish_cancelled(job_id);
                     }
@@ -960,6 +963,15 @@ pub mod commands {
     #[tauri::command]
     pub fn get_scan_job(job: tauri::State<'_, ScanJobState>) -> JobSnapshot {
         job.snapshot()
+    }
+
+    /// 取最后一次任务的照片列表（BUG-2026-1205-009）
+    ///
+    /// scan 完成 → 纯 EXIF 列表（place 全 None）；resolve 完成 → 覆盖为含地点列表。
+    /// 整表不进快照（万张序列化会拖慢轮询），由本命令按需取。
+    #[tauri::command]
+    pub fn get_scan_job_photos(job: tauri::State<'_, ScanJobState>) -> Vec<TestPhoto> {
+        job.photos()
     }
 
     /// 请求停止当前任务（置取消标记；任务在下一个检查点收敛）

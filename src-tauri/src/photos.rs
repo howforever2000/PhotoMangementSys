@@ -430,9 +430,23 @@ pub async fn delete_photo_files(
         // 3. 级联清理：成功删除文件的扫描记录与排除表（失败项保留原状可重试）
         if deleted > 0 {
             let ok_paths: Vec<String> = paths.iter().filter(|p| !failed_paths.contains(p)).cloned().collect();
-            let db = state.0.lock().map_err(|e| e.to_string())?;
-            let _ = db.exclude_album_photos(album_id, user_id, &ok_paths);
-            let _ = db.delete_content_by_paths(&ok_paths);
+            {
+                let db = state.0.lock().map_err(|e| e.to_string())?;
+                let _ = db.exclude_album_photos(album_id, user_id, &ok_paths);
+                let _ = db.delete_content_by_paths(&ok_paths);
+            }
+            // 4. 人物人脸同生命周期（与 delete_photos_to_trash 同一口径）：文件已不可恢复，
+            //    人物注册表里也必须一起清，否则人物墙残留「点进去 0 张」的空人物
+            //    （BUG-2026-1202-001）。
+            match crate::persons::delete_faces_by_paths(&ok_paths) {
+                Ok(faces) => crate::logger::log_info(&format!(
+                    "[delete_photo_files] 人物人脸级联清理：{faces} 行（{} 张照片）",
+                    ok_paths.len()
+                )),
+                Err(e) => crate::logger::log_warn(&format!(
+                    "[delete_photo_files] 人物人脸级联清理失败（文件已删除，可重扫修复）: {e}"
+                )),
+            }
         }
         let failed = failed_paths.len();
         Ok(PhotoDeleteOutcome { requested, deleted, failed, failed_paths })
@@ -525,8 +539,25 @@ pub async fn delete_photos_to_trash(
             let failed: std::collections::HashSet<&String> = r.failed_paths.iter().collect();
             let ok_paths: Vec<String> =
                 paths.iter().filter(|p| !failed.contains(*p)).cloned().collect();
-            let db = state.0.lock().map_err(|e| e.to_string())?;
-            let _ = db.delete_content_by_paths(&ok_paths);
+            {
+                let db = state.0.lock().map_err(|e| e.to_string())?;
+                let _ = db.delete_content_by_paths(&ok_paths);
+            }
+            // 4. 人物人脸同生命周期（persons.db 是独立库，不能放在上面的 content 锁里）：
+            //    这一步曾漏掉 —— 文件进回收站了，`faces` 行与 `persons.face_count` 还在，
+            //    人物墙于是留着一个点进去 0 张的空头像（BUG-2026-1202-001）。
+            //    `delete_faces_by_paths` 会重算质心/张数，空人物整行删除。
+            match crate::persons::delete_faces_by_paths(&ok_paths) {
+                Ok(faces) => crate::logger::log_info(&format!(
+                    "[trash] 人物人脸级联清理：{faces} 行（{} 张照片）",
+                    ok_paths.len()
+                )),
+                // 删除本身已成功，人脸清理失败不该让整次操作报错；
+                // 留 warn 便于排错（下一轮人脸扫描会重新登记）
+                Err(e) => crate::logger::log_warn(&format!(
+                    "[trash] 人物人脸级联清理失败（照片已入回收站，可重扫修复）: {e}"
+                )),
+            }
         }
         let failed = r.failed_paths.len();
         Ok(PhotoDeleteOutcome { requested, deleted: r.deleted, failed, failed_paths: r.failed_paths })

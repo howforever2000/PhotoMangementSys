@@ -56,11 +56,16 @@ DECODE_LONG = max(512, int(os.environ.get("VCR_JUNK_FACE_DECODE", "1600")))
 def _one(path: str, registry, need_partial: bool = True, need_eyes: bool = True,
          need_blur: bool = True, kps_rows: list[list[float]] | None = None) -> dict:
     """单张：解码 → （传入 kps 就直接用，否则检测）→ 闭眼比例 + 清晰度。"""
+    import time as _time
+
+    t0 = _time.perf_counter()
     rec = {"path": path, "eyes_closed_ratio": -1.0, "face_blur_avg": -1.0,
-           "person_partial": None, "faces": 0, "from_store": False}
+           "person_partial": None, "faces": 0, "from_store": False,
+           "elapsed_ms": 0.0}
     with timing.span("junk_face.open"):
         img, orig = preprocess.open_image_ex(path, long_edge=DECODE_LONG)
     if img is None or orig is None:
+        rec["elapsed_ms"] = round((_time.perf_counter() - t0) * 1000, 1)
         return rec
     try:
         from . import detector, face_service
@@ -74,9 +79,11 @@ def _one(path: str, registry, need_partial: bool = True, need_eyes: bool = True,
                 det_out = detector.run(lb, registry)
             rec["person_partial"] = bool(_person_partial(det_out, lb.size))
         if not (need_eyes or need_blur):
+            rec["elapsed_ms"] = round((_time.perf_counter() - t0) * 1000, 1)
             return rec
         kpss = _kpss(lb, registry, kps_rows)
         if not kpss:
+            rec["elapsed_ms"] = round((_time.perf_counter() - t0) * 1000, 1)
             return rec
         rec["faces"] = len(kpss)
         st = eye_service.analyze_kps(img, kpss, registry,
@@ -85,6 +92,7 @@ def _one(path: str, registry, need_partial: bool = True, need_eyes: bool = True,
         rec["face_blur_avg"] = st["face_blur_avg"]
     except Exception:  # noqa: BLE001  单张失败不影响整批（口径与整链一致：未测）
         pass
+    rec["elapsed_ms"] = round((_time.perf_counter() - t0) * 1000, 1)
     return rec
 
 

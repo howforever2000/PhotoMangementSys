@@ -270,6 +270,17 @@ fn specs() -> Vec<DlSpec> {
         ),
         expect_min: 9_000_000,
     }];
+    // FEAT-237：闭眼检测小模型（扫描区，废片识别「人物闭眼」规则用）。
+    // OpenVINO Model Zoo 原始 ONNX（Apache-2.0），仅 46KB，输入 (1,3,32,32) BGR
+    // (x-127)/255，输出 index 1 = 闭眼。缺失时闭眼指标按「未测」降级，不影响其它规则。
+    const EYE_CLOSED: &[DlFile] = &[DlFile {
+        remote: "",
+        local: "open_closed_eye.onnx",
+        abs_url: Some(
+            "https://storage.openvinotoolkit.org/repositories/open_model_zoo/public/2022.1/open-closed-eye-0001/open_closed_eye.onnx",
+        ),
+        expect_min: 30_000,
+    }];
 
     vec![
         DlSpec {
@@ -374,6 +385,16 @@ fn specs() -> Vec<DlSpec> {
             files: LOCAL_OCR_REC,
             required: false,
             expect_bytes: 10_857_958,
+        },
+        // 废片识别（FEAT-237）：闭眼小模型（扫描区，无 local- 前缀）
+        DlSpec {
+            name: "eye-closed",
+            label: "废片识别 · 闭眼检测",
+            note: "45KB · 检测人物闭眼照片（配合人脸检测出闭眼占比），缺失时该规则跳过",
+            repo: "",
+            files: EYE_CLOSED,
+            required: false,
+            expect_bytes: 46_164,
         },
     ]
 }

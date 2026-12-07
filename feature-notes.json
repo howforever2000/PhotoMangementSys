@@ -9734,6 +9734,64 @@
       ],
       "created_at": "2026-12-05T15:35:00+08:00",
       "updated_at": "2026-12-05T16:05:00+08:00"
+    },
+    {
+      "id": "FEAT-237e",
+      "name": "废片识别体验改版：结果网格+大图预览、移除人物半截规则、闭眼误判修复（质量闸门+双眼min）、判定过程日志",
+      "status": "done",
+      "date": "2026-12-05",
+      "module": "python/vcr/services/eye_service.py、junk_face.py、src-tauri/src/junk.rs、junk_run.rs、db/content.rs、src/components/JunkPanel.vue、src/stores/junk.ts、src/types/junk.ts",
+      "purpose": "用户反馈四个问题：1) 扫描完不能点图片看大图；2) 人物半截误伤半身像；3) 大量睁眼被误判闭眼；4) 日志没有判别过程与单张耗时。",
+      "implementation": {
+        "大图预览": "JunkPanel 行列表改 auto-fill 网格卡片墙（缩略图 4:3 主体，勾选角标浮层 @click.stop 不冲突）；整卡点击 openPreview 复用全站 PhotoLightbox（与 DedupePanel 同范式），序列=当前命中可翻页",
+        "规则移除": "JunkRules 删 person_partial（半身像/贴边构图是正常拍法）；人脸腿不再跑 YOLO det 分组（32.3→15.5ms/张）；DB person_partial 列与补测链路保留不动；前端 migrateLegacyRules 剥掉旧 localStorage 键",
+        "闭眼修复": "离线实验（120 误判样本复跑 + 眼块人眼复核）证明误判根因是眼块不可判（暗光/小脸/逆光/动漫/关键点偏移，概率 p50=0.98），调阈值无用。eye_service 落质量闸门：眼块感知亮度≥35 + 拉普拉斯方差≥30 + 眼距≥45px（decode 1600 下）+ 双眼 min≥0.75 双票确认；闸门内不判≠判睁眼（保持该脸不参与口径）。模拟验证：误判命中 120→76，真睁眼 0 误伤",
+        "旧数据作废": "photos.db app_settings 加 junk.eye_metrics_epoch 标记；junk_run 入口 maybe_invalidate_legacy_eye_metrics 一次性把 eyes_closed_ratio≥0 的行清 NULL（invalidate_legacy_eye_metrics），当轮规划自动重测（闭眼单眼 0.27ms，分钟级）",
+        "判定日志": "影调/人脸腿每批一行（张数/批耗时/均摊单张ms/闭眼命中）；慢张 >500ms 逐条 WARN；Python /junk_face_metrics 单张回传 elapsed_ms（JunkFaceMetric.elapsed_ms）",
+        "kps 复用": "扫描入库时 SCRFD kps 已随 pipeline.py register 落 persons.db faces.kps（本改版确认既有实现即可，补测优先读表免重跑检测）",
+        "格子缩放": "结果网格接 PhotoZoomBar + Ctrl+滚轮步进（与 PhotoGrid/PersonGallery 同范式）：useRememberedParams 新桶 grid_junk 独立记忆档位（默认 132px，clamp 96-320），列宽内联 style 驱动，content-visibility 占位用 v-bind(cellSize) 跟随",
+        "按规则筛选": "结果卡头部 chip 条：全部/全图失焦/过暗无细节/人物失焦/人物闭眼，各带命中计数（随补测边长边算）；多选并集（一张图可命中多条）；全选按钮在筛选态变「全选可见」（selectVisible：可见外全部反选）；补测中筛选禁用防列表抖动",
+        "筛选 chip 仪器化": "按珍珠玻璃设计系统（repo-pagedesignskill）仪器化语汇重整 chip 条：计数=读数（mono + tabular-nums）、0 命中整 chip 退档虚线、命中>0 加实心圆点（状态双通道：颜色+图形）、选中态 box-shadow inset 高光；不引入该系统的令牌层（本项目已有 tokens.css，只吸收语义纪律）"
+      },
+      "keywords": [
+        "废片",
+        "闭眼",
+        "质量闸门",
+        "双眼min",
+        "大图预览",
+        "PhotoLightbox",
+        "判定日志",
+        "单张耗时",
+        "半截规则移除"
+      ],
+      "tests": "cargo test junk 9 过；pytest test_eye_crop/test_eyebright/test_junk_face 26 过（新增暗块/平块不判、单眼睁不判两用例）；vue-tsc 0 错；vite build 成功",
+      "updated_at": "2026-12-05T23:05:00+08:00"
+    },
+    {
+      "id": "FEAT-238",
+      "name": "扫描分组工具地点修复+自动解析+结果卡片墙改版",
+      "status": "done",
+      "date": "2026-12-05",
+      "module": "src-tauri/src/test_scan_job.rs、test_scan.rs、lib.rs、src/stores/scanTask.ts、src/views/TestScan.vue",
+      "purpose": "用户反馈三点：1) 读数显示有 GPS 2559 张但地点全是「—」（解析结果被丢弃）；2) 解析地名不应要求用户手动再点一次（默认在 GPS 识别后自动执行）；3) 「目录名」「冲突处理」两个只读控件没法输入没啥用，且结果明细表格不如看图直观。",
+      "implementation": {
+        "地点修复": "BUG-2026-1205-009：JobInner 加 photos: Vec<TestPhoto> 内存字段（不进快照避免万张序列化拖慢轮询），begin 清空 / scan 收尾存列表 / resolve 收尾覆盖为含地点列表 / clear 清空；新增 get_scan_job_photos 命令；前端 loadPhotos 优先取它，空列表才回退纯 EXIF 重扫（兼容旧后端）",
+        "自动解析": "TestScan 终态 watch 扩为三键 [status, finished_at, phase]，只在 running→done 且 phase=scan 的跃迁自动 resolvePlaces（toast 告知「自动解析地名中」）；用户点停止（cancelled）不续跑；resolve/organize 完成不进该分支避免自循环；启动失败静默，按钮仍可手动兜底",
+        "静态行删除": "分组规则卡删掉「目录名 {年份}/{地点}」「冲突处理 同名跳过」两行只读控件——语义由步骤条第 4 步、预览树路径、导出清单覆盖",
+        "结果卡片墙": "扫描结果明细默认「卡片」视图：auto-fill 网格缩略图卡（getThumbs albumId=0 + IntersectionObserver 视口懒加载 + rAF 合帧，JunkPanel 同范式）；地点 chip 筛选（全部/各地点按张数降序/未识别，chip=可点读数 mono tabular-nums）；PhotoZoomBar 缩格子（新桶 grid_scan_tool 默认 148px clamp 96-320）+ Ctrl+滚轮；整卡点开 PhotoLightbox（序列=当前筛选可见集）；原表格保留为「分组」视图（按年月表 + 按地点汇总表）"
+      },
+      "keywords": [
+        "扫描分组工具",
+        "解析地名",
+        "get_scan_job_photos",
+        "自动续跑",
+        "卡片墙",
+        "地点筛选",
+        "PhotoZoomBar",
+        "目录名冲突处理删除"
+      ],
+      "tests": "cargo test --lib 301 全过；vue-tsc 0 错；bug-notes BUG-2026-1205-009 已登记",
+      "updated_at": "2026-12-05T23:30:00+08:00"
     }
   ],
   "updated": "2026-12-04T17:30:00.000+00:00"

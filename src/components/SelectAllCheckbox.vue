@@ -25,8 +25,10 @@ const props = withDefaults(
     disabled?: boolean;
     /** 文案，默认「全选」 */
     label?: string;
+    /** 计数单位（提示文案里的「张 / 册」），默认「张」 */
+    unit?: string;
   }>(),
-  { disabled: false, label: "全选" },
+  { disabled: false, label: "全选", unit: "张" },
 );
 
 const emit = defineEmits<{ (e: "toggle", selectAll: boolean): void }>();
@@ -57,10 +59,10 @@ function onClick() {
     role="checkbox"
     :title="
       allChecked
-        ? `已选中全部 ${totalCount} 张，点击取消全选`
+        ? `已选中全部 ${totalCount} ${unit}，点击取消全选`
         : indeterminate
-          ? `已选中 ${selectedCount} / ${totalCount} 张，点击全选`
-          : `选中全部 ${totalCount} 张`
+          ? `已选中 ${selectedCount} / ${totalCount} ${unit}，点击全选`
+          : `选中全部 ${totalCount} ${unit}`
     "
     @click.stop="onClick"
   >

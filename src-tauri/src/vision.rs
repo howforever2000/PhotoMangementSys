@@ -601,6 +601,9 @@ pub struct JunkFaceMetric {
     /// 检出的脸数（0 = 没人脸可判）
     #[serde(default)]
     pub faces: usize,
+    /// 单张总耗时（毫秒，Python 侧回传；慢张日志用）
+    #[serde(default)]
+    pub elapsed_ms: f64,
 }
 
 /// 废片人脸腿：调 `/junk_face_metrics`（不跑 ArcFace / 人物库 / OCR / 仲裁）

@@ -60,6 +60,9 @@ pub(crate) fn is_running() -> bool {
 /// （missing field 'tooDark' 的根因就是前端传 snake_case 键）。
 /// 注意作用域：只有「入参」是 camelCase；本模块的**出参**（JunkHit / JunkReport）
 /// 是 snake_case，别把这条注解套到出参结构体上（BUG-2026-1205-006）。
+///
+/// 2026-12-05：「人物半截」规则移除——半身像/贴边构图是正常拍法，不该判废片；
+/// `person_partial` 指标列仍在库里与补测链路中（兼容不动），只是不再作为规则。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JunkRules {
@@ -69,16 +72,14 @@ pub struct JunkRules {
     pub too_dark: bool,
     /// 人物失焦（有人脸但人脸模糊）：face_blur_avg ≥ 0 且 < 40
     pub face_blurry: bool,
-    /// 人物闭眼：eyes_closed_ratio ≥ 0.5（一半以上人脸闭眼）
+    /// 人物闭眼：eyes_closed_ratio ≥ 0.5（一半以上可判人脸闭眼）
     pub eyes_closed: bool,
-    /// 人物半截（主体人物框贴画面边缘）：person_partial = true
-    pub person_partial: bool,
 }
 
 impl JunkRules {
     /// 是否至少勾了一条（一条没勾就不该开跑）
     pub fn any(&self) -> bool {
-        self.blurry || self.too_dark || self.face_blurry || self.eyes_closed || self.person_partial
+        self.blurry || self.too_dark || self.face_blurry || self.eyes_closed
     }
 }
 
@@ -130,7 +131,6 @@ fn hit_reasons(
     avg_luma: Option<f64>,
     face_blur: Option<f64>,
     eyes_closed: Option<f64>,
-    person_partial: Option<bool>,
 ) -> Vec<String> {
     let mut reasons = Vec::new();
     if rules.blurry && sharpness.is_some_and(|v| v < 30.0) {
@@ -145,9 +145,6 @@ fn hit_reasons(
     if rules.eyes_closed && eyes_closed.is_some_and(|v| v >= 0.5) {
         reasons.push("eyes_closed".into());
     }
-    if rules.person_partial && person_partial == Some(true) {
-        reasons.push("person_partial".into());
-    }
     reasons
 }
 
@@ -161,7 +158,6 @@ fn metrics_missing(rules: &JunkRules, row: &JunkMetricRow) -> bool {
     }
     if (rules.face_blurry && row.face_blur.is_none())
         || (rules.eyes_closed && row.eyes_closed.is_none())
-        || (rules.person_partial && row.person_partial.is_none())
     {
         return true;
     }
@@ -201,11 +197,8 @@ pub struct BackfillTarget {
     pub path: String,
     /// 需要跑本地影调腿（产出 sharpness / avg_luma / tone_type）
     pub needs_tone: bool,
-    /// 需要跑 AI 人脸腿（产出 person_partial / eyes_closed_ratio / face_blur_avg）
+    /// 需要跑 AI 人脸腿（产出 eyes_closed_ratio / face_blur_avg）
     pub needs_face: bool,
-    /// 人脸腿里是否还需要「半截人物」。它靠 YOLO 人物框算，实测占人脸腿
-    /// 一半以上开销（15.5 → 32.3ms/张）；首轮扫描已经补过的不必再跑。
-    pub needs_person_partial: bool,
     /// 还缺闭眼 / 人脸清晰度（分别控制，只缺一项就只算一项）
     pub needs_eyes: bool,
     pub needs_face_blur: bool,
@@ -216,7 +209,7 @@ pub struct BackfillTarget {
 /// 纪律：**只为已勾选规则缺的指标排队**。例如只勾「过暗无细节」时，
 /// 已有 avg_luma 的行干脆不进队列（影调腿虽然会顺带算清晰度，但那是额外收益，
 /// 不是本次判定的前置条件 —— 排进去会把 2 万张的队列撑成必须跑满）。
-/// 人脸三条只有 `person_count > 0` 才有意义：无人脸的照片跑人脸腿永远拿不到值，
+/// 人脸两条只有 `person_count > 0` 才有意义：无人脸的照片跑人脸腿永远拿不到值，
 /// 会变成一个补不完的死循环。
 pub fn plan_backfill(
     states: &[crate::db::JunkMetricState],
@@ -228,8 +221,7 @@ pub fn plan_backfill(
             || (rules.too_dark && s.missing_luma);
         let needs_face = s.person_count > 0
             && ((rules.face_blurry && s.missing_face_blur)
-                || (rules.eyes_closed && s.missing_eyes_closed)
-                || (rules.person_partial && s.missing_person_partial));
+                || (rules.eyes_closed && s.missing_eyes_closed));
         if !needs_tone && !needs_face {
             continue;
         }
@@ -238,7 +230,6 @@ pub fn plan_backfill(
             path: s.path.clone(),
             needs_tone,
             needs_face,
-            needs_person_partial: needs_face && rules.person_partial && s.missing_person_partial,
             needs_eyes: face_rules && rules.eyes_closed && s.missing_eyes_closed,
             needs_face_blur: face_rules && rules.face_blurry && s.missing_face_blur,
         });
@@ -266,7 +257,6 @@ pub fn scan_junk(db: &crate::db::Database, user_id: i64, rules: &JunkRules) -> R
             row.avg_luma,
             row.face_blur,
             row.eyes_closed,
-            row.person_partial,
         );
         if reasons.is_empty() {
             continue;
@@ -366,7 +356,6 @@ mod tests {
             too_dark: true,
             face_blurry: true,
             eyes_closed: true,
-            person_partial: true,
         }
     }
 
@@ -374,20 +363,18 @@ mod tests {
     fn hit_reasons_matches_each_rule() {
         let r = rules_all();
         // 全图失焦
-        assert_eq!(hit_reasons(&r, Some(12.0), Some(120.0), Some(90.0), Some(0.0), Some(false)), vec!["blurry"]);
+        assert_eq!(hit_reasons(&r, Some(12.0), Some(120.0), Some(90.0), Some(0.0)), vec!["blurry"]);
         // 过暗
-        assert_eq!(hit_reasons(&r, Some(150.0), Some(20.0), Some(90.0), Some(0.0), Some(false)), vec!["too_dark"]);
+        assert_eq!(hit_reasons(&r, Some(150.0), Some(20.0), Some(90.0), Some(0.0)), vec!["too_dark"]);
         // 人脸模糊
-        assert_eq!(hit_reasons(&r, Some(150.0), Some(120.0), Some(20.0), Some(0.0), Some(false)), vec!["face_blurry"]);
+        assert_eq!(hit_reasons(&r, Some(150.0), Some(120.0), Some(20.0), Some(0.0)), vec!["face_blurry"]);
         // 闭眼（≥0.5 命中，0.49 不命中）
-        assert_eq!(hit_reasons(&r, Some(150.0), Some(120.0), Some(90.0), Some(0.6), Some(false)), vec!["eyes_closed"]);
-        assert!(hit_reasons(&r, Some(150.0), Some(120.0), Some(90.0), Some(0.49), Some(false)).is_empty());
-        // 半截人物
-        assert_eq!(hit_reasons(&r, Some(150.0), Some(120.0), Some(90.0), Some(0.0), Some(true)), vec!["person_partial"]);
+        assert_eq!(hit_reasons(&r, Some(150.0), Some(120.0), Some(90.0), Some(0.6)), vec!["eyes_closed"]);
+        assert!(hit_reasons(&r, Some(150.0), Some(120.0), Some(90.0), Some(0.49)).is_empty());
         // 指标未测（None）绝不误伤
-        assert!(hit_reasons(&r, None, None, None, None, None).is_empty());
-        // 一张图多规则同时命中：blurry(10<30) + too_dark(20<35) + eyes_closed(0.9) + person_partial = 4 条
-        assert_eq!(hit_reasons(&r, Some(10.0), Some(20.0), Some(90.0), Some(0.9), Some(true)).len(), 4);
+        assert!(hit_reasons(&r, None, None, None, None).is_empty());
+        // 一张图多规则同时命中：blurry(10<30) + too_dark(20<35) + eyes_closed(0.9) = 3 条
+        assert_eq!(hit_reasons(&r, Some(10.0), Some(20.0), Some(90.0), Some(0.9)).len(), 3);
     }
 
     #[test]
@@ -410,7 +397,6 @@ mod tests {
         // 只勾 blurry（指标齐全）→ 不缺
         r.face_blurry = false;
         r.eyes_closed = false;
-        r.person_partial = false;
         assert!(!metrics_missing(&r, &row));
         // 勾 too_dark（avg_luma 缺）→ 缺
         r.too_dark = true;
@@ -445,7 +431,6 @@ mod tests {
             too_dark: false,
             face_blurry: false,
             eyes_closed: false,
-            person_partial: false,
         };
         let states = vec![state("/a.jpg", 0)];
 

@@ -20,6 +20,8 @@ use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 
+use crate::test_scan::TestPhoto;
+
 /// 任务阶段（前端据此决定按钮文案 / 进度条标题）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -139,6 +141,13 @@ pub struct JobInner {
     pub job_id: u64,
     /// 任务开始时刻（用于速率 / ETA 估算）
     pub start_instant: Option<std::time::Instant>,
+    /// 最后一次任务产出的照片列表（scan / resolve 共用一份，resolve 覆盖 scan）。
+    ///
+    /// 为什么不放快照：万张相册的整表序列化会拖慢 `get_scan_job` 轮询通道
+    /// （快照刻意只留计数）；列表由独立的 `get_scan_job_photos` 按需取。
+    /// BUG-2026-1205-009 修复：此前 resolve 收尾把列表直接丢弃，前端只能用
+    /// 纯 EXIF 扫描命令回读，地点列永远为空。
+    pub photos: Vec<TestPhoto>,
 }
 
 /// 后台任务状态（`tauri::State` 托管）
@@ -159,6 +168,7 @@ impl Default for JobInner {
             cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             job_id: 0,
             start_instant: None,
+            photos: Vec::new(),
         }
     }
 }
@@ -189,6 +199,15 @@ impl ScanJobState {
             .unwrap_or(false)
     }
 
+    /// 取最后一次任务的照片列表（scan / resolve 共用，resolve 含地点）。
+    /// 快照里的 dir 与本次列表同源（同一次 begin 重置），前端无需再核对。
+    pub fn photos(&self) -> Vec<TestPhoto> {
+        self.0
+            .lock()
+            .map(|g| g.photos.clone())
+            .unwrap_or_default()
+    }
+
     /// 启动新任务前的准入检查与状态重置
     ///
     /// 返回 `(job_id, cancel_flag)`：`job_id` 供收尾时校验「我是否仍是最新任务」，
@@ -217,6 +236,7 @@ impl ScanJobState {
             started_at: now_secs(),
             ..Default::default()
         };
+        g.photos = Vec::new();
         g.cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         g.start_instant = Some(std::time::Instant::now());
         Ok((g.job_id, g.cancel.clone()))
@@ -294,10 +314,12 @@ impl ScanJobState {
     }
 
     /// 扫描任务收尾：写入照片统计 + 把进度条补满（避免节流吞掉最后一帧）
-    pub fn finish_scan_ok(&self, job_id: u64, total: usize, with_gps: usize, with_place: usize) {
+    pub fn finish_scan_ok(&self, job_id: u64, list: Vec<TestPhoto>) {
+        let with_gps = list.iter().filter(|p| p.lat.is_some()).count();
+        let total = list.len();
         self.finish_ok(job_id, |s| {
             s.photo_count = total;
-            s.place_count = with_place;
+            s.place_count = 0;
             let prev = s.progress.as_ref();
             s.progress = Some(JobProgress {
                 phase: JobPhase::Scan.as_str().into(),
@@ -309,10 +331,18 @@ impl ScanJobState {
                 eta_sec: Some(0.0),
             });
         });
+        // 列表在快照锁释放后存入（finish_ok 内部持锁，这里再短锁一次写列表）
+        if let Ok(mut g) = self.0.lock() {
+            if g.job_id == job_id {
+                g.photos = list;
+            }
+        }
     }
 
-    /// 解析地名任务收尾
-    pub fn finish_resolve_ok(&self, job_id: u64, total: usize, with_place: usize) {
+    /// 解析地名任务收尾（列表含地点列，覆盖 scan 存的那份）
+    pub fn finish_resolve_ok(&self, job_id: u64, list: Vec<TestPhoto>) {
+        let total = list.len();
+        let with_place = list.iter().filter(|p| p.place.is_some()).count();
         self.finish_ok(job_id, |s| {
             s.photo_count = total;
             s.place_count = with_place;
@@ -327,6 +357,11 @@ impl ScanJobState {
                 eta_sec: Some(0.0),
             });
         });
+        if let Ok(mut g) = self.0.lock() {
+            if g.job_id == job_id {
+                g.photos = list;
+            }
+        }
     }
 
     /// 组织移动任务收尾（含报告）
@@ -391,6 +426,7 @@ impl ScanJobState {
         }
         let keep_id = g.job_id; // 保持代次，避免清理动作本身让旧任务收尾「复活」
         g.snapshot = JobSnapshot::default();
+        g.photos = Vec::new();
         g.job_id = keep_id;
         g.start_instant = None;
         Ok(())

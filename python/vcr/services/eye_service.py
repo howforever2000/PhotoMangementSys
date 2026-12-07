@@ -40,14 +40,40 @@ _EYE_HALF_RATIO = 0.35
 _EYE_HALF_MIN = 8
 _EYE_HALF_MAX = 200
 # 解码图眼距 < 此值就不判（放大到 32×32 已是纯插值噪声，宁可认「判不了」）。
-# 取 20px：相当于原图脸宽 ~120px 以下的脸（合照后排 / 拼图小格）。实测这种尺寸
-# 的判定结果不稳定（同一个人的两只眼一边 0.9 一边 0.1），报出去只是在制造假阳性。
-_EYE_DIST_MIN = 20.0
+# 兼容别名：实际闸门用下面的 EYE_DIST_GATE（45.0，2026-12-05 收紧）。
+_EYE_DIST_MIN = 45.0
 # 闭眼判定阈值：closed 概率 ≥ 此值算闭眼。
-# MRL 训练域偏近红外/弱光，普通 RGB 相册图留校准余量取 0.6 而非 argmax 的 0.5。
-CLOSED_PROB_MIN = 0.6
+# 2026-12-05 复测（120 张误判样本离线复跑 + 人眼复核眼块）：单一阈值救不了——
+# 误判照片的眼块概率 p50=0.98（暗蓝光/小脸/逆光/动漫/关键点偏移，模型真看到
+# 「像闭眼的东西」），真睁眼组在任何阈值下都 0 误伤。所以阈值提到 0.75 的同时
+# 必须加眼块质量闸门（下方三常量），质量不足的图块直接「不判」而非判睁眼。
+CLOSED_PROB_MIN = 0.75
+# ── 眼块质量闸门（2026-12-05 实测定值，组合模拟 120 flagged + 60 open）──────
+# 眼块感知亮度（Rec.601 加权）下限：暗蓝光水族馆/暗教室里 SCRFD 检出的人脸，
+# 眼块是深色一团，模型只能瞎猜。低于此值不判（保持该脸未参与口径）。
+# 实测 L35：flag 组命中 120→76，open 组 0 误伤。
+EYE_LUMA_MIN = 35.0
+# 眼块拉普拉斯方差下限：兜住两类硬伤——极端模糊（低光糊脸）与 SCRFD 关键点
+# 偏移（裁到眉毛/纯色背景，实测出现过纯蓝色块）。方差低 = 没有眼睛细节可看。
+# 实测 V30 与 L35 组合效果见模块底部 docstring。
+EYE_VAR_MIN = 30.0
+# 解码图眼距下限（旧 _EYE_DIST_MIN=20 的收紧版）：眼距 20~45px 的脸判定结果
+# 不稳定（同一个人两只眼一边 0.9 一边 0.1），是制造假阳性的重灾区。
+# 实测 D45 再砍掉一批小脸误判；decode 长边 1600 下 45px ≈ 原图脸宽 270px。
+EYE_DIST_GATE = 45.0
 
 _UNTESTED = -1.0
+
+
+def lap_var(gray: np.ndarray) -> float:
+    """灰度图的拉普拉斯方差（清晰度代理；与 face_service.aligned_blur 同族口径）。
+
+    眼块质量闸门用：眼睛是高纹理区域，方差 < 30 基本 = 纯色/糊成一片，
+    模型对这种图块的任何输出都是瞎猜。
+    """
+    g = gray.astype(np.float32)
+    k = g[1:-1, 1:-1] * 4 - g[:-2, 1:-1] - g[2:, 1:-1] - g[1:-1, :-2] - g[1:-1, 2:]
+    return float(k.var())
 
 
 def _eye_tensor(patch_rgb: np.ndarray) -> np.ndarray:
@@ -163,12 +189,12 @@ def analyze_kps(img, kpss, registry, want_closed: bool = True, want_blur: bool =
                     with timing.span("eye.blur"):
                         blur_sum += aligned_blur(tensor)
                     blur_n += 1
-            # 2) 闭眼：左右眼各判一次取平均（模型缺失时整条跳过，指标保持未测语义）
+            # 2) 闭眼：左右眼各判一次取（双眼 min）（模型缺失时整条跳过，指标保持未测语义）
             if sess is None:
                 continue
             # 窗口跟眼距走，眼距太小则本张脸不参与判定（理由见模块顶部常量注释）
             eye_dist = float(np.linalg.norm(kps[0] - kps[1]))
-            if eye_dist < _EYE_DIST_MIN:
+            if eye_dist < EYE_DIST_GATE:
                 continue
             half = int(round(min(max(eye_dist * _EYE_HALF_RATIO, _EYE_HALF_MIN), _EYE_HALF_MAX)))
             probs = []
@@ -177,11 +203,27 @@ def analyze_kps(img, kpss, registry, want_closed: bool = True, want_blur: bool =
                     patch = _crop_patch(img, eye_center, half)
                     if patch is None:
                         continue
+                    # 质量闸门两件套在裁块处一次算完（感知亮度 + 拉普拉斯方差）：
+                    # 暗光/关键点偏移的眼块直接不判——把它们判成「睁眼」或「闭眼」
+                    # 都是在制造假数据（2026-12-05 实测：误判样本眼块 p50 亮度 <30）。
+                    arr = np.asarray(patch, dtype=np.float32)
+                    gray = arr.mean(axis=2) if arr.ndim == 3 else arr
+                    if arr.ndim == 3:
+                        luma = float(
+                            (0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]).mean()
+                        )
+                    else:
+                        luma = float(gray.mean())
+                    if luma < EYE_LUMA_MIN or lap_var(gray) < EYE_VAR_MIN:
+                        probs = []
+                        break
                     probs.append(_closed_prob(registry, sess, patch))
             if not probs:
                 continue
             judged += 1
-            if float(np.mean(probs)) >= CLOSED_PROB_MIN:
+            # 聚合口径：双眼 min（一只眼 ≥0.75 且另一只也 ≥0.75 才算闭眼）。
+            # 旧「取平均」口径单眼被头发/眼镜拖过线就误报；min 是更严的双票确认。
+            if float(min(probs)) >= CLOSED_PROB_MIN:
                 closed_n += 1
         if blur_n:
             out["face_blur_avg"] = round(blur_sum / blur_n, 1)

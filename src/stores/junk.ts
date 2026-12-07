@@ -3,6 +3,7 @@ import { defineStore } from "pinia";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { JunkHit, JunkReport, JunkRules, JunkRunOutcome, JunkRunProgress } from "../types/junk";
+import { migrateLegacyRules } from "../types/junk";
 import { useAlbumStore } from "./album";
 import { trace } from "../utils/trace";
 
@@ -36,18 +37,16 @@ function loadRules(): JunkRules {
     too_dark: true,
     face_blurry: true,
     eyes_closed: false,
-    person_partial: true,
   };
   try {
     const raw = localStorage.getItem(RULES_KEY);
     if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as Partial<JunkRules>;
+    const parsed = migrateLegacyRules(JSON.parse(raw) as Record<string, unknown>);
     return {
       blurry: parsed.blurry ?? fallback.blurry,
       too_dark: parsed.too_dark ?? fallback.too_dark,
       face_blurry: parsed.face_blurry ?? fallback.face_blurry,
       eyes_closed: parsed.eyes_closed ?? fallback.eyes_closed,
-      person_partial: parsed.person_partial ?? fallback.person_partial,
     };
   } catch {
     return fallback;
@@ -114,7 +113,7 @@ export const useJunkStore = defineStore("junk", () => {
   const canDelete = computed(() => !deleting.value && selectedCount.value > 0);
   const anyRule = computed(
     () => rules.value.blurry || rules.value.too_dark || rules.value.face_blurry
-      || rules.value.eyes_closed || rules.value.person_partial,
+      || rules.value.eyes_closed,
   );
   /** 进度百分比（总数未知时前端画不确定态） */
   const percent = computed(() => {
@@ -183,7 +182,6 @@ export const useJunkStore = defineStore("junk", () => {
           tooDark: rules.value.too_dark,
           faceBlurry: rules.value.face_blurry,
           eyesClosed: rules.value.eyes_closed,
-          personPartial: rules.value.person_partial,
         },
       });
       report.value = outcome.report;
@@ -228,8 +226,17 @@ export const useJunkStore = defineStore("junk", () => {
     deselected.value = next;
   }
 
+  /** 全选：清空反选（= 命中全勾）。筛选场景下「可见集全选」由面板按可见路径补勾，
+   *  语义仍是「反选集清空 + 把可见外也标上」——见 selectVisible。 */
   function selectAll() {
     deselected.value = new Set();
+  }
+
+  /** 筛选场景：把可见集之外的全部取消勾选（反选 = 全部命中 - 可见路径），
+   *  可见集内保持默认全勾。传空集等价 selectAll。 */
+  function selectVisible(visiblePaths: string[]) {
+    const visible = new Set(visiblePaths);
+    deselected.value = new Set(hits.value.filter((h) => !visible.has(h.path)).map((h) => h.path));
   }
 
   function clearSelection() {
@@ -365,6 +372,7 @@ export const useJunkStore = defineStore("junk", () => {
     isSelected,
     toggle,
     selectAll,
+    selectVisible,
     clearSelection,
     refreshMissingCount,
     run: trace("junk.run", run),

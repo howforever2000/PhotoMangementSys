@@ -90,7 +90,7 @@ class _FakeRegistry:
 
 
 class _Face:
-    """眼距 60px 的脸（> 判定下限 20px）。"""
+    """眼距 60px 的脸（> 判定下限 45px，2026-12-05 闸门收紧后仍可判）。"""
 
     def __init__(self, cx, cy):
         self.kps = np.array([[cx - 30, cy], [cx + 30, cy], [cx, cy + 20],
@@ -98,13 +98,42 @@ class _Face:
 
 
 def test_closed_ratio_counts_faces_not_eyes():
-    img = Image.new("RGB", (400, 300), (200, 200, 200))
+    # 纯灰底 (200,200,200)：感知亮度 200 ≥ EYE_LUMA_MIN，方差低但那是**测试图**——
+    # 质量闸门只拦「模型要看的真实照片」，测试里噪声眼块方差需要 ≥ EYE_VAR_MIN。
+    # 用噪声图代替纯色底过闸门，模型桩照旧按队列返回概率。
+    rng = np.random.default_rng(11)
+    img = Image.fromarray(rng.integers(120, 200, (300, 400, 3), dtype=np.uint8), "RGB")
     faces = [_Face(100, 100), _Face(250, 150)]
-    # 第一张脸两眼都闭（0.9/0.9），第二张都睁（0.1/0.1）→ 1/2
+    # 第一张脸两眼都闭（0.9/0.9，min=0.9 ≥ 0.75），第二张都睁（0.1/0.1）→ 1/2
     reg = _FakeRegistry([0.9, 0.9, 0.1, 0.1])
     out = eye_service.analyze_faces(img, faces, reg, dec_scale=1.0)
     assert out["closed_ratio"] == 0.5
     assert out["face_blur_avg"] >= 0.0
+
+
+def test_dark_or_flat_eye_patches_are_not_judged():
+    """质量闸门（2026-12-05）：眼块过暗或无纹理的脸不参与判定，全被拦 → 0.0。
+
+    误判复盘（BUG-2026-1205-001 后续）：暗蓝光/逆光/关键点偏移的眼块被模型判成
+    「闭眼」p50=0.98 —— 质量不足的图块任何输出都是假数据，直接不判。
+    """
+    # 过暗：眼块亮度 < EYE_LUMA_MIN
+    dark = Image.new("RGB", (400, 300), (15, 15, 20))
+    # 无纹理：纯色亮底，方差 ≈ 0 < EYE_VAR_MIN（关键点偏移裁到纯色背景的形态）
+    flat = Image.new("RGB", (400, 300), (200, 200, 200))
+    reg = _FakeRegistry([])          # 不该被消费
+    assert eye_service.analyze_faces(dark, [_Face(200, 150)], reg, 1.0)["closed_ratio"] == 0.0
+    assert eye_service.analyze_faces(flat, [_Face(200, 150)], reg, 1.0)["closed_ratio"] == 0.0
+
+
+def test_one_sided_open_eye_is_not_closed():
+    """聚合口径：双眼 min（2026-12-05）。旧「取平均」下单眼 0.9 + 单眼 0.2 = 0.55
+    不过阈值但已经很擦边；min 口径一只眼没闭就不是闭眼（双票确认）。"""
+    rng = np.random.default_rng(3)
+    img = Image.fromarray(rng.integers(120, 200, (300, 400, 3), dtype=np.uint8), "RGB")
+    reg = _FakeRegistry([0.9, 0.3])   # 左眼闭、右眼睁
+    out = eye_service.analyze_faces(img, [_Face(200, 150)], reg, 1.0)
+    assert out["closed_ratio"] == 0.0
 
 
 def test_closed_prob_reads_index_zero():
@@ -118,7 +147,7 @@ def test_closed_prob_reads_index_zero():
 
 
 def test_small_faces_are_not_judged():
-    """眼距 < 20px 的脸不参与判定（放大到 32×32 是纯插值噪声），无人可判 → 0.0。"""
+    """眼距 < 45px 的脸不参与判定（2026-12-05 闸门收紧），无人可判 → 0.0。"""
     img = Image.new("RGB", (400, 300), (200, 200, 200))
 
     class _TinyFace:

@@ -1,219 +1,162 @@
 <script setup lang="ts">
 /**
- * 扫描入库模块 Hub（FEAT-038，FEAT-105 重做，FEAT-151 统一分区来源）
+ * 扫描入库模块 Hub（FEAT-038 / FEAT-105 / FEAT-151 / FEAT-SCAN-2026-12）
  *
- * 页内结构：模块页头（你在哪 + 分区导航） + 数据带（有多少） + 当前分区内容。
+ * ══════════════════════════════════════════════════════════════════════════
+ * 本版形态（按已确认的效果图 design/redesign-2026-12/scan-tool-mockup）
+ * ──────────────────────────────────────────────────────────────────────────
+ * 整页**只有一块组件面板**，不再有「模块页头 + 数据带 + 分区组件各自工具栏」
+ * 三层堆叠。分区组件自己就是面板（ScanPanel 外壳 + 自己的读数条 + 内容），
+ * 所以 Hub 现在只做三件事：
  *
- * 分区（真值在 `utils/scanModuleTabs.ts`，本页与分组工具子页共用同一份）：
- *   · 全局扫描：默认分区，直接渲染 GlobalScanPanel
- *   · 重复清理：FEAT-143，直接渲染 DedupePanel
- *   · 入库体检：FEAT-152，直接渲染 AlbumHealthPanel（替换掉未开发的「按年·地点浏览」）
- *   · 扫描分组工具：独立子页 /scan/test —— 页头按**路由型 tab** 直接跳转，
- *     不再需要"先点 tab、再点一个打开按钮"的中转占位
+ *   1. 从 URL `?tab=` 读当前分区（深链 / 刷新 / 分享链接都不丢）；
+ *   2. 决定渲染哪个分区组件；
+ *   3. 把「切分区」这件事交给分区组件里那条 tab 条（它们直接 emit pick）。
  *
- * 全局扫描任务状态在 Pinia store 中独立存活，切换分区 / 离开 Hub 不中断扫描。
+ * ── 这一版删掉了什么，为什么 ────────────────────────────────────────────────
+ * · **AppHeader 里的分区 tab**：改版后分区 tab 已经长在面板内部（ScanShell），
+ *   再让 AppHeader 画一遍就是同一排导航画两遍。
+ *
+ *   ⚠️ 2026-12 修订：**顶栏本身保留**。上一版把整条 AppHeader 删了，结果
+ *   /scan 成了全站唯一没有「← 主页」出口的模块页 —— 用户报「没有顶部的主页
+ *   导航栏」。现在 AppHeader 只留身份与出口（不带 tabs），面板内部仍由
+ *   ScanShell 提供分区导航，两者各管一层、不重复。
+ *
+ * · **StatBand 数据带**：原来五格竖排大读数（相册 / 照片 / 已入库 / 已入库照片 /
+ *   任务状态），最小高度 96px。改版后读数条进面板内部（ReadoutStrip，47px），
+ *   而且**每个分区口径不同**（重复清理该看可释放空间，体检该看三档等级）——
+ *   一个全局数据带没法同时说清这四件事。
+ *
+ * · **左侧「排序 / 入库 / 年份」筛选栏**：用户已确认去掉。扫描工具只干
+ *   「扫描入库」一件事，那三组筛选既不改变扫描目标、也不改变扫描行为，
+ *   它真正能收窄的只有相册列表本身 —— 而那个列表在扫描源卡里已经有
+ *   「按名称/路径过滤」这个更贴切的入口。
+ *
+ * ── 分区与 URL 的对应 ─────────────────────────────────────────────────────
+ *   ?tab=global（默认） → GlobalScanPanel（全局扫描）
+ *   ?tab=dedupe         → DedupePanel（重复清理）
+ *   ?tab=junk           → JunkPanel（废片清理，FEAT-237）
+ *   ?tab=health         → AlbumHealthPanel（入库体检）
+ *   ?tab=tool           → 跳转 /scan/test（扫描分组工具，路由型 tab）
+ *
+ * 前三项是**状态型**分区：切分区用 router.replace，不压历史（否则在几个分区
+ * 之间来回切会把返回键塞满）。第四项是**路由型**：它是另一个页面。
  */
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { useAlbumStore } from "../stores/album";
-import { useContentStore } from "../stores/content";
-import { useScanTotals } from "../composables/useScanTotals";
+import AppHeader from "../components/ui/AppHeader.vue";
 import GlobalScanPanel from "../components/GlobalScanPanel.vue";
 import DedupePanel from "../components/DedupePanel.vue";
+import JunkPanel from "../components/JunkPanel.vue";
 import AlbumHealthPanel from "../components/AlbumHealthPanel.vue";
-import AppHeader from "../components/ui/AppHeader.vue";
-import StatBand, { type StatItem } from "../components/ui/StatBand.vue";
 import {
   DEFAULT_SCAN_SECTION,
-  SCAN_SECTIONS,
-  scanModuleTabs,
+  SCAN_TOOL_TAB,
+  scanSection,
   type ScanSectionKey,
 } from "../utils/scanModuleTabs";
 
 const route = useRoute();
 const router = useRouter();
-const albumStore = useAlbumStore();
-const contentStore = useContentStore();
-/** 全库入库读数（去重口径）：见 composable 头注释，不能用相册列表相加 */
-const scanTotals = useScanTotals();
 
-/** 页头分区：状态型（本页内切换）+ 路由型（/scan/test）由 AppHeader 自动分流 */
-const moduleTabs = scanModuleTabs();
-
-const activeTab = ref<ScanSectionKey>(DEFAULT_SCAN_SECTION);
-
-/** 是否是一个合法的页内分区 key */
+/** 是否为合法的页内分区 key */
 function isSectionKey(k: string): k is ScanSectionKey {
-  return SCAN_SECTIONS.some((s) => s.key === k);
+  return k === "global" || k === "dedupe" || k === "junk" || k === "health";
 }
 
 /**
- * 切换页内分区：状态 + URL 一起改（URL 是真源，刷新 / 分享链接不丢）
+ * 当前分区：**URL 是唯一真源**。
  *
- * 与智慧相册同一套口径（FEAT-112 的双向同步）：用 `replace` 而不是 `push`，
- * 否则在几个分区之间来回切会把历史塞满，按返回键要按好几次才回得到 Home。
+ * 不再用 `ref` + watch 双向同步 —— 那一套在 FEAT-105/112 里踩过坑：
+ * 组件不重新挂载时只靠 onMounted 读一次 query，会出现「点了 tab 没反应」。
+ * 现在直接派生：URL 变 → computed 变 → 渲染变，单向且没有第二份状态。
+ */
+const activeTab = computed<ScanSectionKey>(() => {
+  const q = String(route.query.tab ?? "");
+  return isSectionKey(q) ? q : DEFAULT_SCAN_SECTION;
+});
+
+/**
+ * 切分区：写 URL（replace，不压历史）
+ *
+ * 分区组件里的 tab 条会 emit 分区 key，包括路由型的 tool ——
+ * 这里统一分流：tool 走 push 到 `/scan/test`，其余走 replace 改 query。
  */
 function pickTab(key: string) {
+  if (key === "tool" || key === SCAN_TOOL_TAB.to) {
+    router.push(SCAN_TOOL_TAB.to ?? "/scan/test").catch(() => {});
+    return;
+  }
   if (!isSectionKey(key)) return;
-  activeTab.value = key;
-  syncTabQuery(key);
-}
-
-function syncTabQuery(key: ScanSectionKey) {
-  if (String(route.query.tab ?? "") === key) return;
+  if (activeTab.value === key && String(route.query.tab ?? "") === key) return;
   router.replace({ path: route.path, query: { ...route.query, tab: key } }).catch(() => {});
 }
 
-/**
- * 响应 URL query 变化（不只 onMounted）
- *
- * 相册扫描分组工具子页的页头显示同一排分区：点「入库体检」时它是
- * `router.push({ path: "/scan", query: { tab: "health" } })` —— 若我们本来就在 /scan，
- * vue-router 不会重新挂载组件，只靠 onMounted 读一次就会出现「点了没反应」。
- */
-watch(
-  () => route.query.tab,
-  (tab) => {
-    const key = String(tab ?? "");
-    if (!isSectionKey(key)) return;
-    if (key !== activeTab.value) activeTab.value = key;
-  },
-);
+/** 进页面时把 URL 补齐，保证刷新 / 分享链接能回到同一块 */
+onMounted(() => {
+  const q = String(route.query.tab ?? "");
+  if (!isSectionKey(q) && q !== "tool") {
+    router.replace({ path: route.path, query: { ...route.query, tab: activeTab.value } }).catch(() => {});
+  }
+});
 
-/* ---------------- 数据带读数 ---------------- */
-const totalAlbums = ref(0);
-const totalPhotos = ref(0);
-const scannedAlbums = ref(0);
-/**
- * 已入库照片（去重路径数）
- *
- * BUG-2026-1122-005：这里原来是「每册 scanned_photo_count 相加」，父子相册 /
- * 重复导入 / 历史冗余行都会让同一张照片被算多次，页头能出现
- * 「照片 25384 / 已入库 60585」。改为读后端 `scan_library_totals().paths`。
- */
-const scannedIn = computed(() => scanTotals.totals.value?.paths ?? 0);
-/** 全局扫描任务状态（用于数据带与页头读数） */
-const globalRunning = computed(() => contentStore.globalScanJob.running);
-const globalDoneCount = computed(
-  () => contentStore.globalScanJob.items.filter((i) => i.status === "done").length,
-);
-const globalFailedCount = computed(
-  () => contentStore.globalScanJob.items.filter((i) => i.status === "failed").length,
-);
-
+/* 分区标题用于 document.title（可选，但便于区分标签页） */
 watch(
-  () => albumStore.albums,
-  (list) => {
-    totalPhotos.value = list.reduce((n, a) => n + (a.photo_count || 0), 0);
-    totalAlbums.value = list.length;
-    scannedAlbums.value = list.filter((a) => (a.scanned_photo_count || 0) > 0).length;
-    // BUG-2026-0917-002：此前 scannedIn 声明后从未赋值，第四格「已入库照片」永远显示 0，
-    // 与智慧相册页「653 已扫描入库照片」自相矛盾。
-    // BUG-2026-1122-005：现在改读去重口径（相册列表变化 = 扫描/删除/导入之后，正是读数该刷新的时刻）。
-    void scanTotals.refresh();
+  activeTab,
+  (k) => {
+    const s = scanSection(k);
+    if (s) document.title = `栖影 · 图片扫描 · ${s.navLabel}`;
   },
   { immediate: true },
 );
-
-/** 数据带：旧 hero 里的五格搬过来。
- *  任务状态单占一格：它是这页唯一"会变"的值，放在带尾不会打乱前面四个静态读数。 */
-const statItems = computed<StatItem[]>(() => {
-  const jobValue = globalRunning.value
-    ? "运行中"
-    : globalDoneCount.value || globalFailedCount.value
-      ? `${globalDoneCount.value}/${globalDoneCount.value + globalFailedCount.value}`
-      : "—";
-  return [
-    { label: "相册", value: totalAlbums.value, unit: "个" },
-    { label: "照片", value: totalPhotos.value, unit: "张" },
-    {
-      label: "已入库相册",
-      value: scannedAlbums.value,
-      unit: "个",
-      progress: totalAlbums.value ? scannedAlbums.value / totalAlbums.value : 0,
-      progressTone: "muted",
-    },
-    {
-      label: "已入库照片",
-      value: scannedIn.value,
-      unit: "张",
-      progress: totalPhotos.value ? scannedIn.value / totalPhotos.value : 0,
-    },
-    {
-      label: "全局扫描任务",
-      value: jobValue,
-      tone: globalRunning.value ? "up" : "mute",
-      note: globalFailedCount.value ? `${globalFailedCount.value} 个失败` : undefined,
-    },
-  ];
-});
-
-/** 页头读数：一行说清这页在干什么 */
-const headerMeta = computed(() => {
-  const parts: string[] = [];
-  if (scannedAlbums.value) parts.push(`${scannedAlbums.value} 个相册已入库`);
-  if (globalRunning.value) parts.push("后台扫描中");
-  return parts.join(" · ");
-});
-
-onMounted(async () => {
-  // 读 query 深链（子页跳回来 / 刷新 / 分享链接）；没带或非法值就把 URL 补齐，
-  // 这样页头那排分区能正确高亮「当前在哪一块」。
-  const q = String(route.query.tab ?? "");
-  if (isSectionKey(q)) activeTab.value = q;
-  else syncTabQuery(activeTab.value);
-
-  if (!albumStore.albums.length) {
-    try {
-      await albumStore.fetchAlbums();
-    } catch {
-      /* 数据带统计不可用也不阻塞 */
-    }
-  }
-});
 </script>
 
 <template>
-  <div class="scan-page" :style="{ color: 'var(--fg)' }">
-    <!-- 大组件页头：组件名 + 本组件内部分区（全局扫描 / 重复清理 / 入库体检 / 扫描分组工具） -->
-    <AppHeader
-      title="扫描入库"
-      icon="📥"
-      :meta="headerMeta"
-      :tabs="moduleTabs"
-      :active="activeTab"
-      @pick="pickTab"
-    />
+  <div class="scan-hub">
+    <!-- 顶部主页导航：全站一致的一层（回主页 + 模块身份 + 搜索 + 账户）。
+         分区 tab 不放在这里 —— 它们长在面板内部，两处都画会变成同一排导航出现两次。 -->
+    <AppHeader title="扫描入库" icon="🗂️" />
 
-    <!-- 数据带：相册 / 照片 / 已入库 / 任务状态 -->
-    <StatBand :items="statItems" class="scan-stats" />
-
-    <!-- 当前分区内容：三项都在 Hub 内直接渲染（分组工具走路由，不占这里） -->
-    <section class="scan-active-area">
-      <GlobalScanPanel v-if="activeTab === 'global'" />
-      <DedupePanel v-else-if="activeTab === 'dedupe'" />
-      <AlbumHealthPanel v-else-if="activeTab === 'health'" />
-    </section>
+    <div class="scan-canvas">
+      <!-- 状态型分区：每个分区自己就是一块完整面板（页头 + tab 条 + 内容） -->
+      <GlobalScanPanel v-if="activeTab === 'global'" @pick="pickTab" />
+      <DedupePanel v-else-if="activeTab === 'dedupe'" @pick="pickTab" />
+      <JunkPanel v-else-if="activeTab === 'junk'" @pick="pickTab" />
+      <AlbumHealthPanel v-else-if="activeTab === 'health'" @pick="pickTab" />
+    </div>
   </div>
 </template>
 
 <style scoped>
-/* ---- 页面壳（FEAT-105）----
-   只负责左右留白与纵向节奏；宽度不锁 max-width，
-   扫描队列表与相册双列在宽屏下应该铺开而不是居中缩窄。 */
-.scan-page {
-  min-height: 100vh;
-  padding-bottom: 48px;
+/* 宿主负责两件事：顶栏占一行、剩下的高度全部给面板。
+   ⚠️ 上一版只写 min-height:100vh，面板按内容定高 —— 1440×900 下底部空出
+   近 200px，整块组件看着像“没铺满的草稿”。现在用 flex 把剩余高度交给面板，
+   面板再交给结果卡，页面才是一整块。 */
+.scan-hub {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  box-sizing: border-box;
 }
 
-/* 数据带（FEAT-107）自带 padding + 下缘发丝线，外层只控纵向节奏。 */
-.scan-stats { margin: 0 0 16px; }
+/* 画布：只给一圈留白，面板自己收边（圆角/边框/阴影）。
+   这样把任何一个分区组件单独拿出去用，它依然是一块完整的东西。 */
+.scan-canvas {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  padding: 12px 16px 16px;
+  box-sizing: border-box;
+}
 
-/* 内容区左右留白与页头/数据带对齐（--sp-8 = 52px） */
-.scan-active-area { padding: 0 var(--sp-8); }
+.scan-canvas > * {
+  flex: 1;
+  min-height: 0;
+}
 
-/* 窄窗：页头收窄时内容区同步跟上 */
 @media (max-width: 900px) {
-  .scan-active-area { padding: 0 var(--sp-5); }
+  .scan-canvas {
+    padding: 10px 12px 12px;
+  }
 }
 </style>

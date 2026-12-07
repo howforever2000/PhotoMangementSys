@@ -267,9 +267,14 @@ async fn tone_worker(
         if cancel.load(Ordering::SeqCst) {
             break;
         }
+        let t_batch = std::time::Instant::now();
         // 有缓存缩略图就用缩略图（256px / ~59KB）：影调与清晰度都是 256px 口径，
         // 解缩略图实测 1.9ms/张，解原图（5~10MB JPEG）是它的 4~8 倍。
         // 缩略图文件缺失时逐张退回原图，不因缓存不全少算指标。
+        let thumb_hit = chunk
+            .iter()
+            .filter(|p| thumbs.get(*p).map(|t| std::path::Path::new(t).is_file()).unwrap_or(false))
+            .count();
         let srcs: Vec<crate::tone::ToneSrc> = chunk
             .iter()
             .map(|p| match thumbs.get(p) {
@@ -311,6 +316,16 @@ async fn tone_worker(
             Err(e) => crate::logger::log_warn(&format!("[junk.run] 影调批写回失败: {e}")),
         }
         ctr.tone_done.fetch_add(chunk.len(), Ordering::Relaxed);
+        let batch_ms = t_batch.elapsed().as_millis();
+        // 每批一行：张数 / 批耗时 / 均摊单张（R4：判别过程可回溯，不逐张刷日志）
+        crate::logger::log_info(&format!(
+            "[junk.run] 影调批：{} 张 · {}ms · 均摊 {:.1}ms/张 · 缩略图命中 {}/{}",
+            chunk.len(),
+            batch_ms,
+            batch_ms as f64 / chunk.len().max(1) as f64,
+            thumb_hit,
+            chunk.len()
+        ));
     }
     crate::logger::log_info(&format!(
         "[junk.run] 影调腿结束：{} 张（缩略图 {} 张 / 原图 {} 张）· {}ms",
@@ -325,7 +340,6 @@ async fn tone_worker(
 async fn face_worker(
     app: tauri::AppHandle,
     paths: Vec<String>,
-    need_partial: bool,
     needs: &std::collections::HashMap<String, (bool, bool)>,
     cancel: Arc<AtomicBool>,
     ctr: Arc<Counters>,
@@ -336,6 +350,7 @@ async fn face_worker(
     let t0 = std::time::Instant::now();
     let mut fails = 0usize;
     let mut no_face = 0usize;
+    let mut closed_n = 0usize;
     let client = match crate::vision::build_client() {
         Ok(c) => c,
         Err(e) => {
@@ -352,11 +367,12 @@ async fn face_worker(
         // 一批里只要有一张还要闭眼，就带 need_eyes（同一批共用一次请求）
         let need_eyes = chunk.iter().any(|p| needs.get(p).map(|v| v.0).unwrap_or(true));
         let need_blur = chunk.iter().any(|p| needs.get(p).map(|v| v.1).unwrap_or(true));
+        let t_batch = std::time::Instant::now();
         let metrics = match crate::vision::junk_face_metrics(
             &client,
             chunk,
             FACE_BATCH,
-            need_partial,
+            false,
             need_eyes,
             need_blur,
             Some(cancel.clone()),
@@ -383,15 +399,22 @@ async fn face_worker(
                 continue;
             }
         };
+        let batch_ms = t_batch.elapsed().as_millis();
 
         let mut patches: std::collections::HashMap<String, Patch> =
             std::collections::HashMap::with_capacity(chunk.len());
+        let mut batch_closed = 0usize;
         for m in &metrics {
             if m.path.is_empty() {
                 continue;
             }
             if m.faces == 0 {
                 no_face += 1;
+            }
+            // 闭眼计数（判别过程可观测：每批报一次，不逐张刷日志）
+            if m.eyes_closed_ratio >= 0.5 {
+                closed_n += 1;
+                batch_closed += 1;
             }
             let p = patches.entry(m.path.clone()).or_default();
             // < 0 = Python 侧「未测」（无人脸 / 模型缺失）→ 落库 NULL 表示未测
@@ -407,14 +430,65 @@ async fn face_worker(
             Err(e) => crate::logger::log_warn(&format!("[junk.run] 人脸批写回失败: {e}")),
         }
         ctr.face_done.fetch_add(chunk.len(), Ordering::Relaxed);
+        // 每批一行：张数 / 批耗时 / 均摊单张 / 闭眼命中 —— 判别过程可回溯（R4）
+        crate::logger::log_info(&format!(
+            "[junk.run] 人脸批：{} 张 · {}ms · 均摊 {:.1}ms/张 · 闭眼命中 {} · 累计闭眼 {}",
+            chunk.len(),
+            batch_ms,
+            batch_ms as f64 / chunk.len().max(1) as f64,
+            batch_closed,
+            closed_n
+        ));
+        // 慢张逐条 WARN（阈值 = 单张 > 500ms：正常 15~50ms，超过就是卡解码/卡服务）
+        for m in &metrics {
+            if m.elapsed_ms > 500.0 {
+                crate::logger::log_warn(&format!(
+                    "[junk.run] 慢张：{} · {}ms（faces={}）",
+                    m.path,
+                    m.elapsed_ms as u64,
+                    m.faces
+                ));
+            }
+        }
     }
     crate::logger::log_info(&format!(
-        "[junk.run] 人脸腿结束：{} 张（含半截人物 {} 张 · 无人脸 {} 张）· {}ms",
+        "[junk.run] 人脸腿结束：{} 张 · 闭眼命中 {} · 无人脸 {} · 总耗时 {}ms · 均摊 {:.1}ms/张",
         ctr.face_done.load(Ordering::Relaxed),
-        need_partial as usize,
+        closed_n,
         no_face,
-        t0.elapsed().as_millis()
+        t0.elapsed().as_millis(),
+        t0.elapsed().as_millis() as f64 / ctr.face_done.load(Ordering::Relaxed).max(1) as f64
     ));
+}
+
+/// 闭眼指标口径标记（app_settings 的 key）：2026-12-05 口径升级
+/// （眼块质量闸门 + 双眼 min ≥0.75，Python eye_service.py）后旧值全部作废重测。
+/// 一次性：第一次跑废片判定时作废 + 置标记，之后零开销。
+const EYE_METRICS_EPOCH_KEY: &str = "junk.eye_metrics_epoch";
+const EYE_METRICS_EPOCH: &str = "2026-12-05-gate0.75";
+
+/// 口径升级落地：旧闭眼指标还没作废过就清 NULL（下一轮规划自动重测）。
+/// 独立小函数：失败只记日志不阻塞判定（旧值顶多再陪跑一轮）。
+fn maybe_invalidate_legacy_eye_metrics(app: &tauri::AppHandle) {
+    let r: Result<bool, String> = with_db(app, |db| {
+        let already = match db.get_setting(EYE_METRICS_EPOCH_KEY).map_err(|e| e.to_string())? {
+            Some(v) => v == EYE_METRICS_EPOCH,
+            None => false,
+        };
+        if already {
+            return Ok(false);
+        }
+        let n = db.invalidate_legacy_eye_metrics().map_err(|e| e.to_string())?;
+        db.set_setting(EYE_METRICS_EPOCH_KEY, EYE_METRICS_EPOCH)
+            .map_err(|e| e.to_string())?;
+        crate::logger::log_info(&format!(
+            "[junk.run] 闭眼口径升级（质量闸门 + 双眼min≥0.75）：作废旧指标 {n} 行，本轮将自动重测"
+        ));
+        Ok(true)
+    });
+    if let Err(e) = r {
+        crate::logger::log_warn(&format!("[junk.run] 闭眼口径升级检查失败（不影响本轮判定）: {e:?}"));
+    }
 }
 
 /// 主流水线（服务层；命令层只做单飞与取消位复位）
@@ -428,6 +502,9 @@ pub async fn run(
     let cancel = cancel_flag();
     let threads = threads.max(1);
     let ctr = Arc::new(Counters::default());
+
+    // ── 0. 口径升级检查：旧闭眼指标一次性作废（在规划前，作废行会被当成缺指标排队）──
+    maybe_invalidate_legacy_eye_metrics(app);
 
     // ── 1. 先行判定：毫秒级，让用户立刻看到「基于已有指标」的结果 ─────────
     emit(app, progress("judge", &ctr, "正在按当前规则判定…", None));
@@ -452,13 +529,6 @@ pub async fn run(
     let face_paths: Vec<String> = targets
         .iter()
         .filter(|t| t.needs_face)
-        .map(|t| t.path.clone())
-        .collect();
-    // 还缺「半截人物」的那部分要额外跑 YOLO det（人脸腿最贵的一段），
-    // 单独成一组：实测带上 det 是 32.3ms/张，不带是 15.5ms/张。
-    let partial_paths: Vec<String> = targets
-        .iter()
-        .filter(|t| t.needs_face && t.needs_person_partial)
         .map(|t| t.path.clone())
         .collect();
     ctr.tone_total.store(tone_paths.len(), Ordering::Relaxed);
@@ -533,12 +603,6 @@ pub async fn run(
         let app = app.clone();
         let ctr = ctr.clone();
         let cancel = cancel.clone();
-        let partial = partial_paths.clone();
-        let rest: Vec<String> = face_paths
-            .iter()
-            .filter(|p| !partial_paths.contains(p))
-            .cloned()
-            .collect();
         // 每张照片到底缺哪一项：只算缺的那一项（闭眼与清晰度是两回事，
         // 对齐 + Laplacian 与两次小模型推理各算一遍都是钱）
         let needs: std::collections::HashMap<String, (bool, bool)> = targets
@@ -550,10 +614,9 @@ pub async fn run(
             if face_paths.is_empty() || !face_ready {
                 return;
             }
-            // 先跑「还需要半截人物」的（带 det），再跑纯指标的（不跑 det）。
-            // 两组串行：并发跑只会让 det 和 SCRFD 互相抢 NPU/DML。
-            face_worker(app.clone(), partial, true, &needs, cancel.clone(), ctr.clone()).await;
-            face_worker(app, rest, false, &needs, cancel, ctr).await;
+            // 「人物半截」规则已移除（2026-12-05）：不再跑 YOLO det 分组，
+            // 全部走 need_partial=false 的纯指标通道（15.5ms/张，不再有 32.3ms 的 det 档）。
+            face_worker(app, face_paths, &needs, cancel, ctr).await;
         })
     };
 

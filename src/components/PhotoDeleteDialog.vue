@@ -20,7 +20,6 @@
  * `delete_photo_records` 的 P0 修复）；现在「选方式」只剩这一处。
  */
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { useThemeStore } from "../stores/theme";
 
 export type DeleteMode = "remove" | "reassign" | "purge" | "trash";
 /**
@@ -65,8 +64,6 @@ const emit = defineEmits<{
   (e: "reassign", target: { pid?: string; name?: string }): void;
   (e: "cancel"): void;
 }>();
-
-const theme = useThemeStore();
 
 const count = computed(() => props.paths?.length ?? 0);
 const context = computed<DeleteContext>(() => props.context ?? "album");
@@ -155,12 +152,7 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
 <template>
   <Teleport to="body">
     <div v-if="paths" class="pdd-mask" @click.self="emit('cancel')">
-      <div
-        class="pdd-dialog"
-        role="dialog"
-        aria-modal="true"
-        :style="{ background: theme.isDark ? 'rgba(30,34,46,.96)' : '#fff' }"
-      >
+      <div class="pdd-dialog" role="dialog" aria-modal="true">
         <!-- 第一屏：选处理方式 -->
         <template v-if="view === 'modes'">
           <h4 class="pdd-title">处理这张照片（{{ count }} 张）</h4>
@@ -250,6 +242,13 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
   flex-direction: column;
   gap: 10px;
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28);
+  /* 底色与字色必须取**同一套**令牌（BUG-2026-1202-002）：
+     旧写法底色跟「深/浅模式」（theme.isDark）走、字色继承 body 的 --color-text
+     （按**实际背景**推导），在「浅色背景 + 深色模式」下就成了深底深字 —— 弹窗里
+     标题/说明/选项全看不见，只剩 emoji 图标。--popup-bg / --popup-fg 是 theme.ts
+     为弹层下发的一对（底色取文字色的反向实色），永远同向，不会再撞。 */
+  background: var(--popup-bg, #ffffff);
+  color: var(--popup-fg, #1f2733);
 }
 .pdd-title {
   margin: 0;

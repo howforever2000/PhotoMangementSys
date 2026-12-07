@@ -79,6 +79,8 @@ export const REMEMBERED_FIELDS: Record<string, readonly string[]> = {
   grid_person: ["cellSize"],
   /** 收藏页的格子尺寸（px）—— 收藏页的尺寸滑条在用 */
   grid_collection: ["cellSize"],
+  /** 废片清理结果网格的格子尺寸（px）—— 与上面三处同范式、独立一份（FEAT-237e） */
+  grid_junk: ["cellSize"],
 
   // ── 其它「上次调好就一直用」的档位 ───────────────────────────────────
   /** 分类管理「AI 匹配度」档位（0~100）—— 用户新建分类时沿用上次调过的值 */

@@ -13,10 +13,18 @@ import { isVirtualAlbum } from "../types/album";
 import { useVaultStore } from "../stores/vault";
 import type { Folder, ManualTree } from "../types/folder";
 import { justifyRows, type JustifiedCell, type JustifiedRow } from "../utils/justifiedRows";
+import {
+  buildLocationBuckets,
+  hasCityLevel,
+  matchesLocation,
+  splitLocation,
+  type LocationFilter,
+  type LocationProvinceBucket,
+} from "../utils/locationPath";
+import { rootAlbumCount, topLevelGroups } from "../utils/manualGroups";
 import ManualSort from "./ManualSort.vue";
 import AlbumCard from "../components/AlbumCard.vue";
-import StatBand, { type StatItem } from "../components/ui/StatBand.vue";
-import AppHeader from "../components/ui/AppHeader.vue";
+import ReadoutStrip, { type ReadoutItem } from "../components/ui/ReadoutStrip.vue";
 import ConfirmDialog from "../components/ConfirmDialog.vue";
 import ImportErrorsDialog from "../components/ImportErrorsDialog.vue";
 import EmptyState from "../components/EmptyState.vue";
@@ -805,29 +813,27 @@ const sortMode = ref<"date" | "location" | "manual">(
 const virtualAlbums = computed(() => store.albums.filter(isVirtualAlbum));
 const normalAlbums = computed(() => store.albums.filter((a) => !isVirtualAlbum(a)));
 
-/** 按地点排序的相册（手动 location 标签），无地点的排在最后 */
-const locationSortedAlbums = computed(() => {
-  return [...normalAlbums.value].sort((a, b) => {
-    const la = a.location ?? "￿"; // 无地点排最后
-    const lb = b.location ?? "￿";
-    return la.localeCompare(lb);
-  });
-});
-
 /** 切换排序方式并持久化到 localStorage */
 function setSortMode(mode: "date" | "location" | "manual") {
   sortMode.value = mode;
   // 切换排序方式时清空折叠状态（各模式共用 collapsed，避免串扰）
   collapsed.value = new Set();
+  /* 各模式的筛选维度互不相通：年份筛选切到按地点后没有落点，地点筛选切回按时间
+     同理。一律清空，否则会出现「看不见的条件还在生效」—— 墙板少了一半却找不到原因。 */
+  yearFilter.value = null;
+  locFilter.value = null;
+  activeManualGroupId.value = undefined;
   localStorage.setItem("album-sort-mode", mode);
 }
 
 /** 手动排序组件实例引用（用于调用其全部折叠/展开） */
 const manualSortRef = ref<InstanceType<typeof ManualSort> | null>(null);
 
-/* -------------------- 左侧栏筛选（FEAT-105） --------------------
+/* -------------------- 左侧栏筛选（FEAT-105 / FEAT-229） --------------------
    左栏是**模块内部件**，不是导航：它只收窄当前页的可见集合。
-   三项互不冲突，可叠加：年份（date 模式可用的时间维度） × 入库状态 × 搜索词。
+   「入库」× 搜索词恒定；第三组**随排序方式换维度**：
+     · 按时间 → 年份（收窄）· 按地点 → 省 → 市两级（收窄）· 手动 → 自建大组（定位）
+   三者不叠加，切换排序时清空另一个模式的筛选（见 setSortMode）。
    选择写 localStorage：用户改过的视图要能留住（与 sortMode 一致的做法）。 */
 
 /** 入库状态筛选：all=全部 · in=已入库 · out=未入库 */
@@ -847,19 +853,65 @@ function setYearFilter(y: number | null) {
   collapsed.value = new Set();
 }
 
+/* 地点筛选（FEAT-229）：左栏第三组在「按地点」模式下换成省 → 市两级。
+   地点仍是 albums.location 一条字符串，两级由 utils/locationPath 解析 ——
+   不新增表 / 不改后端，解析规则有单测钉住。 */
+const locFilter = ref<LocationFilter | null>(null);
+/** 左栏已展开的省（点省行才露出市） */
+const expandedProvinces = ref<Set<string>>(new Set());
+
+function isProvinceExpanded(province: string): boolean {
+  return expandedProvinces.value.has(province);
+}
+
+/** 选地点：null = 全部；只给省 = 整个省；省 + 市 = 具体城市 */
+function setLocFilter(province: string | null, city: string | null = null) {
+  locFilter.value = province === null ? null : { province, city };
+  if (province === null) return;
+  // 选中即展开该省，否则用户点了省却看不到市
+  expandedProvinces.value = new Set(expandedProvinces.value).add(province);
+}
+
+/** 点省级行：收窄到该省，同时展开 / 收起市级列表 */
+function toggleProvince(p: LocationProvinceBucket) {
+  const wasOpen = isProvinceExpanded(p.province);
+  setLocFilter(p.province, null);
+  if (!hasCityLevel(p)) return; // 只有一个市 / 直辖市：省行本身就是最细一级
+  const next = new Set(expandedProvinces.value);
+  if (wasOpen) next.delete(p.province);
+  else next.add(p.province);
+  expandedProvinces.value = next;
+}
+
 /** 当前可见相册：左栏筛选叠在普通相册上（虚拟相册单独成块，不受这里影响） */
 const visibleAlbums = computed(() => {
   let list = normalAlbums.value;
   if (scanFilter.value === "in") list = list.filter((a) => (a.scanned_photo_count || 0) > 0);
   if (scanFilter.value === "out") list = list.filter((a) => !a.scanned_photo_count);
   // 年份筛选：扁平密排后没有分組标题可跳，所以直接在这里收窄集合
-  if (yearFilter.value !== null) {
+  if (sortMode.value === "date" && yearFilter.value !== null) {
     list = list.filter((a) => {
       const y = a.shoot_time ? Number(String(a.shoot_time).slice(0, 4)) || 0 : 0;
       return y === yearFilter.value;
     });
   }
+  // 地点筛选：省 / 市两级落到同一条 location 字符串上（前端解析，见 utils/locationPath）
+  if (sortMode.value === "location" && locFilter.value) {
+    const filter = locFilter.value;
+    list = list.filter((a) => matchesLocation(a.location, filter));
+  }
   return list;
+});
+
+/** 按地点排序的相册（手动 location 标签），无地点的排在最后。
+ *  取 visibleAlbums（而不是 normalAlbums）：按地点模式同样要吃「入库」与「省 / 市」筛选。 */
+const locationSortedAlbums = computed(() => {
+  return [...visibleAlbums.value].sort((a, b) => {
+    if (a.location === b.location) return 0;
+    if (!a.location) return 1;
+    if (!b.location) return -1;
+    return a.location.localeCompare(b.location);
+  });
 });
 
 /** 左栏"年份"区：从全量普通相册统计，不随年份筛选变化（否则选完就只剩一行） */
@@ -874,19 +926,55 @@ const yearBuckets = computed<Array<{ year: number; count: number }>>(() => {
     .sort((a, b) => (a.year === 0 ? 1 : b.year === 0 ? -1 : b.year - a.year));
 });
 
-/** 地点分组：按地点名分组（保持 A-Z 顺序，无地点排最后） */
-const locationGroups = computed<Array<{ location: string | null; albums: Album[] }>>(() => {  const groups: Array<{ location: string | null; albums: Album[] }> = [];
-  const map = new Map<string | null, Album[]>();
+/** 左栏"地点"区：从全量普通相册统计省 → 市两级（与年份区同口径，不随筛选缩水） */
+const locationBuckets = computed(() => buildLocationBuckets(normalAlbums.value.map((a) => a.location)));
+
+/** 地点分组：按**解析后的「省 · 市」**归并，而不是按原始字符串。
+ *  同一座城的三种写法（离线「省 · 市」/ 联网兜底「国 · 省 · 市 · 区」/ 手填）在墙上
+ *  应该是一段，而不是三段；排序按「省 · 市」的中文顺序，无地点排最后。 */
+const locationGroups = computed<Array<{ location: string | null; albums: Album[] }>>(() => {
+  const map = new Map<string, Album[]>();
   for (const a of locationSortedAlbums.value) {
-    const loc = a.location ?? null;
-    if (!map.has(loc)) map.set(loc, []);
-    map.get(loc)!.push(a);
+    const path = splitLocation(a.location);
+    const key = path ? (path.city ? `${path.province} · ${path.city}` : path.province) : "__none__";
+    const list = map.get(key);
+    if (list) list.push(a);
+    else map.set(key, [a]);
   }
-  for (const [loc, albums] of map) {
-    groups.push({ location: loc, albums });
-  }
-  return groups;
+  return [...map.entries()]
+    .sort(([a], [b]) => {
+      if (a === "__none__") return 1;
+      if (b === "__none__") return -1;
+      return a.localeCompare(b, "zh-Hans-CN");
+    })
+    .map(([key, albums]) => ({ location: key === "__none__" ? null : key, albums }));
 });
+
+/* -------------------- 手动排序：左栏「分类」大组（FEAT-229） --------------------
+   手动模式没有「年份 / 地点」这两个维度，左栏第三组换成用户自己的分类大组。
+   它只做**定位**（滚到该组并高亮），不收窄可见集合 —— 手动树里拖拽依赖完整上下文，
+   把别的组藏起来反而没法搬相册。 */
+const manualTree = ref<ManualTree | null>(null);
+/** 当前定位的大组（null = 未分组；undefined = 还没点过，不假装"当前在某一组"） */
+const activeManualGroupId = ref<number | null | undefined>(undefined);
+
+/** 树由 ManualSort 加载后 emit：一次 IPC、两边同一份，改完即刷新 */
+const manualGroups = computed(() => topLevelGroups(manualTree.value));
+const manualRootCount = computed(() => rootAlbumCount(manualTree.value));
+
+function jumpToManualGroup(folderId: number | null) {
+  activeManualGroupId.value = folderId;
+  if (sortMode.value !== "manual") return;
+  if (folderId === null) manualSortRef.value?.jumpToRoot();
+  else manualSortRef.value?.jumpToFolder(folderId);
+}
+
+/** 清除左栏全部筛选（年份 / 入库 / 地点） */
+function clearAllFilters() {
+  setYearFilter(null);
+  setScanFilter("all");
+  setLocFilter(null);
+}
 
 /** 折叠状态：key 为地点分组的唯一标识（日期墙是扁平密排，没有折叠分组） */
 const collapsed = ref<Set<string>>(new Set());
@@ -943,41 +1031,21 @@ const dateOrderedAlbums = computed(() =>
 );
 
 /**
- * FEAT-103：顶部统计数据带（替代原来的「无统计」空白页头）
+ * 读数条四格（页头正下方，单行）
  *
- * 这一页之前**没有任何聚合读数** —— 用户看到的是一堆卡片，但不知道
- * "总量多少 / 多少已入库 / 多少还没扫 / 占多大空间"。这些恰恰是相册管理
- * 最该先回答的问题，所以数据带放在页头正下方，先于任何分组。
+ * 这一页需要先回答「有多少、还差多少」：相册 / 照片 / 占用 / 待入库。
+ * 组级与卡片级已有「每相册张数、拍摄年、路径」，不重复上移。
  *
- * 读数的取舍依据：
- *   · 相册 / 照片 —— 最基础的两个量级
- *   · 已入库 / 待入库 —— 直接指向"下一步该做什么"（待入库非 0 就该去扫）
- *   · 占用 —— 本机存储压力，笔记本用户关心
- *   ← 组级/卡片级已有"每相册张数、拍摄年、路径"，不重复上移
+ * 与旧 StatBand 版（FEAT-103）的区别只在呈现，不在口径：
+ *   旧版是竖排大数字（标签 → 30px 读数 → 注释 → 进度线 → 柱阵，最小高 96px）；
+ *   这一版压成一行（标签 / 读数 / 脚注同基线，47px），因为这一页的主角
+ *   是下方封面墙，一屏要看见 12 个相册 —— 读数条多占 50px 就少看一整行封面。
  */
-/**
- * 数据带的微型柱阵（FEAT-106）：按年份分布的相册数。
- *
- * 为什么这个数据有意义：它是“照片墙上方的一眼概览”——
- * 哪个年份的相册多，一眼看到。而不用点开左栏的年份列表。
- */
-const yearBars = computed(() => {
-  const map = new Map<number, number>();
-  for (const a of normalAlbums.value) {
-    const y = a.shoot_time ? Number(String(a.shoot_time).slice(0, 4)) || 0 : 0;
-    map.set(y, (map.get(y) ?? 0) + 1);
-  }
-  const years = [...map.entries()].sort((a, b) => a[0] - b[0]);
-  if (!years.length) return [];
-  const max = Math.max(...years.map(([, n]) => n));
-  return years.map(([, n]) => (n / max) * 100);
-});
-
-const statItems = computed<StatItem[]>(() => {
+const readoutItems = computed<ReadoutItem[]>(() => {
   const all = normalAlbums.value;
   const totalPhotos = all.reduce((n, a) => n + (a.photo_count || 0), 0);
   const scannedAlbums = all.filter((a) => (a.scanned_photo_count || 0) > 0).length;
-  const pending = all.length - scannedAlbums;
+  const pendingAlbums = all.length - scannedAlbums;
   /**
    * 全库已入库照片数（去重路径数）
    *
@@ -985,9 +1053,16 @@ const statItems = computed<StatItem[]>(() => {
    * 重复导入 / 历史冗余行都会让同一张照片被算多次，页头出现
    * 「照片 25384 / 已入库 60585」。去重读数由后端 `scan_library_totals` 给；
    * 还没拿到（首帧）时先退回逐册相加，避免闪一下 0。
+   *
+   * 再夹一道上限：去重总数是**全库路径数**，而「照片」格是各册 photo_count 之和；
+   * 两者口径不同（相册可以不覆盖全部已入库路径），并列时不夹会让
+   * 「照片 2636 / 已入库 17142」这种读数出现在页面上 —— 读的人只会觉得页头在胡说。
    */
   const scannedFromAlbums = all.reduce((n, a) => n + (a.scanned_photo_count || 0), 0);
-  const scannedPhotos = scanTotals.totals.value?.paths ?? scannedFromAlbums;
+  const scannedPhotos = Math.min(
+    scanTotals.totals.value?.paths ?? scannedFromAlbums,
+    totalPhotos,
+  );
   const totalBytes = all.reduce((n, a) => n + (a.size_bytes || 0), 0);
   const gb = totalBytes / 1024 / 1024 / 1024;
 
@@ -995,51 +1070,31 @@ const statItems = computed<StatItem[]>(() => {
     {
       label: "相册",
       value: all.length,
-      delta: virtualAlbums.value.length ? `+${virtualAlbums.value.length} 系统` : "",
-      // 相册数占「全部相册」的比例：1（即 100%），意味着没有待新建的
-      progress: all.length ? 1 : 0,
-      progressTone: "muted",
-      // 年度分布柱阵：一眼看出哪个年份的相册多
-      bars: yearBars.value,
+      unit: "个",
+      /* 脚注写「已入库 / 未入库」的相册数：它是下一格「待入库」的解释，
+         而不是把虚拟相册数再数一遍（那在左栏「入库」分组里已有）。 */
+      foot: `已入库 ${scannedAlbums} · 未入库 ${pendingAlbums}`,
     },
     {
       label: "照片",
       value: totalPhotos,
-      // 照片数没有天然上限，用「已入库比例」作为它的进度（与「已入库」格呼应）
-      progress: totalPhotos ? Math.min(1, scannedPhotos / totalPhotos) : 0,
-      progressTone: "muted",
-    },
-    {
-      label: "已入库",
-      value: scannedPhotos,
-      delta: `${scannedAlbums} 个相册`,
-      /* FEAT-115：静态计数不是"变化值"，不该占金色预算（tokens.css §2.7）。
-         原来 tone:"up" → .u-stat-aux.up → --c-accent-bright，同屏 3 处金色。 */
-      tone: "mute",
-      // FEAT-106：进度条 = 入库完成度（已入库照片 / 总照片）
-      progress: totalPhotos ? Math.min(1, scannedPhotos / totalPhotos) : 0,
-    },
-    {
-      label: "待入库",
-      value: pending,
-      /* 单位是「个相册」！这一格数的是「一册都没入库的相册数」，
-         不是照片数 —— 与旁边 25384 / 60585 并列时若不写单位，
-         会被读成「待入库 0 张，那 6 万张是从哪来的」（BUG-2026-1122-005） */
-      unit: "个相册",
-      delta: pending ? "需要扫描" : "全部已扫",
-      /* 待入库的语义是"还差多少"，属于欠缺而非增长 → down，不是 up */
-      tone: pending ? "down" : "mute",
-      // 待入库：显示的是「还差多少」的补数进度，用弱化色（不抢"已入库"的强调色）
-      progress: scannedPhotos && totalPhotos ? Math.max(0, 1 - scannedPhotos / totalPhotos) : 0,
-      progressTone: "muted",
+      unit: "张",
+      foot: `已入库 ${scannedPhotos}`,
     },
     {
       label: "占用",
       value: gb >= 100 ? Math.round(gb) : gb.toFixed(1),
       unit: "GB",
-      // 占用：相对 100GB 的比例，给个"占满本地空间"的直觉
-      progress: Math.min(1, gb / 100),
-      progressTone: "muted",
+      foot: `共 ${all.length} 个文件夹`,
+    },
+    {
+      label: "待入库",
+      value: pendingAlbums,
+      /* 单位是「册」不是「张」：这一格数的是「一册都没入库的相册数」。
+         若不写单位，用户会把 3 读成「3 张照片」（BUG-2026-1122-005 同型）。 */
+      unit: "册",
+      foot: pendingAlbums ? "需要扫描" : "全部已扫",
+      tone: pendingAlbums ? "alert" : "mute",
     },
   ];
 });
@@ -1052,12 +1107,6 @@ const statItems = computed<StatItem[]>(() => {
  */
 watch(() => store.albums, () => void scanTotals.refresh(), { immediate: true });
 
-/** 页头读数：一行说清这页装了多少（取代旧工具栏里的"我的相册"大标题） */
-const headerMeta = computed(() => {
-  const n = normalAlbums.value.length;
-  const v = virtualAlbums.value.length;
-  return v ? `${n} 个相册 · ${v} 个系统相册` : `${n} 个相册`;
-});
 
 /* ══════════════════════════════════════════════════════════════════════════
    FEAT-106：行式密排（justified rows）
@@ -1443,6 +1492,16 @@ onMounted(() => {
     }
     setSortMode("manual");
   }
+  /**
+   * `?new=1` 深链：直接打开「新建相册」弹窗
+   *
+   * 为什么需要：扫描入库页的「添加扫描源」就是“新建一个相册（指向一个文件夹）”
+   * —— 扫描源就是相册。但在那页直接做弹窗会把两套表单画两遍，所以跳到这里、
+   * 把弹窗直接打开。与已有的 `?sort=manual&folder=` 是同一套深链口径。
+   */
+  if (String(q.new ?? "") === "1") {
+    openCreateDialog();
+  }
 });
 onBeforeUnmount(() => {
   unlistenLocDetect?.();
@@ -1532,11 +1591,30 @@ function onKey(e: KeyboardEvent) {
       '--danger-bg': theme.onBgDark ? 'color-mix(in srgb, var(--color-danger) 12%, transparent)' : 'color-mix(in srgb, var(--color-danger) 15%, transparent)',
     }"
   >
-    <AppHeader title="相册管理" icon="📁" :meta="headerMeta" compact />
+    <!-- 页头（无壳版）：这一页不再套 AppHeader，因此标题、说明与「回主页」
+         都由页面自己给。刻意**不放**四个模块的导航 —— 相册管理页只做自己
+         的组件界面，模块切换交给各模块页自己的出口。
+         三个主操作仍留在下面 .main-head 的工具条里（与勾选态的批量工具同一处），
+         不在页头再放一份：同一动作出现两次，用户会以为它们在作用不同对象。 -->
+    <header class="page-head">
+      <button class="page-back" type="button" title="回到主页（切换其他模块）" @click="router.push('/home')">
+        <span aria-hidden="true">←</span> 主页
+      </button>
+      <div class="page-head-main">
+        <h1 class="page-title">相册库</h1>
+        <p class="page-desc">
+          相册就是本地文件夹，照片留在原地；封面自动取相册里最新的一张。
+          左侧随排序方式切换「年份 / 地点 / 分类」，再用入库与搜索收窄范围；
+          勾选后可合并、移动分组或批量入库。
+        </p>
+      </div>
+    </header>
 
-    <!-- FEAT-103：统计数据带（页头正下方，先于任何分组） -->
-    <StatBand :items="statItems" class="album-stats" />
-
+    <!-- 读数条：单行四格（标签 / 读数 / 脚注同一基线）。
+         为什么不用 StatBand：它是「标签 + 30px 读数 + 注释 + 进度线 + 柱阵」的
+         竖排文本列，最小高度 96px；这一页的主角是下方封面墙，
+         一屏要看见 12 个相册，读数条多占 50px 就少看一整行封面。 -->
+    <ReadoutStrip :items="readoutItems" />
 
     <!--
       FEAT-105：双栏布局 —— 左栏是**组件内部的筛选器**（不是导航），
@@ -1588,7 +1666,10 @@ function onKey(e: KeyboardEvent) {
           </button>
         </div>
 
-        <div class="side-group">
+        <!-- 第三组随排序方式换维度（FEAT-229）：按时间 → 年份；按地点 → 省/市两级；
+             手动 → 用户自建大组。三者互斥 —— 它回答的是「当前排序下还能怎么收窄 / 定位」，
+             一直摆着年份会让「按地点」看起来只是换了个标题。 -->
+        <div v-if="sortMode === 'date'" class="side-group">
           <h3 class="side-h">年份</h3>
           <button class="side-item" :class="{ on: yearFilter === null }" @click="setYearFilter(null)">
             全部年份
@@ -1605,6 +1686,61 @@ function onKey(e: KeyboardEvent) {
             <span class="side-n">{{ b.count }}</span>
           </button>
         </div>
+
+        <div v-else-if="sortMode === 'location'" class="side-group">
+          <h3 class="side-h">地点</h3>
+          <button class="side-item" :class="{ on: locFilter === null }" @click="setLocFilter(null)">
+            全部地点
+            <span class="side-n">{{ normalAlbums.length }}</span>
+          </button>
+          <template v-for="p in locationBuckets" :key="p.key">
+            <button
+              class="side-item"
+              :class="{ on: locFilter?.province === p.province }"
+              :title="hasCityLevel(p) ? `筛选 ${p.province}；再点一次收起市` : `筛选 ${p.province}`"
+              @click="toggleProvince(p)"
+            >
+              <span class="side-label">
+                <span class="side-fold" :class="{ 'side-fold-empty': !hasCityLevel(p) }" aria-hidden="true">{{
+                  hasCityLevel(p) && isProvinceExpanded(p.province) ? "▾" : "▸"
+                }}</span>
+                {{ p.province }}
+              </span>
+              <span class="side-n">{{ p.count }}</span>
+            </button>
+            <template v-if="hasCityLevel(p) && isProvinceExpanded(p.province)">
+              <button
+                v-for="c in p.cities"
+                :key="`${p.key}-${c.city ?? 'other'}`"
+                class="side-item side-item-city"
+                :class="{ on: locFilter?.province === p.province && locFilter?.city === c.city }"
+                @click="setLocFilter(p.province, c.city)"
+              >
+                {{ c.city ?? "其他地区" }}
+                <span class="side-n">{{ c.count }}</span>
+              </button>
+            </template>
+          </template>
+        </div>
+
+        <div v-else class="side-group">
+          <h3 class="side-h">分类</h3>
+          <button class="side-item" :class="{ on: activeManualGroupId === null }" @click="jumpToManualGroup(null)">
+            未分组
+            <span class="side-n">{{ manualRootCount }}</span>
+          </button>
+          <button
+            v-for="g in manualGroups"
+            :key="g.id"
+            class="side-item"
+            :class="{ on: activeManualGroupId === g.id }"
+            @click="jumpToManualGroup(g.id)"
+          >
+            {{ g.name }}
+            <span class="side-n">{{ g.count }}</span>
+          </button>
+          <p v-if="manualGroups.length === 0" class="side-empty">还没有分组，右侧可新建</p>
+        </div>
       </aside>
 
       <!-- 右栏：内容 -->
@@ -1613,14 +1749,17 @@ function onKey(e: KeyboardEvent) {
         <div class="main-head">
           <span class="main-sub">
             {{ visibleCount }} 个相册
-            <template v-if="yearFilter !== null">
+            <template v-if="sortMode === 'date' && yearFilter !== null">
               · {{ yearFilter === 0 ? "未分类" : `${yearFilter} 年` }}
+            </template>
+            <template v-if="sortMode === 'location' && locFilter">
+              · 📍 {{ locFilter.province }}<template v-if="locFilter.city"> / {{ locFilter.city }}</template>
             </template>
             <template v-if="scanFilter !== 'all'">
               · {{ scanFilter === "in" ? "已入库" : "未入库" }}
             </template>
-            <template v-if="yearFilter !== null || scanFilter !== 'all'">
-              · <button class="main-reset" @click="setYearFilter(null); setScanFilter('all')">清除筛选</button>
+            <template v-if="yearFilter !== null || locFilter !== null || scanFilter !== 'all'">
+              · <button class="main-reset" @click="clearAllFilters">清除筛选</button>
             </template>
           </span>
           <div class="main-actions">
@@ -1953,6 +2092,7 @@ function onKey(e: KeyboardEvent) {
         :select-mode="isSelectMode"
         :selected-ids="selectedIds"
         @toggle-select="toggleSelect"
+        @tree-change="manualTree = $event"
       />
     </main>
 
@@ -2325,15 +2465,12 @@ function onKey(e: KeyboardEvent) {
 }
 
 /* 左栏吸顶：滚长列表时筛选始终可改，不用先滚回顶部。
-   top 值要避开顶栏 + 数据带 + 间距。
-   FEAT-107：旧版 168px 是按“顶栏 56 + 数据带 96 + 间距”算的，
-   数据带改成文本列后变矮了（~112），不用下移这么多。 */
+   top 值只需避开一点空气：这一页不再有 AppHeader（无壳版，页头随内容滚走），
+   所以旧值 70px（按「顶栏 54 + 间距」算）会让筛选栏悬在离顶 60px 的地方。
+   现在贴顶 6px 即可。 */
 .album-side {
   position: sticky;
-  /* FEAT-115：顶栏从"52px 玻璃板 + 10px 空气（=62px）"改成 54px 的带式后，
-     吸顶位置要跟着上移；旧值 150px 是按"顶栏 56 + 数据带 96"算的，
-     数据带改成文本列后只有 ~110，150 会让筛选栏悬在离顶 100px 的地方。 */
-  top: 70px;
+  top: 6px;
   padding-top: 2px;
 }
 
@@ -2480,6 +2617,41 @@ function onKey(e: KeyboardEvent) {
 .side-item.on .side-n {
   /* 选中项的计数跟着提亮一档（仍在弱色系，不再用金色 —— 金色留给竖条） */
   color: var(--fg-2);
+}
+
+/* 左栏两级（FEAT-229）：省级行带折叠箭头，市级行缩进一级。
+   同一行高、同一字阶，只靠缩进 + 弱一档颜色区分层级 ——
+   再给一层背景块会让「省 / 市」读成两张并列的卡片。 */
+.side-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.side-fold {
+  display: inline-block;
+  width: 9px;
+  font-size: 9px;
+  line-height: 1;
+  color: var(--fg-3);
+}
+/* 没有市级可展开时保留占位，让省名与其它行左对齐 */
+.side-fold-empty {
+  visibility: hidden;
+}
+.side-item-city {
+  padding-left: 22px;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.side-item-city.on {
+  color: var(--fg);
+}
+.side-empty {
+  margin: 4px 0 0 9px;
+  font-size: 11px;
+  color: var(--fg-3);
 }
 
 /* 右栏内容头部：左计数 + 右操作，同一行
@@ -3073,16 +3245,62 @@ function onKey(e: KeyboardEvent) {
   gap: 20px;
 }
 
-/* ===== FEAT-103：统计带与 tile 网格 ===== */
+/* ===== 页头（无壳版）与读数条 ===== */
 
-/* 数据带（FEAT-107）：它自带 padding: 18px var(--gutter) 16px + 下缘发丝线，
-   所以外层只控制上下节奏。
+/* 页头：标题在左、「← 主页」在最左。刻意不放四个模块的导航 ——
+   这一页只做自己的组件界面，模块切换由各模块页自己的出口承担。 */
+.page-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 26px var(--gutter) 14px;
+}
+.page-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px 0 8px;
+  margin-top: 6px;
+  border: none;
+  border-radius: 7px;
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--c-rule);
+  font-size: 11.5px;
+  color: var(--fg-2);
+  cursor: pointer;
+  flex: none;
+  transition: color var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out);
+}
+.page-back:hover {
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-accent) 45%, transparent);
+}
+.page-head-main {
+  min-width: 0;
+}
+.page-title {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.028em;
+  line-height: 1.15;
+  color: var(--fg);
+}
+.page-desc {
+  margin: 6px 0 0;
+  max-width: 680px;
+  font-size: var(--fs-body);
+  line-height: 1.6;
+  color: var(--fg-2);
+  text-wrap: pretty;
+}
 
-   ⚠️ 这里**不能**写 padding: 0 —— scoped 属性选择器与组件内部规则同特异性，
-   靠声明顺序取胜，写一层 padding: 0 会把组件自己的左右内边距一并抹掉，
-   第一列直接贴在窗口左边缘（实测踩过）。 */
-.album-stats {
-  margin: 20px 0 4px;
+/* 读数条由 ReadoutStrip 自带左右 padding；这里只补它到页边的对齐 ——
+   与 .page-head / .album-layout 同一套 --gutter，三处左边缘必须对齐，
+   否则页头、读数条、封面墙会形成三级阶梯。 */
+.album-page :deep(.readout-strip) {
+  margin: 0 var(--gutter) 4px;
 }
 
 /* FEAT-106：tile 网格（.album-grid.is-tile）与 mosaic 网格样式已删除。

@@ -7772,7 +7772,44 @@
       "fix": "出参回 snake_case + 模板空值兜底 + 不确定态进度条改 transform",
       "updated_at": "2026-12-05T16:32:09+08:00",
       "fixed_at": "2026-12-05T16:32:09+08:00"
+    },
+    {
+      "id": "BUG-2026-1205-008",
+      "title": "废片闭眼规则批量误判睁眼照片（677 张 ratio>=0.5，多为暗光/逆光/动漫/关键点偏移）",
+      "status": "fixed",
+      "severity": "high",
+      "symptom": "废片清理勾「人物闭眼」后命中 677 张，用户复核绝大多数明明睁眼；真睁眼照片被移入回收站风险高",
+      "root_cause": "闭眼模型（45KB open-closed-eye-0001，MRL 近红外域训练）对低质量眼块输出恒高闭眼概率：离线复跑 120 张误判样本，眼块闭眼概率 p50=0.98——不是阈值问题，是喂进去的图块本身不可判（暗蓝光眼块/小脸/逆光镜反光/动漫描边眼/SCRFD 关键点偏移裁到眉毛纯色块）。调阈值（0.85/0.9）只能清 15~25%，且双眼min口径单独用也只清 18%",
+      "fix": "眼块质量闸门 + 双票确认（eye_service.py）：感知亮度(Rec.601)<35 或拉普拉斯方差<30 或眼距<45px 的脸直接不参与判定；通过闸门的双眼概率取 min，>=0.75 才算闭眼。模拟验证 flag 组命中 120→76、open 组 0 误伤。旧指标按 app_settings junk.eye_metrics_epoch 一次性作废自动重测（FEAT-237e）",
+      "related_files": [
+        "python/vcr/services/eye_service.py",
+        "src-tauri/src/junk_run.rs",
+        "src-tauri/src/db/content.rs"
+      ],
+      "log_hint": "junk_run 日志可见「闭眼口径升级：作废旧指标 N 行」；每批日志含闭眼命中数",
+      "lesson": "小模型对「不可判输入」永远自信地给答案——判别类指标上线前先做输入质量门控（亮度/方差/尺度），再谈阈值；口径变更必须作废旧数据重测，拿新阈值筛旧值等于零改善",
+      "created_at": "2026-12-05T22:10:00+08:00",
+      "fixed_at": "2026-12-05T22:10:00+08:00"
+    },
+    {
+      "id": "BUG-2026-1205-009",
+      "title": "扫描分组工具有 GPS 却识别不出地点：解析完成后地点列全为「—」",
+      "status": "fixed",
+      "severity": "high",
+      "symptom": "读数条「已识别 GPS 2559 张」但「地名解析 0 张」；解析地名跑完（4672/4672 100%）后明细表地点列全是「—」，预览树全是「未识别地点」",
+      "root_cause": "start_resolve_job 收尾只调 finish_resolve_ok(job_id, list.len(), placed) 写计数，带地点的完整照片列表被直接丢弃、无处保存；前端解析完成后 maybeLoadPhotos 走 scan_test_photos（纯 EXIF 扫描，read_one 固定 place:None）回读整表，把地点全部冲掉。组织移动链路内部自解析所以一直正常，掩盖了这个问题",
+      "fix": "①JobInner 新增 photos: Vec<TestPhoto> 内存字段（不进快照，避免万张序列化拖慢轮询通道），begin 时清空、scan/resolve 收尾各自存列表（resolve 覆盖 scan），clear 一并清；②新增 get_scan_job_photos 命令按需取整表；③前端 loadPhotos 优先走 get_scan_job_photos，为空才回退纯 EXIF 重扫（兼容旧后端）",
+      "related_files": [
+        "src-tauri/src/test_scan_job.rs",
+        "src-tauri/src/test_scan.rs",
+        "src-tauri/src/lib.rs",
+        "src/stores/scanTask.ts"
+      ],
+      "log_hint": "start_resolve_job 收尾日志「地名解析完成 | 张数=N 有地点=M」正常输出，但页头 place_count 仍为 0 时即本缺陷",
+      "lesson": "后台任务的「结果」不等于「计数」：收尾函数只接计数时，完整结果列表必须在同一条路径上落进任务状态（或显式持久化），否则前端回读通道拿到的永远是重建数据；回读通道与产出通道数据口径不一致（scan_test_photos 无 place）是这类「跑完却没结果」缺陷的典型形态",
+      "created_at": "2026-12-05T23:25:00+08:00",
+      "fixed_at": "2026-12-05T23:25:00+08:00"
     }
   ],
-  "updated": "2026-12-05T16:32:09+08:00"
+  "updated": "2026-12-05T23:25:00+08:00"
 }

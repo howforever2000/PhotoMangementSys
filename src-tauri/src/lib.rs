@@ -619,6 +619,7 @@ pub fn run() {
             test_scan::commands::start_resolve_job,
             test_scan::commands::start_organize_job,
             test_scan::commands::get_scan_job,
+            test_scan::commands::get_scan_job_photos,
             test_scan::commands::cancel_scan_job,
             test_scan::commands::clear_scan_job,
             test_scan::commands::reset_scan_job,

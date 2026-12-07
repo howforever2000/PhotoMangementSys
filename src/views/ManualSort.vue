@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { useRouter } from "vue-router";
 import { useAlbumStore } from "../stores/album";
@@ -23,6 +23,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   /** 管理模式点击卡片：通知 AlbumList 切换勾选 */
   (e: "toggle-select", id: number): void;
+  /** 分组树加载 / 变更后同步给 AlbumList 左栏「分类」大组（同一份数据，不重复拉取） */
+  (e: "tree-change", tree: ManualTree): void;
 }>();
 
 const router = useRouter();
@@ -109,6 +111,7 @@ async function loadTree() {
   loading.value = true;
   try {
     tree.value = await invoke<ManualTree>("get_manual_tree");
+    if (tree.value) emit("tree-change", tree.value);
   } finally {
     loading.value = false;
   }
@@ -166,6 +169,8 @@ function fileUrl(path: string | null): string {
 const collapsed = ref<Set<number>>(new Set());
 /** 顶级"未分组相册"区域是否折叠 */
 const rootCollapsed = ref(false);
+/** 「未分组相册」区的元素（AlbumList 左栏「未分组」→ 滚回这里） */
+const rootEl = ref<HTMLElement | null>(null);
 
 /** 是否折叠某分组 */
 function isFolderCollapsed(id: number): boolean {
@@ -204,7 +209,7 @@ function toggleAll() {
 /** 当前是否处于"全部折叠"状态（供父组件按钮显示文字） */
 const isAllCollapsed = computed(() => collapsed.value.size > 0);
 
-defineExpose({ toggleAll, isAllCollapsed });
+defineExpose({ toggleAll, isAllCollapsed, jumpToFolder, jumpToRoot });
 
 // ---------- 创建分组 ----------
 function openCreateFolder(parentId: number | null) {
@@ -322,13 +327,36 @@ async function doDeleteAlbumContext() {
 }
 
 // ---------- 目录导航：跳转到分组 ----------
+/** 展开目标分组的全部祖先。
+ *  分组内容用 v-show 折叠，祖先收起时目标节点是 display:none —— scrollIntoView 不会动，
+ *  所以必须先展开再滚；否则左栏点了组名「没反应」。 */
+function expandToFolder(folderId: number) {
+  const byId = new Map((tree.value?.folders ?? []).map((f) => [f.id, f]));
+  const next = new Set(collapsed.value);
+  let cur = byId.get(folderId);
+  while (cur) {
+    next.delete(cur.id);
+    cur = cur.parent_id != null ? byId.get(cur.parent_id) : undefined;
+  }
+  collapsed.value = next;
+  rootCollapsed.value = false;
+}
+
 function jumpToFolder(folderId: number) {
-  const el = document.getElementById(`folder-node-${folderId}`);
-  if (el) {
+  expandToFolder(folderId);
+  nextTick(() => {
+    const el = document.getElementById(`folder-node-${folderId}`);
+    if (!el) return;
     el.scrollIntoView({ behavior: "smooth", block: "start" });
     el.classList.add("folder-highlight");
     setTimeout(() => el.classList.remove("folder-highlight"), 1500);
-  }
+  });
+}
+
+/** 跳回最顶部的「未分组相册」区（AlbumList 左栏「未分组」入口） */
+function jumpToRoot() {
+  rootCollapsed.value = false;
+  nextTick(() => rootEl.value?.scrollIntoView({ behavior: "smooth", block: "start" }));
 }
 
 // ---------- 移动相册到分组 ----------
@@ -598,7 +626,7 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- 顶级游离相册（可拖入分组） -->
-    <div class="root-albums" data-root-drop>
+    <div ref="rootEl" class="root-albums" data-root-drop>
       <div class="root-title" @click="rootCollapsed = !rootCollapsed">
         <span class="fold-arrow">{{ rootCollapsed ? "▸" : "▾" }}</span>
         <span>未分组相册</span>

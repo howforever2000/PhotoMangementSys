@@ -21,6 +21,13 @@ class ClassifyResult(BaseModel):
     person_count: int = 0
     source: str
     elapsed_ms: float
+    # ---- FEAT-237 疑似废片识别：廉价质量指标（随 AI 腿顺带回传，判定在 Rust 宿主侧）----
+    # person_partial：人物框贴到画面边缘（人物只出现半截）
+    person_partial: bool = False
+    # 闭眼人脸占比（0~1）；-1.0 = 未测（无人脸 / 闭眼模型缺失），Rust 按「未知」处理
+    eyes_closed_ratio: float = -1.0
+    # 检出人脸的平均清晰度（对齐 112×112 后 Laplacian 方差）；-1.0 = 未测（无人脸）
+    face_blur_avg: float = -1.0
 
 
 class ClassifyError(BaseModel):

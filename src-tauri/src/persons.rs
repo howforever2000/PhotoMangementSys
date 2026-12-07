@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-/// 人物条目 —— 对应前端 `PersonInfo`（face_count 降序返回）
+/// 人物条目 —— 对应前端 `PersonInfo`（已命名在前、faces 张数降序返回）
 #[derive(Debug, Clone, Serialize)]
 pub struct PersonEntry {
     pub id: String,
@@ -69,13 +69,23 @@ fn open_db() -> Result<Option<rusqlite::Connection>, String> {
     Ok(Some(conn))
 }
 
-/// 列出全部人物，按 face_count 降序（出现次数多的在前）、id 升序稳定排序
+/// 列出全部人物：**已命名的人物排在前面**，组内按 face_count 降序、id 升序稳定排序。
+///
+/// 「未命名」判定与前端 `displayName()` 同口径：name 为空 / 空白 / 等于 id（P001 这类
+/// 自动编号）。为什么要把命名的人提前：人名墙是给用户找人的，900 多个 Pxxx 聚类占满
+/// 首屏时，自己命过名的那十几个反而要翻页找（用户反馈「取名的人物应该考前排列」）。
+/// 排序放在这里而不是前端：列表顺序是全站口径（人物墙 / 概览「近期人物」/ AI 描述
+/// 都读同一个命令），前端各自排序会漂移。
 pub fn list_persons() -> Result<Vec<PersonEntry>, String> {
     let Some(conn) = open_db()? else {
         return Ok(Vec::new());
     };
     let mut stmt = conn
-        .prepare("SELECT id, name, face_count, created_at FROM persons ORDER BY face_count DESC, id ASC")
+        .prepare(
+            "SELECT id, name, face_count, created_at FROM persons \
+             ORDER BY CASE WHEN name IS NULL OR TRIM(name) = '' OR name = id THEN 1 ELSE 0 END ASC, \
+                      face_count DESC, id ASC",
+        )
         .map_err(|e| format!("查询人物失败: {e}"))?;
     let rows = stmt
         .query_map([], |r| {
@@ -1773,15 +1783,33 @@ mod tests {
     }
 
     #[test]
-    fn test_list_persons_no_db_is_empty() {
+    fn test_list_persons_named_first_then_face_count() {
         // 不 mock 文件系统：函数对缺失 db 必须返回空列表而非报错
         // （persons_db_path 固定指向项目 data 目录；若本机已有 db 则验证真实读取）
         let r = list_persons();
         match r {
             Ok(list) => {
-                // 已有库则应为降序
-                for w in list.windows(2) {
-                    assert!(w[0].face_count >= w[1].face_count);
+                // 排序口径：已命名（name 非空且不等于 id）排在前面；
+                // 同一组内按 face_count 降序（id 升序兜底）。
+                let is_named = |p: &PersonEntry| {
+                    let n = p.name.trim();
+                    !n.is_empty() && n != p.id
+                };
+                let mut seen_unnamed = false;
+                let mut prev_named: Option<bool> = None;
+                let mut prev_count: i64 = i64::MAX;
+                for p in &list {
+                    let named = is_named(p);
+                    if named {
+                        assert!(!seen_unnamed, "已命名人物应排在未命名（Pxxx）之前");
+                    } else {
+                        seen_unnamed = true;
+                    }
+                    if prev_named == Some(named) {
+                        assert!(prev_count >= p.face_count, "组内应按 face_count 降序");
+                    }
+                    prev_count = p.face_count;
+                    prev_named = Some(named);
                 }
             }
             Err(e) => panic!("缺失/存在库都不应报错: {e}"),

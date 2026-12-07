@@ -124,6 +124,8 @@ export function getThumbs(
   const need: string[] = [];
   const waits: Promise<void>[] = [];
   const seen = new Set<string>();
+  /** 缓存命中的 (path, thumb)：onPair 统一走微任务派发（见下） */
+  const hotPairs: [string, string][] = [];
 
   for (const path of paths) {
     if (!path || seen.has(path)) continue;
@@ -132,6 +134,7 @@ export function getThumbs(
     const hit = ready.get(path);
     if (hit) {
       result.push([path, hit]);
+      hotPairs.push([path, hit]);
       continue;
     }
 
@@ -162,6 +165,24 @@ export function getThumbs(
     queue.push({ albumId, paths: need.slice(i, i + BATCH) });
   }
   if (need.length > 0) pump();
+
+  /* ⚠️ 缓存命中也必须走 onPair（BUG-2026-1203-002）：
+     旧实现命中项只进返回值、不回调 —— 调用方若像 DedupePanel 那样只靠
+     onPair 渐进渲染，组件重挂载（thumbs 清空）后第二次进入就全命中缓存，
+     回调永不触发，占位图永远不亮。
+     微任务派发：保持「回调异步到达」的口径与未命中路径一致（同步回调会让
+     调用方在 await 之前的渲染节奏不一致）。 */
+  if (hotPairs.length) {
+    for (const [path, thumb] of hotPairs) {
+      queueMicrotask(() => {
+        try {
+          onPair?.(path, thumb);
+        } catch {
+          /* 回调抛错不影响其他张的结算 */
+        }
+      });
+    }
+  }
 
   if (waits.length === 0) return Promise.resolve(result);
   return Promise.all(waits).then(() => result);

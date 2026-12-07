@@ -44,12 +44,13 @@ export const OFFLINE_PACKAGE_URL =
  * 来源：`src-tauri/src/model_dl.rs::specs()` 里识别链路 5 项 `expect_bytes` 之和
  * = 979,232,127 字节；与 `python/models/` 磁盘实算（979,259,539 字节）相差 27KB
  * （只有 `yolov8n-det.onnx` 的 expect_bytes 与实测文件有 27,412 字节偏差）。
+ * FEAT-237 追加闭眼小模型 46,164 字节：识别链路 5 项 + eye-closed = 979,278,291，
+ * 圆整后仍是 979MB —— 数字不变，但依据已更新。
  *
  * ⚠ 改动 `model_dl::specs()` 的识别链路模型后必须同步本常量 —— 这是唯一的
  * 「代码与文案会漂移」的地方，因此在这里显式写下推导依据，而不是留一个裸数字。
  */
 export const OFFLINE_PACKAGE_UNPACKED_MB = 979;
-
 /** 离线包覆盖的能力（展示用，顺序即用户心智里的重要性） */
 export const OFFLINE_PACKAGE_CONTENTS: readonly string[] = [
   "语义模型 B/16（fp32 单档，754MB）",

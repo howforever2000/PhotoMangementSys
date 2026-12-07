@@ -17,15 +17,18 @@
  *
  * 删除决策全在 store（`useJunkStore`）：本组件只负责呈现与二次确认。
  */
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, toRef, watch } from "vue";
 import { useRouter } from "vue-router";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { useJunkStore } from "../stores/junk";
 import { useNotify } from "../composables/useNotify";
+import { useRememberedParams } from "../composables/useRememberedParams";
 import { getThumbs } from "../utils/thumbQueue";
 import { JUNK_RULE_HINTS, JUNK_RULE_LABELS, type JunkRules } from "../types/junk";
 import ConfirmDialog from "./ConfirmDialog.vue";
 import EmptyState from "./EmptyState.vue";
+import PhotoLightbox from "./PhotoLightbox.vue";
+import PhotoZoomBar from "./PhotoZoomBar.vue";
 import ScanShell from "./scan/ScanShell.vue";
 import ReadoutStrip, { type ReadoutItem } from "./ui/ReadoutStrip.vue";
 import { scanModuleTabs } from "../utils/scanModuleTabs";
@@ -142,12 +145,6 @@ const canScan = computed(() => !store.running && !store.deleting);
  * 全选/删除不受影响 —— 勾选状态在 store 里，不是靠列表撑起来的。
  */
 const RUNNING_PREVIEW = 30;
-const shownHits = computed(() =>
-  store.running && store.hits.length > RUNNING_PREVIEW
-    ? store.hits.slice(0, RUNNING_PREVIEW)
-    : store.hits,
-);
-const hiddenHits = computed(() => store.hits.length - shownHits.value.length);
 
 /* 删除进度（移入回收站是批量磁盘操作，必须有可见反馈） */
 const deletePercent = computed(() => {
@@ -189,8 +186,43 @@ const panelMeta = computed(() => {
 });
 const panelTail = computed(() => {
   const on = ruleKeys.filter((k) => store.rules[k]);
-  return on.length ? `规则 ${on.length}/5：${on.map((k) => JUNK_RULE_LABELS[k]).join(" / ")}` : "";
+  return on.length ? `规则 ${on.length}/4：${on.map((k) => JUNK_RULE_LABELS[k]).join(" / ")}` : "";
 });
+
+/* ---------------- 命中原因筛选（按规则只看哪一类） ----------------
+ * 一张照片可同时命中多条规则：筛选语义 = 「命中含被选规则」，多选并集；
+ * 「全部」= 不筛。勾选删除不受筛选影响（全选/删除操作始终作用于当前可见集）。
+ */
+const reasonFilter = ref<Set<string>>(new Set());
+
+function toggleReasonFilter(key: string) {
+  const next = new Set(reasonFilter.value);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  reasonFilter.value = next;
+}
+
+/** 每条规则的命中张数（徽章上的计数；判定/筛选状态变化即重算，两千张也是内存遍历） */
+const reasonCounts = computed<Record<string, number>>(() => {
+  const counts: Record<string, number> = {};
+  for (const h of store.hits) {
+    for (const r of h.reasons) counts[r] = (counts[r] ?? 0) + 1;
+  }
+  return counts;
+});
+
+/** 应用筛选后的命中列表（补测中的 30 条预览同样先过筛选） */
+const filteredHits = computed(() => {
+  if (!reasonFilter.value.size) return store.hits;
+  return store.hits.filter((h) => h.reasons.some((r) => reasonFilter.value.has(r)));
+});
+
+const shownHits = computed(() =>
+  store.running && filteredHits.value.length > RUNNING_PREVIEW
+    ? filteredHits.value.slice(0, RUNNING_PREVIEW)
+    : filteredHits.value,
+);
+const hiddenHits = computed(() => filteredHits.value.length - shownHits.value.length);
 
 const readoutItems = computed<ReadoutItem[]>(() => {
   const r = report.value;
@@ -313,6 +345,54 @@ function metricText(h: { sharpness: number | null; avg_luma: number | null; face
   return parts.join(" · ");
 }
 
+/* ---------------- 大图预览（复用全站同一个灯箱，与 DedupePanel 同范式） ---------------- */
+const previewOpen = ref(false);
+const previewIndex = ref(0);
+/** 灯箱序列 = 当前命中列表（可左右翻页逐张确认）；albumId 供 ensure_photo_scanned 兜底 */
+const previewPhotos = computed(() =>
+  shownHits.value.map((h) => ({ path: h.path, albumId: h.album_id ?? null })),
+);
+
+function openPreview(path: string) {
+  const idx = shownHits.value.findIndex((h) => h.path === path);
+  previewIndex.value = idx < 0 ? 0 : idx;
+  previewOpen.value = true;
+}
+
+/* 结果清空 / 重跑时关掉灯箱（否则会在旧列表上翻页） */
+watch(
+  () => store.hits.length,
+  (n) => {
+    if (n === 0) previewOpen.value = false;
+  },
+);
+
+/* ---------------- 网格格子缩放（与 PhotoGrid / PersonGallery 同一套范式） ----------------
+ * 桶 grid_junk 独立一份：废片是「看图选片」场景，默认给大格；主图库等处的档位不互串。
+ * clamp [96, 320] 与 PhotoZoomBar 默认 min/max 一致 —— 320 以上是 256px 缓存的纯插值糊图。
+ */
+const JUNK_CELL_DEFAULT = 132;
+const { params: rememberedCell, resetToDefault } = useRememberedParams(
+  "grid_junk",
+  { cellSize: JUNK_CELL_DEFAULT },
+  { clamp: { cellSize: [96, 320] } },
+);
+const cellSize = toRef(rememberedCell, "cellSize");
+
+function resetCell() {
+  if (cellSize.value !== JUNK_CELL_DEFAULT) resetToDefault();
+}
+
+/** PhotoZoomBar 模板引用（Ctrl+滚轮复用同一套档位步进） */
+const zoomBarRef = ref<InstanceType<typeof PhotoZoomBar> | null>(null);
+
+/** Ctrl+滚轮调整格子尺寸（与缩放条同档位；preventDefault 拦住 WebView2 页面缩放） */
+function onGridWheel(e: WheelEvent) {
+  if (!e.ctrlKey) return;
+  e.preventDefault();
+  zoomBarRef.value?.stepGear(e.deltaY < 0 ? 1 : -1);
+}
+
 /* 结果清空时收起确认框 */
 watch(
   () => store.hits.length,
@@ -328,7 +408,7 @@ watch(
     :status="panelStatus"
     :status-tone="panelStatusTone"
     :meta="panelMeta"
-    desc="按规则找疑似废片：失焦 / 过暗 / 人物闭眼 / 人物半截；截图与文字类自动排除。判定只读入库指标，改规则秒级重跑。"
+    desc="按规则找疑似废片：失焦 / 过暗 / 人物闭眼；截图与文字类自动排除。判定只读入库指标，改规则秒级重跑；点卡片可看大图。"
     :tail="panelTail"
     :tabs="scanModuleTabs()"
     active="junk"
@@ -439,38 +519,84 @@ watch(
         <header class="jp-head">
           <div class="jp-head-main">
             <h2 class="jp-title">疑似废片</h2>
-            <span class="jp-meta">{{ store.hits.length }} 张 · 勾选后批量处理</span>
+            <span class="jp-meta">
+              {{ reasonFilter.size ? `${filteredHits.length} / ${store.hits.length} 张` : `${store.hits.length} 张` }}
+              · 勾选后批量处理
+            </span>
           </div>
+          <!-- 格子缩放（Ctrl+滚轮同步步进档位，与 PhotoGrid 同款） -->
+          <PhotoZoomBar
+            ref="zoomBarRef"
+            v-model="cellSize"
+            :min="96"
+            :max="320"
+            :disabled="!store.hits.length"
+            @reset="resetCell"
+          />
           <span class="jp-tag" :class="{ 'is-on': store.selectedCount > 0 }">
             已选 {{ store.selectedCount }} 张
           </span>
         </header>
 
-        <div ref="listEl" class="hit-list">
+        <!-- 按命中原因筛选（珍珠玻璃·仪器化语汇：chip = 可点读数，计数 tabular-nums）。
+             一条 = 一类废片；多选并集；点同一个再点一次取消。
+             计数随判定边补边长；补测结束后才可能出现（有 hits 就有 reasons）。 -->
+        <div class="jp-reasons" role="group" aria-label="按命中原因筛选">
+          <button
+            class="jr-chip"
+            :class="{ 'is-on': reasonFilter.size === 0 }"
+            :disabled="store.running"
+            @click="reasonFilter = new Set()"
+          >
+            <span class="jr-label">全部</span>
+            <span class="jr-n">{{ store.hits.length }}</span>
+          </button>
+          <span class="jr-sp" />
+          <button
+            v-for="k in ruleKeys"
+            :key="k"
+            class="jr-chip"
+            :class="{ 'is-on': reasonFilter.has(k), 'is-zero': !(reasonCounts[k] ?? 0) }"
+            :disabled="store.running"
+            :title="JUNK_RULE_HINTS[k]"
+            @click="toggleReasonFilter(k)"
+          >
+            <span class="jr-label">{{ JUNK_RULE_LABELS[k] }}</span>
+            <span class="jr-n">{{ reasonCounts[k] ?? 0 }}</span>
+            <!-- 状态双通道（不可只靠颜色）：命中数 > 0 时给一个实心圆点 -->
+            <i v-if="reasonCounts[k]" class="jr-dot" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div ref="listEl" class="hit-grid" :style="{ gridTemplateColumns: `repeat(auto-fill, minmax(${cellSize}px, 1fr))` }" @wheel="onGridWheel">
           <div
             v-for="h in shownHits"
             :key="h.path"
             :ref="(el) => setRowEl(h.path, el)"
-            class="hit-row"
+            class="hit-card"
             :class="{ 'is-selected': store.isSelected(h.path) }"
+            :title="`${h.file_name}\n${h.parent_dir || '位置未知'}\n指标：${metricText(h)}\n点击看大图，勾选框决定是否删除`"
+            @click="openPreview(h.path)"
           >
-            <input
-              type="checkbox"
-              class="row-check"
-              :checked="store.isSelected(h.path)"
-              :disabled="store.deleting"
-              :aria-label="`选择 ${h.file_name}`"
-              @change="store.toggle(h.path)"
-            />
-            <span class="hit-thumb" :title="`${h.path}\n指标：${metricText(h)}`">
+            <span class="hit-thumb">
               <img v-if="thumbSrc(h.path)" :src="thumbSrc(h.path)" alt="" loading="lazy" />
               <span v-else class="hit-noimg">{{ (!h.file_name ? "?" : h.file_name.slice(0, 1)).toUpperCase() }}</span>
+              <!-- 勾选框 stop 冒泡：点它只改勾选，不开灯箱 -->
+              <input
+                type="checkbox"
+                class="row-check"
+                :checked="store.isSelected(h.path)"
+                :disabled="store.deleting"
+                :aria-label="`选择 ${h.file_name}`"
+                @click.stop
+                @change="store.toggle(h.path)"
+              />
+              <span v-if="store.isSelected(h.path)" class="hit-pick">已选</span>
             </span>
-            <span class="hit-main">
+            <span class="hit-card-main">
               <span class="hit-name" :title="h.path">{{ h.file_name }}</span>
-              <span class="hit-sub" :title="h.parent_dir">{{ h.parent_dir || "位置未知" }}</span>
+              <span class="hit-metrics">{{ metricText(h) }}</span>
             </span>
-            <span class="hit-metrics">{{ metricText(h) }}</span>
             <span class="hit-reasons">
               <span v-for="r in h.reasons" :key="r" class="jp-badge">{{ reasonLabel(r) }}</span>
             </span>
@@ -478,15 +604,24 @@ watch(
         </div>
 
         <p v-if="hiddenHits > 0" class="jp-more">
-          判定中先列前 {{ shownHits.length }} 张（共 {{ store.hits.length }} 张）—— 结束后显示全部；
-          勾选/删除不受影响（全选仍是全量）。
+          判定中先列前 {{ shownHits.length }} 张{{ reasonFilter.size ? `（筛选后共 ${filteredHits.length} 张）` : "" }} —— 结束后显示全部；
+          勾选/删除不受影响。
         </p>
 
-        <!-- 底部常驻操作条：先读数后动作 -->
+        <!-- 底部常驻操作条：先读数后动作（全选口径 = 当前筛选可见集） -->
         <div class="foot-bar">
-          <span class="foot-read">已选 <b>{{ store.selectedCount }}</b> 张</span>
+          <span class="foot-read">
+            已选 <b>{{ store.selectedCount }}</b> 张
+            <template v-if="reasonFilter.size"> · 可见 {{ filteredHits.length }} 张</template>
+          </span>
           <span class="foot-sp" />
-          <button class="jp-mini" :disabled="store.deleting" @click="store.selectAll()">全选</button>
+          <button
+            class="jp-mini"
+            :disabled="store.deleting"
+            @click="reasonFilter.size ? store.selectVisible(filteredHits.map((h) => h.path)) : store.selectAll()"
+          >
+            {{ reasonFilter.size ? "全选可见" : "全选" }}
+          </button>
           <button class="jp-mini" :disabled="store.deleting" @click="store.clearSelection()">全不选</button>
           <button class="jp-btn-danger-soft" :disabled="!store.canDelete" @click="askDelete = true">
             移入回收站
@@ -517,6 +652,14 @@ watch(
     confirm-text="移入回收站"
     @confirm="confirmDelete"
     @cancel="askDelete = false"
+  />
+
+  <!-- 大图预览（与时间线 / 相册详情 / 去重面板同一个灯箱） -->
+  <PhotoLightbox
+    v-if="previewOpen"
+    :photos="previewPhotos"
+    :index="previewIndex"
+    @close="previewOpen = false"
   />
 </template>
 
@@ -824,14 +967,98 @@ watch(
   background: var(--brand-soft);
 }
 
-/* 列表：唯一滚动区（min-height 下限防矮窗压扁，结论迁移自 BUG-2026-1202-003） */
-.hit-list {
+/* ── 按命中原因筛选（chip 条 = 珍珠玻璃「仪器化读数」语汇）────────────────
+   每个 chip 回答「这类命中了多少张」，计数是读数不是装饰：
+   · 计数 tabular-nums + mono（数值口径），0 计数整 chip 退一档（is-zero）
+   · 状态双通道：命中 > 0 有实心圆点，不只靠颜色
+   · 语义色：命中徽章是软红面（危险/淘汰），规则 chip 选中沿用同一语义——
+     「全部」选中用中性面（它是视图开关，不是危险操作） */
+.jp-reasons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.jr-sp {
+  flex: 1;
+}
+.jr-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--rule);
+  background: transparent;
+  color: var(--fg-2);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.jr-label {
+  font-weight: 570;
+}
+.jr-chip:hover:not(:disabled) {
+  color: var(--fg);
+  background: var(--hover);
+}
+.jr-chip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+/* 0 命中的规则：整 chip 退一档（读数是 0 就不抢注意） */
+.jr-chip.is-zero {
+  color: var(--fg-3, var(--fg-2));
+  border-style: dashed;
+}
+/* 「全部」选中：中性面墨（视图开关，不是危险操作） */
+.jr-chip.is-on {
+  color: var(--fg);
+  background: var(--hover);
+  border-color: color-mix(in srgb, var(--fg) 30%, var(--rule));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--fg) 6%, transparent);
+}
+.jr-chip.is-on .jr-label {
+  font-weight: 660;
+}
+/* 具体规则选中：软红面（与命中徽章同语义，选它 = 只看这类要删的） */
+.jr-chip.is-on:not(:first-child) {
+  color: var(--c-danger);
+  background: color-mix(in srgb, var(--c-danger) 12%, transparent);
+  border-color: color-mix(in srgb, var(--c-danger) 40%, transparent);
+}
+/* 读数：mono + tabular-nums（仪器化纪律），比标签略小一档 */
+.jr-n {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 640;
+  color: inherit;
+  opacity: 0.78;
+}
+/* 状态第二通道：命中 > 0 的实心圆点（颜色之外的表达，验收清单硬指标） */
+.jr-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  flex: none;
+}
+
+/* 列表：唯一滚动区（min-height 下限防矮窗压扁，结论迁移自 BUG-2026-1202-003）。
+   列宽由内联 style 的 cellSize 驱动（PhotoZoomBar / Ctrl+滚轮），这里不再写死。 */
+.hit-grid {
   flex: 1;
   min-height: 120px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  padding: 2px;
 }
 .jp-more {
   margin: 8px 2px 0;
@@ -839,26 +1066,31 @@ watch(
   line-height: 1.6;
   color: var(--color-text-3);
 }
-.hit-row {
-  display: grid;
-  grid-template-columns: 17px 44px minmax(0, 1fr) auto auto;
-  align-items: center;
-  gap: 10px;
-  padding: 7px 6px;
+/* 卡片：缩略图为主体（看图选片），信息与徽章压在下方；整卡可点开灯箱。
+   contain-intrinsic-size 跟 cellSize 走（宽 + 卡片余量），小格大格占位都准。 */
+.hit-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px;
   border-radius: 10px;
-  border-bottom: 1px solid var(--rule);
-  transition: background 0.15s ease;
+  border: 1px solid var(--rule);
+  background: color-mix(in srgb, var(--fg) 2%, transparent);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
   /* FEAT-237b：结果会边补边长（可能上千行）。content-visibility 让浏览器跳过
-     视屏外行的布局与绘制，代价是固定一个占位高度 —— 行高本来就是定值，不亏。 */
+     视屏外卡的布局与绘制；卡高由缩略图撑起，占位估值 = 宽 × 3/4 + 信息两行。 */
   content-visibility: auto;
-  contain-intrinsic-size: auto 49px;
+  contain-intrinsic-size: auto calc((v-bind(cellSize) * 0.75px) + 42px);
 }
-.hit-row:hover {
+.hit-card:hover {
   background: var(--hover);
+  border-color: color-mix(in srgb, var(--brand) 40%, var(--rule));
 }
-.hit-row.is-selected {
+.hit-card.is-selected {
   background: var(--brand-soft);
-  box-shadow: inset 2px 0 0 var(--brand);
+  border-color: var(--brand);
+  box-shadow: 0 0 0 1px var(--brand) inset;
 }
 .row-check {
   width: 15px;
@@ -872,13 +1104,14 @@ watch(
   cursor: not-allowed;
   opacity: 0.55;
 }
+/* 缩略图容器：3:2 近似比例 + 勾选角标浮层 */
 .hit-thumb {
-  width: 44px;
-  height: 34px;
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
   border-radius: 7px;
   overflow: hidden;
-  flex: none;
-  position: relative;
   background: var(--hover);
   box-shadow: inset 0 0 0 1px var(--rule);
 }
@@ -888,51 +1121,66 @@ watch(
   object-fit: cover;
   display: block;
 }
+.hit-thumb .row-check {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 2;
+  /* 勾选框加个底衬，浅色图上不至于看不见 */
+  background: color-mix(in srgb, var(--fg) 55%, transparent);
+  border-radius: 4px;
+  padding: 1px;
+}
+.hit-pick {
+  position: absolute;
+  right: 6px;
+  top: 6px;
+  z-index: 2;
+  font-size: 10px;
+  font-weight: 650;
+  color: var(--brand-ink);
+  background: var(--brand-soft);
+  border-radius: 999px;
+  padding: 1px 6px;
+  pointer-events: none;
+}
 .hit-noimg {
   position: absolute;
   inset: 0;
   display: grid;
   place-items: center;
-  font-size: 15px;
+  font-size: 18px;
   font-weight: 600;
   color: color-mix(in srgb, var(--fg) 40%, transparent);
 }
-.hit-main {
+.hit-card-main {
   min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 1px;
 }
 .hit-name {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 630;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--fg);
 }
-.hit-sub {
+/* 指标读数：mono + tabular-nums（数据口径，不是装饰） */
+.hit-metrics {
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 10px;
   color: var(--fg-2);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   overflow: hidden;
-  white-space: nowrap;
   text-overflow: ellipsis;
-}
-/* 指标读数：mono + tabular-nums（数据口径，不是装饰） */
-.hit-metrics {
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 10.5px;
-  color: var(--fg-2);
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-  white-space: nowrap;
 }
 .hit-reasons {
   display: flex;
-  gap: 6px;
-  justify-content: flex-end;
+  gap: 5px;
+  flex-wrap: wrap;
   flex: none;
 }
 /* 命中徽章：软红面（语义 = 危险/淘汰），文字用 --c-danger 保证对比 */
@@ -983,11 +1231,8 @@ watch(
   .jpc-hint {
     display: none;
   }
-  .hit-row {
-    grid-template-columns: 17px 44px minmax(0, 1fr) auto;
-  }
-  .hit-metrics {
-    display: none;
+  .hit-grid {
+    gap: 8px;
   }
 }
 </style>

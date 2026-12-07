@@ -13,10 +13,8 @@ export interface JunkRules {
   too_dark: boolean;
   /** 人物失焦（人脸模糊） */
   face_blurry: boolean;
-  /** 人物闭眼（一半以上人脸闭合） */
+  /** 人物闭眼（一半以上可判人脸闭合） */
   eyes_closed: boolean;
-  /** 人物半截（主体人物框贴画面边缘） */
-  person_partial: boolean;
 }
 
 /** 命中一张废片的原因明细 */
@@ -24,7 +22,7 @@ export interface JunkHit {
   path: string;
   file_name: string;
   album_id: number | null;
-  /** 命中的规则键（"blurry" / "too_dark" / "face_blurry" / "eyes_closed" / "person_partial"） */
+  /** 命中的规则键（"blurry" / "too_dark" / "face_blurry" / "eyes_closed"） */
   reasons: string[];
   /** 指标快照（null = 未测） */
   sharpness: number | null;
@@ -93,7 +91,6 @@ export const JUNK_RULE_LABELS: Record<keyof JunkRules, string> = {
   too_dark: "过暗无细节",
   face_blurry: "人物失焦",
   eyes_closed: "人物闭眼",
-  person_partial: "人物半截",
 };
 
 /** 规则键 → 一句话判定依据（勾选面板的副文案） */
@@ -101,6 +98,12 @@ export const JUNK_RULE_HINTS: Record<keyof JunkRules, string> = {
   blurry: "全图只有低频、拉普拉斯方差 < 30",
   too_dark: "平均亮度 < 35，暗部无细节",
   face_blurry: "检出人脸但清晰度 < 40",
-  eyes_closed: "一半以上检出人脸闭眼（需下载闭眼模型）",
-  person_partial: "主体人物框贴到画面边缘",
+  eyes_closed: "一半以上可判人脸闭眼（眼块过暗/过糊不参与判定，需下载闭眼模型）",
 };
+
+/** 「人物半截」规则已移除（2026-12-05）：半身像/贴边构图是正常拍法。
+ *  旧 localStorage 里可能还存着这个键，读进来时剥掉（stores/junk.ts 迁移）。 */
+export function migrateLegacyRules(parsed: Record<string, unknown>): Partial<JunkRules> {
+  const { person_partial: _drop, ...rest } = parsed as Record<string, unknown>;
+  return rest as Partial<JunkRules>;
+}

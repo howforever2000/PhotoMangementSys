@@ -2057,6 +2057,27 @@ impl Database {
         Ok(rows)
     }
 
+    /// 闭眼指标口径升级（2026-12-05）：一次性把旧口径测出的 `eyes_closed_ratio`
+    /// 清成 NULL，让下一轮废片判定把它们当「缺指标」自动重测。
+    ///
+    /// 为什么必须作废而不是只改阈值：旧值是「左右眼概率取平均 ≥0.6」的产物，
+    /// 新口径是「眼块质量闸门 + 双眼 min ≥0.75」。拿新阈值去筛旧值，等于用
+    /// 新尺子量旧数据——误判样本照旧 ≥0.5 命中（实测 120/120），零改善。
+    /// 只动闭眼一列；person_partial / face_blur_avg / 影调列的口径没变，不动。
+    /// 返回作废行数（供日志展示「重测 N 张」）。
+    pub fn invalidate_legacy_eye_metrics(&self) -> Result<usize, DbError> {
+        let n = self
+            .conn
+            .execute(
+                "UPDATE photo_content_scan
+                    SET eyes_closed_ratio = NULL
+                  WHERE eyes_closed_ratio IS NOT NULL AND eyes_closed_ratio >= 0",
+                [],
+            )
+            .map_err(DbError::Sqlite)?;
+        Ok(n)
+    }
+
     /// FEAT-237b：批量写回废片质量指标（一批一次加锁、一个事务）
     ///
     /// 为什么批量而不是逐条 `update_junk_metrics`：补测按批推进（每批数十张），
