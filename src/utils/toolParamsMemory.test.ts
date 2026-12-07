@@ -217,6 +217,8 @@ test("白名单字段名必须在默认对象里存在（防字段名漂移）",
     { toolId: "grid_photo", defaults: { cellSize: 160 } },
     { toolId: "grid_person", defaults: { cellSize: 160 } },
     { toolId: "grid_collection", defaults: { cellSize: 160 } },
+    // 废片结果网格（FEAT-237e）：默认 132px，与 JunkPanel 的 JUNK_CELL_DEFAULT 一致
+    { toolId: "grid_junk", defaults: { cellSize: 132 } },
     { toolId: "category_match", defaults: { match: 70 } },
     { toolId: "workbench_ai", defaults: { strength: 50, renderSteps: 20 } },
   ];
