@@ -20,6 +20,8 @@ use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 
+use crate::test_scan::TestPhoto;
+
 /// 任务阶段（前端据此决定按钮文案 / 进度条标题）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -102,6 +104,10 @@ pub struct JobSnapshot {
     /// scan 阶段结果照片数 / resolve 阶段已解析数（轻量指标，避免整表塞进快照）
     pub photo_count: usize,
     pub place_count: usize,
+    /// 结果照片表是否已缓存在任务状态里（前端据此决定走 `get_scan_job_photos`
+    /// 还是回落到重扫；见 `ScanJobState::set_photos`）
+    #[serde(default)]
+    pub photos_ready: bool,
     /// 组织移动报告（仅 organize 完成时有值）
     pub organize: Option<OrganizeSummary>,
     pub error: String,
@@ -121,6 +127,7 @@ impl Default for JobSnapshot {
             progress: None,
             photo_count: 0,
             place_count: 0,
+            photos_ready: false,
             organize: None,
             error: String::new(),
             started_at: 0,
@@ -139,6 +146,15 @@ pub struct JobInner {
     pub job_id: u64,
     /// 任务开始时刻（用于速率 / ETA 估算）
     pub start_instant: Option<std::time::Instant>,
+    /// 本次任务的结果照片表（含解析出的地名）。
+    ///
+    /// 为什么不放快照里：万张相册整表序列化会让每次 `get_scan_job`（前端 700ms 轮询）
+    /// 都背上几 MB 的 JSON。这里单独存、单独取（`get_scan_job_photos` 一次）。
+    ///
+    /// 为什么必须存：地名只在 resolve 任务体里算出来，算完就随 `Vec` 一起被丢弃；
+    /// 前端此前用 `scan_test_photos` 重扫拿列表，而那条路径的 `place` 恒为 `None`
+    /// —— 结果就是「解析地名」跑完，界面上的地点永远全是「无地点」。
+    pub photos: Vec<TestPhoto>,
 }
 
 /// 后台任务状态（`tauri::State` 托管）
@@ -159,6 +175,7 @@ impl Default for JobInner {
             cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             job_id: 0,
             start_instant: None,
+            photos: Vec::new(),
         }
     }
 }
@@ -219,7 +236,38 @@ impl ScanJobState {
         };
         g.cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         g.start_instant = Some(std::time::Instant::now());
+        // 新任务开始 → 上一次的结果表作废（否则前端会拿到上一轮的地点/时间）
+        g.photos.clear();
         Ok((g.job_id, g.cancel.clone()))
+    }
+
+    /// 缓存本次任务的结果照片表（scan / resolve 收尾时调用）
+    ///
+    /// 代次校验与 `set_progress` 一致：旧任务的收尾不能覆盖新任务的结果。
+    pub fn set_photos(&self, job_id: u64, photos: Vec<TestPhoto>) {
+        if let Ok(mut g) = self.0.lock() {
+            if g.job_id != job_id {
+                return;
+            }
+            g.snapshot.photos_ready = true;
+            g.photos = photos;
+        }
+    }
+
+    /// 取结果照片表（克隆一份返回，避免持锁跨命令序列化）
+    pub fn photos(&self) -> Vec<TestPhoto> {
+        self.0.lock().map(|g| g.photos.clone()).unwrap_or_default()
+    }
+
+    /// 作废结果照片表（organize 把照片移走之后调用：原目录已空，旧表不再可信）
+    pub fn clear_photos(&self, job_id: u64) {
+        if let Ok(mut g) = self.0.lock() {
+            if g.job_id != job_id {
+                return;
+            }
+            g.photos.clear();
+            g.snapshot.photos_ready = false;
+        }
     }
 
     /// 校验任务代次（旧任务的收尾不应覆盖新任务）
@@ -393,6 +441,7 @@ impl ScanJobState {
         g.snapshot = JobSnapshot::default();
         g.job_id = keep_id;
         g.start_instant = None;
+        g.photos.clear();
         Ok(())
     }
 }

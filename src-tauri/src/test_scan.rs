@@ -784,9 +784,12 @@ pub mod commands {
             let was_cancelled = cancel.load(std::sync::atomic::Ordering::SeqCst);
             match r {
                 Ok(list) => {
+                    let total = list.len();
                     let gps = list.iter().filter(|p| p.lat.is_some()).count();
+                    // 结果表留在任务状态里（前端一次取走，不再重扫目录）
+                    owned.set_photos(job_id, list);
                     // 无取消 → done；有取消 → 先写结果再置 cancelled（部分结果保留可查）
-                    owned.finish_scan_ok(job_id, list.len(), gps, 0);
+                    owned.finish_scan_ok(job_id, total, gps, 0);
                     if was_cancelled {
                         owned.finish_cancelled(job_id);
                     }
@@ -795,15 +798,15 @@ pub mod commands {
                         "test-scan-progress",
                         &ScanProgress {
                             phase: "scan".into(),
-                            current: list.len(),
-                            total: list.len(),
+                            current: total,
+                            total,
                             file_name: if was_cancelled { "已停止".into() } else { "完成".into() },
-                            message: format!("扫描完成：{} 张（GPS {gps}）", list.len()),
+                            message: format!("扫描完成：{total} 张（GPS {gps}）"),
                         },
                     );
                     crate::logger::log_info(&format!(
                         "[test-scan] 扫描完成 | 张数={} GPS={} 线程={threads} 取消={was_cancelled} 耗时={:.2}s",
-                        list.len(),
+                        total,
                         gps,
                         start.elapsed().as_secs_f64()
                     ));
@@ -854,14 +857,18 @@ pub mod commands {
             let was_cancelled = cancel.load(std::sync::atomic::Ordering::SeqCst);
             match r {
                 Ok(list) => {
+                    let total = list.len();
                     let placed = list.iter().filter(|p| p.place.is_some()).count();
-                    owned.finish_resolve_ok(job_id, list.len(), placed);
+                    // 关键：带地名的结果表必须留在任务状态里 —— 地名只在这一步算出来，
+                    // 丢了就再也要不回来（前端重扫拿到的 place 恒为 None）。
+                    owned.set_photos(job_id, list);
+                    owned.finish_resolve_ok(job_id, total, placed);
                     if was_cancelled {
                         owned.finish_cancelled(job_id);
                     }
                     crate::logger::log_info(&format!(
                         "[test-scan] 地名解析完成 | 张数={} 有地点={} 取消={was_cancelled} 耗时={:.2}s",
-                        list.len(),
+                        total,
                         placed,
                         start.elapsed().as_secs_f64()
                     ));
@@ -916,6 +923,8 @@ pub mod commands {
             match r {
                 Ok(rep) => {
                     let rep_cancelled = rep.cancelled || was_cancelled;
+                    // 照片已被移走：原目录的结果表作废，前端只展示报告
+                    owned.clear_photos(job_id);
                     owned.finish_organize_ok(
                         job_id,
                         OrganizeSummary {
@@ -960,6 +969,15 @@ pub mod commands {
     #[tauri::command]
     pub fn get_scan_job(job: tauri::State<'_, ScanJobState>) -> JobSnapshot {
         job.snapshot()
+    }
+
+    /// 取任务缓存的结果照片表（含解析出的地名）
+    ///
+    /// 快照刻意不带整表（轮询会背几 MB JSON），所以列表走这条一次性命令。
+    /// `photos_ready=false`（旧任务 / organize 之后）时返回空表，前端据此回落或清空。
+    #[tauri::command]
+    pub fn get_scan_job_photos(job: tauri::State<'_, ScanJobState>) -> Vec<TestPhoto> {
+        job.photos()
     }
 
     /// 请求停止当前任务（置取消标记；任务在下一个检查点收敛）
