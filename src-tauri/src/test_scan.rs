@@ -784,8 +784,10 @@ pub mod commands {
             let was_cancelled = cancel.load(std::sync::atomic::Ordering::SeqCst);
             match r {
                 Ok(list) => {
+                    let total = list.len();
                     let gps = list.iter().filter(|p| p.lat.is_some()).count();
                     // 无取消 → done；有取消 → 先写结果再置 cancelled（部分结果保留可查）
+                    // 列表存进任务状态（前端一次取走，不再重扫目录）
                     owned.finish_scan_ok(job_id, list.clone());
                     if was_cancelled {
                         owned.finish_cancelled(job_id);
@@ -795,15 +797,15 @@ pub mod commands {
                         "test-scan-progress",
                         &ScanProgress {
                             phase: "scan".into(),
-                            current: list.len(),
-                            total: list.len(),
+                            current: total,
+                            total,
                             file_name: if was_cancelled { "已停止".into() } else { "完成".into() },
-                            message: format!("扫描完成：{} 张（GPS {gps}）", list.len()),
+                            message: format!("扫描完成：{total} 张（GPS {gps}）"),
                         },
                     );
                     crate::logger::log_info(&format!(
                         "[test-scan] 扫描完成 | 张数={} GPS={} 线程={threads} 取消={was_cancelled} 耗时={:.2}s",
-                        list.len(),
+                        total,
                         gps,
                         start.elapsed().as_secs_f64()
                     ));
@@ -854,17 +856,19 @@ pub mod commands {
             let was_cancelled = cancel.load(std::sync::atomic::Ordering::SeqCst);
             match r {
                 Ok(list) => {
+                    let total = list.len();
                     let placed = list.iter().filter(|p| p.place.is_some()).count();
                     // 修复（BUG-2026-1205-009）：把带地点的完整列表存进任务状态，
                     // 供 get_scan_job_photos 回读；此前只写计数、列表被丢弃，
                     // 前端回读走纯 EXIF 扫描，地点列永远为空。
+                    // 地名只在这一步算出来，丢了就再也要不回来（重扫拿到的 place 恒为 None）。
                     owned.finish_resolve_ok(job_id, list.clone());
                     if was_cancelled {
                         owned.finish_cancelled(job_id);
                     }
                     crate::logger::log_info(&format!(
                         "[test-scan] 地名解析完成 | 张数={} 有地点={} 取消={was_cancelled} 耗时={:.2}s",
-                        list.len(),
+                        total,
                         placed,
                         start.elapsed().as_secs_f64()
                     ));
@@ -919,6 +923,8 @@ pub mod commands {
             match r {
                 Ok(rep) => {
                     let rep_cancelled = rep.cancelled || was_cancelled;
+                    // 照片已被移走：原目录的结果表作废，前端只展示报告
+                    owned.clear_photos(job_id);
                     owned.finish_organize_ok(
                         job_id,
                         OrganizeSummary {
@@ -969,6 +975,8 @@ pub mod commands {
     ///
     /// scan 完成 → 纯 EXIF 列表（place 全 None）；resolve 完成 → 覆盖为含地点列表。
     /// 整表不进快照（万张序列化会拖慢轮询），由本命令按需取。
+    /// 快照刻意不带整表（轮询会背几 MB JSON），所以列表走这条一次性命令。
+    /// `photos_ready=false`（旧任务 / organize 之后）时返回空表，前端据此回落或清空。
     #[tauri::command]
     pub fn get_scan_job_photos(job: tauri::State<'_, ScanJobState>) -> Vec<TestPhoto> {
         job.photos()

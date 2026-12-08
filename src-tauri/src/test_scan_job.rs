@@ -104,6 +104,10 @@ pub struct JobSnapshot {
     /// scan 阶段结果照片数 / resolve 阶段已解析数（轻量指标，避免整表塞进快照）
     pub photo_count: usize,
     pub place_count: usize,
+    /// 结果照片表是否已缓存在任务状态里（前端据此决定走 `get_scan_job_photos`
+    /// 还是回落到重扫；见 `ScanJobState::set_photos`）
+    #[serde(default)]
+    pub photos_ready: bool,
     /// 组织移动报告（仅 organize 完成时有值）
     pub organize: Option<OrganizeSummary>,
     pub error: String,
@@ -123,6 +127,7 @@ impl Default for JobSnapshot {
             progress: None,
             photo_count: 0,
             place_count: 0,
+            photos_ready: false,
             organize: None,
             error: String::new(),
             started_at: 0,
@@ -145,6 +150,10 @@ pub struct JobInner {
     ///
     /// 为什么不放快照：万张相册的整表序列化会拖慢 `get_scan_job` 轮询通道
     /// （快照刻意只留计数）；列表由独立的 `get_scan_job_photos` 按需取。
+    ///
+    /// 为什么必须存：地名只在 resolve 任务体里算出来，算完就随 `Vec` 一起被丢弃；
+    /// 前端此前用 `scan_test_photos` 重扫拿列表，而那条路径的 `place` 恒为 `None`
+    /// —— 结果就是「解析地名」跑完，界面上的地点永远全是「无地点」。
     /// BUG-2026-1205-009 修复：此前 resolve 收尾把列表直接丢弃，前端只能用
     /// 纯 EXIF 扫描命令回读，地点列永远为空。
     pub photos: Vec<TestPhoto>,
@@ -239,7 +248,20 @@ impl ScanJobState {
         g.photos = Vec::new();
         g.cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         g.start_instant = Some(std::time::Instant::now());
+        // 新任务开始 → 上一次的结果表作废（否则前端会拿到上一轮的地点/时间）
+        // （photos_ready 随上面的快照重建回到 false）
         Ok((g.job_id, g.cancel.clone()))
+    }
+
+    /// 作废结果照片表（organize 把照片移走之后调用：原目录已空，旧表不再可信）
+    pub fn clear_photos(&self, job_id: u64) {
+        if let Ok(mut g) = self.0.lock() {
+            if g.job_id != job_id {
+                return;
+            }
+            g.photos.clear();
+            g.snapshot.photos_ready = false;
+        }
     }
 
     /// 校验任务代次（旧任务的收尾不应覆盖新任务）
@@ -335,6 +357,7 @@ impl ScanJobState {
         if let Ok(mut g) = self.0.lock() {
             if g.job_id == job_id {
                 g.photos = list;
+                g.snapshot.photos_ready = true;
             }
         }
     }
@@ -360,6 +383,7 @@ impl ScanJobState {
         if let Ok(mut g) = self.0.lock() {
             if g.job_id == job_id {
                 g.photos = list;
+                g.snapshot.photos_ready = true;
             }
         }
     }

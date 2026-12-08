@@ -126,6 +126,8 @@ export interface ScanJobSnapshot {
   photo_count: number;
   /** 已解析出地名的张数 */
   place_count: number;
+  /** 结果照片表是否已缓存在后端任务状态里（true → 走 get_scan_job_photos 取表） */
+  photos_ready: boolean;
   /** 组织移动报告（仅 organize 完成时有值） */
   organize: OrganizeSummary | null;
   error: string;
