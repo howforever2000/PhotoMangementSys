@@ -197,8 +197,8 @@ const albumMosaic = computed(() =>
 );
 const avgPerAlbum = computed(() => (totalAlbums.value ? Math.round(totalPhotos.value / totalAlbums.value) : 0));
 
-/** 人物：face_count 前 6（折叠由 FacesCore 处理） */
-const topPersons = computed(() => [...persons.value].sort((a, b) => b.face_count - a.face_count).slice(0, 6));
+/** 人物：照片数前 6（折叠由 FacesCore 处理） */
+const topPersons = computed(() => [...persons.value].sort((a, b) => b.photo_count - a.photo_count).slice(0, 6));
 const faceItems = computed(() =>
   topPersons.value.map((p) => ({ src: faceMap.value[p.id] || "", text: (p.name || "?").slice(0, 1) })),
 );
@@ -265,7 +265,7 @@ async function load() {
     /* 人物头像（bulk，一次往返）。头像单独拿、不并进快照：
        它依赖人物列表而且在裁剪缓存里，重算成本低，但没必要每次重算统计都重拉。 */
     try {
-      const top = [...persons.value].sort((a, b) => b.face_count - a.face_count).slice(0, 6).map((p) => p.id);
+      const top = [...persons.value].sort((a, b) => b.photo_count - a.photo_count).slice(0, 6).map((p) => p.id);
       if (top.length) {
         const paths = await invoke<(string | null)[]>("get_person_avatars_bulk", { pids: top });
         top.forEach((pid, i) => {

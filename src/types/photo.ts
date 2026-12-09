@@ -336,11 +336,14 @@ export interface ClassifyProgress {
   failed: number;
 }
 
-/** 人物注册表条目 —— 对应 Rust `vision::PersonInfo` */
+/** 人物注册表条目 —— 对应 Rust `persons::PersonEntry` */
 export interface PersonInfo {
   id: string;
   name: string;
+  /** 脸数（faces 行数）：一张照片里多张脸各算一次 */
   face_count: number;
+  /** 去重照片数：该人物出现过的不同照片张数（展示「N 张照片」用这个） */
+  photo_count: number;
   created_at: string;
 }
 

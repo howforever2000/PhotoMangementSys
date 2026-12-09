@@ -1095,6 +1095,8 @@ def write_persons(conn: sqlite3.Connection, records: list[dict]) -> dict:
             photo_path TEXT NOT NULL, bbox TEXT NOT NULL, embedding BLOB NOT NULL,
             created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+        CREATE INDEX IF NOT EXISTS idx_faces_person_photo
+            ON faces(person_id, photo_path);
         """
     )
     pdb.execute("DELETE FROM faces")

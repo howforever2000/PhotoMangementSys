@@ -39,7 +39,8 @@ export type DeleteContext = "album" | "person" | "category" | "location" | "gene
 export interface PersonPickOption {
   id: string;
   name: string;
-  face_count: number;
+  /** 去重照片数（与人物墙「N 张照片」同口径） */
+  photo_count: number;
 }
 
 const props = defineProps<{
@@ -203,7 +204,7 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
               @click="choosePerson(p)"
             >
               <span class="pdd-person-name">{{ p.name }}</span>
-              <span class="pdd-person-count">{{ p.face_count }} 张</span>
+              <span class="pdd-person-count">{{ p.photo_count }} 张照片</span>
             </button>
             <p v-if="!filteredPersons.length" class="pdd-empty">没有匹配的人物</p>
           </div>

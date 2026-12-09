@@ -429,16 +429,17 @@ pub async fn ai_preview(
     params_override: Option<serde_json::Value>,
     plan: Option<serde_json::Value>,
     max_edge: Option<u32>,
+    want_lut: Option<bool>,
     app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     let t = log_call!(
         "ai_preview",
         &format!(
-            "path={path} recipe={recipe_id:?} plan={} maxEdge={max_edge:?}",
+            "path={path} recipe={recipe_id:?} plan={} maxEdge={max_edge:?} lut={want_lut:?}",
             plan.is_some()
         )
     );
-    let r = preview_inner(path, recipe_id, params_override, plan, max_edge, app).await;
+    let r = preview_inner(path, recipe_id, params_override, plan, max_edge, want_lut, app).await;
     match &r {
         Ok(v) => {
             let w = v.get("width").and_then(|x| x.as_u64()).unwrap_or(0);
@@ -456,6 +457,7 @@ async fn preview_inner(
     params_override: Option<serde_json::Value>,
     plan: Option<serde_json::Value>,
     max_edge: Option<u32>,
+    want_lut: Option<bool>,
     app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     if path.trim().is_empty() {
@@ -469,6 +471,7 @@ async fn preview_inner(
         "paramsOverride": params_override,
         "plan": plan,
         "maxEdge": max_edge,
+        "wantLut": want_lut,
     });
 
     let base = ai_service::ensure_ready(&app).await?;
