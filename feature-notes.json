@@ -3,6 +3,57 @@
   "description": "重点功能记录档案：记录功能的目的、实现方式和技术亮点，供项目发展与参考",
   "features": [
     {
+      "id": "FEAT-241",
+      "name": "滤镜调色升级：色彩四原理（主色保留 / 互补去灰 / 三段影调分离）直接改当前 6 套滤镜",
+      "module": "python/ai_studio/film_engine.py、python/ai_studio/film_styles.py、python/tests/test_film_engine.py、color_principles_demo/probe.py",
+      "status": "done",
+      "purpose": "用户要求从调色角度优化并直接改造当前滤镜（不加新滤镜分支）。在 film_engine 通用引擎里加入三条可复用色彩原理，用 6 套既有滤镜的参数驱动，不改变函数契约、不加 per-style 分支、默认参数下旧滤镜零漂移（新键清零即还原改造前输出，已由 A/B 探针验证）。",
+      "implementation": {
+        "① 主色检测 analyze_palette": "加权色相直方图(_PALETTE_BINS=36, σ=28°)→环形平滑→取 k=4 个互间隔>40° 的峰，输出 {hues:[deg], weights:[0..1]}；黑白/暗图返回空表(阈值 _PALETTE_MIN_WEIGHT=0.05/_PALETTE_MIN_CHROMA=12/_PALETTE_MIN_L=12)。由 analyze() 结尾调用并写入返回 stats['palette']。",
+        "② 主色保留 / 互补去灰": "_chroma_core 内用 _palette_lut(pal,0)/(pal,180) 查主色相权重 pw、互补相权重 cw，按 recipe 的 primary_keep/complement 降非主色/互补色饱和：s=max(0.2, s*(1-pk*(1-pw))*(1-cp*cw))，主色峰处 pw≈1 基本不掉饱和，互补/非主色被去灰。",
+        "③ 三段影调分离 tone_shading": "_chroma_core 内按 L 划 shadow/mid/high（平滑权重 w_sh=1-smoothstep(L,0,0.45)、w_hi=smoothstep(L,0.55,1.0)），recipe 的 tone_shading[band]=(dh°, ds) 调整该段饱和增量 ds 与色相微移 dh（统一折成弧度并入 shift，并按肤色 damp 压制）。",
+        "参数化与零漂移": "adapt_params(recipe,f,palette) 把 palette 注入 _palette；_lut_key 纳入 primary_keep/complement/tone_shading/_palette 4 项参与缓存键；render/render_lut 透传 stats['palette']，look≠1 时按 fk=1+(lk-1)*0.8 缩放 tone_shading；_param_meta 去除 _palette 保证返回 JSON 安全。旧 recipe 无新键→全零→等价改造前。",
+        "6 套数值(primary_keep/complement/tone_shading)": "provia_base 0.12/0.10 {sh(2,.03),mid(0,0),hi(-2,-.04)}；portra400 0.22/0.12 {sh(3,.05),mid(0,.02),hi(4,-.03)}；teal_orange 0.26/0.22 {sh(-4,.10),mid(0,.02),hi(-6,-.05)}；cc_chrome 0.16/0.16 {sh(5,.04),mid(0,.06),hi(-4,-.06)}；nc_neg 0.18/0.14 {sh(-6,.06),mid(0,.03),hi(3,-.04)}；jp_fresh 0.22/0.18 {sh(3,.02),mid(0,.05),hi(-5,-.06)}。"
+      },
+      "highlights": [
+        "不新增滤镜分支：三条原理写进通用引擎 + 参数驱动，符合原子性（单函数一件事），后续加风格只填参数。",
+        "默认零漂移可证：把 primary_keep/complement/tone_shading 清零的渲染 == 改造前输出，探针以此为基线做 A/B 比值隔离。",
+        "A/B 探针验证方向正确：主色保留 main≈0.94~1.03、非主色 nonmain≈0.79~0.93、互补 comp≈0.72~0.83（main>nonmain>comp 的层级成立）；tone_shading 使 high 段随负 ds 系统性降饱和。",
+        "分析_palette 的黑白兜底：无彩色权重即返回空表，主色/互补路径自动跳过，避免对灰卡误染。"
+      ],
+      "tests": [
+        "python/tests/test_film_engine.py 22 tests OK（新增 TestColorPrinciples：recipes 声明四原理 / palette 彩色非空黑白为空 / tone_shading 接线改变输出）",
+        "python/tests/test_film_lut.py 10 tests OK",
+        "python/tests/test_film_styles_sync.py 3 tests OK",
+        "color_principles_demo/probe.py 在真实照片(sunset/night/face)跑 6 套，输出成片 + A/B 色度比表 + 对比拼图，方向符合四原理"
+      ],
+      "related_files": [
+        "python/ai_studio/film_engine.py",
+        "python/ai_studio/film_styles.py",
+        "python/tests/test_film_engine.py",
+        "color_principles_demo/probe.py",
+        "color_principles_demo/out/compare_sunset.jpg",
+        "color_principles_demo/out/compare_night.jpg",
+        "color_principles_demo/out/compare_face.jpg"
+      ],
+      "keywords": [
+        "调色",
+        "滤镜",
+        "色彩四原理",
+        "主色保留",
+        "互补去灰",
+        "三段影调",
+        "palette检测",
+        "色相直方图",
+        "chroma_core",
+        "film_engine",
+        "零漂移",
+        "A/B探针"
+      ],
+      "created_at": "2026-12-09T15:40:00+08:00",
+      "updated_at": "2026-12-09T15:40:00+08:00"
+    },
+    {
       "id": "FEAT-152",
       "name": "创意工坊 AI 创作：Python 工作流服务 + Rust 命令层（主题手账 / 人物美颜 / 滤镜迁移 / 画质增强）",
       "module": "python/ai_studio/*（新建整套服务）、src-tauri/src/ai_settings.rs、ai_service.rs、ai_studio.rs、lib.rs、src/types/ai.ts、src/stores/aiStudio.ts、src/utils/aiPresets.ts、src/assets/ai-tool.css、src/components/workshop/ai/*、src/views/Workshop.vue、src/components/workshop/ToolIcon.vue",
@@ -9825,7 +9876,56 @@
       ],
       "tests": "node --test src/utils/scanManifest.test.ts 11 过（消毒/坐标/兜底/相对路径/POSIX/统计/TSV）；npm test 431 全过；vue-tsc 0 错；vite build 成功；cargo test --lib 301 全过（前端改动，后端无变更）",
       "updated_at": "2026-12-07T22:50:00+08:00"
+    },
+    {
+      "id": "FEAT-240",
+      "name": "相册绑定人物（导入时指定人物，规则高于人脸识别）",
+      "status": "done",
+      "date": "2026-12-08",
+      "module": "src-tauri/src/db/content.rs、src-tauri/src/db/mod.rs、src-tauri/src/album.rs、src-tauri/src/persons.rs、src-tauri/src/lib.rs、src/types/album.ts、src/stores/album.ts、src/views/AlbumList.vue、src/components/AlbumMeta.vue",
+      "purpose": "用户需求：浓妆 / cos 类照片人脸识别分类不准，希望导入相册时可以手动指定人物——「规则高于识别」：绑定了人物的相册，其全部照片（含识别不出的）都归入该人物，出现在智慧相册的人物列表里。",
+      "implementation": {
+        "数据层（db/content.rs）": "photos.db 新表 album_person_map(album_id INTEGER PRIMARY KEY, person_id TEXT, created_at INTEGER)（migration 18，CREATE TABLE IF NOT EXISTS）。db 层 5 方法：get_album_person_binding（无行→None）、bind_album_person（INSERT OR REPLACE，一册一人）、unbind_album_person（幂等删）、unbind_person_everywhere（删人物连带）、list_album_person_bindings（全量对，读取层合并用）、backfill_person_ids_for_album(album_id, add, remove)（UPDATE photo_content_scan SET person_ids：remove 先剔除旧人物、add 追加新人物；JSON 解析失败跳过）。",
+        "占位人物（persons.rs::ensure_person_named）": "按名登记零质心人物（centroid=全 0 f32 blob，dot 恒 0 < FACE_SIM，永不被识别命中）；persons.db 不存在则按 Python person_store._init_schema 同构建库并写 emb_model 档；同名直接复用既有 id（重命名人物后绑定仍指同一人）。",
+        "建册绑人（album.rs::create_album）": "CreateAlbumInput 加 #[serde(default)] bind_person_name: Option<String>（AiWorkbench 等不传该字段的调用点不破）；建册成功后 ensure_person_named → apply_album_person_binding（共用编排：写绑定行 + backfill 回填存量照片），绑人失败仅日志不阻断建册。",
+        "换绑命令（album.rs）": "bind_album_person_cmd(album_id, person_id?)：换绑校验 person_exists，old=get_album_person_binding，apply 一次完成 remove 旧 add 新；bind_album_person_by_name_cmd(album_id, person_name?)：前端直接给名字（ensure 同名复用），空名=解绑；get_album_person_cmd：只读查询（person_id/person_name，孤儿绑定 name 为 null）。",
+        "扫描注入（db/content.rs::upsert_photo_contents_inner）": "批量事务前按 album_id 预取绑定（bind_cache HashMap，每册一次查询），命中则 inject_person_id(rec.person_ids, pid) + person_count.max(1) 再落库——扫描层兜底，绑定后新扫的照片自动带上人物，不依赖回填时点。inject_person_id 为自由函数：serde 解析 Vec<String>，脏数据视为空数组，幂等。",
+        "读取合并（persons.rs::merge_binding_entries）": "list_persons 时把绑定折算进人物列表：已有条目 photo_count 抬到 max(识别数, 绑定相册照片总数)；占位人物（无 faces 行）补条目 face_count=0；孤儿绑定（persons 行已删）跳过。merge_persons 命令联动：source 的绑定换指 target 后回填；delete_person 命令联动：unbind_person_everywhere 连带解绑。",
+        "前端": "types/album.ts：CreateAlbumInput.bind_person_name?、AlbumPersonBinding；stores/album.ts：getAlbumPersonBinding(albumId)（get_album_person_cmd）；AlbumList.vue 新建相册对话框加「指定人物（选填）」输入框（submitCreate 传 bind_person_name）；AlbumMeta.vue 统计区加「绑定人物 👤」stat-block（点击进入行内编辑，留空保存=解绑；onMounted + watch(album.id) 拉取 getAlbumPersonBinding，保存调 bind_album_person_by_name_cmd，成功 toast）。"
+      },
+      "highlights": [
+        "「规则高于识别」双层落法：存量照片靠 backfill 一次性回填（绑定时触发），增量照片靠扫描层 upsert 注入（每批一张绑定表查询）——两层各自独立，任何一层漏了另一层兜底。",
+        "占位人物用零质心而不是假 embedding：零向量与任何真实人脸的 dot 恒为 0，天然低于任何阈值，永远不会被识别命中冒名；不需要在比对链路加任何特判。",
+        "绑定表与 persons.db 跨库无外键，一致性全靠应用层四个联动点：建册先落人再绑、换绑校验存在性、merge 换指回填、delete 连带解绑；读取层对孤儿绑定兜底跳过。",
+        "占位人物 photo_count 用 max(识别数, 绑定册照片总数) 而不是简单相加：绑定册的照片本来就含识别命中的，相加会双计。"
+      ],
+      "tests": "cargo check exit 0（CARGO_TARGET_DIR=%TEMP% 变通低完整性沙箱）；vue-tsc --noEmit exit 0；功能实测需 tauri dev（建册绑名 → 人物墙出现该人物；详情页换绑/解绑；重扫后 person_ids 仍含绑定人物）",
+      "keywords": [
+        "相册绑定人物",
+        "规则高于识别",
+        "浓妆识别",
+        "cos",
+        "占位人物",
+        "零质心",
+        "album_person_map",
+        "person_ids 注入",
+        "bind_person_name",
+        "feat240"
+      ],
+      "related_files": [
+        "src-tauri/src/db/content.rs",
+        "src-tauri/src/db/mod.rs",
+        "src-tauri/src/album.rs",
+        "src-tauri/src/persons.rs",
+        "src-tauri/src/lib.rs",
+        "src/types/album.ts",
+        "src/stores/album.ts",
+        "src/views/AlbumList.vue",
+        "src/components/AlbumMeta.vue"
+      ],
+      "created_at": "2026-12-08T13:15:00+08:00",
+      "updated_at": "2026-12-08T13:15:00+08:00"
     }
   ],
-  "updated": "2026-12-07T14:50:00.000+00:00"
+  "updated": "2026-12-08T05:15:00.000+00:00"
 }
