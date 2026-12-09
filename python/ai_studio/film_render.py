@@ -55,6 +55,11 @@ def film_array(rgb: np.ndarray, recipe: dict, stats: dict, look: float = 1.0,
         mixed = rgb.astype(np.float32) * (1.0 - s) + out.astype(np.float32) * s
         out = np.clip(mixed + 0.5, 0, 255).astype(np.uint8)
 
+    # 风格自带暗角（recipe["vignette"]）：显式 opts 未给时回退到配方值，并随总强度缩放，
+    # 这样 strength=0 时不留暗角（老配方无此键 → 0，行为逐位不变）。
+    if vignette <= 0.0:
+        vignette = float(recipe.get("vignette", 0.0) or 0.0) * s
+
     if anchor > 0:
         out = lutcube.restore_black_white(out, anchor)
     if grain > 0:

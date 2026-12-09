@@ -205,6 +205,43 @@ class TestAdaptiveContract(unittest.TestCase):
         self.assertLessEqual(int(np.abs(o0.astype(np.int16) - src.astype(np.int16)).max()), 1)
 
 
+class TestColorPrinciples(unittest.TestCase):
+    """色彩四原理（2026-12-09）：主色保留 / 互补去灰 / 分层 tone_shading。
+
+    只锁「接线正确 + 不破坏既有契约」，具体数值（主色区更艳、互补区更淡）由视觉对比图验收。
+    """
+
+    def test_new_recipes_declare_principles(self):
+        for sid in film_styles.NEW_STYLES:
+            r = film_styles.RECIPES[sid]
+            self.assertGreater(r.get("primary_keep", 0.0), 0.0, f"{sid} 缺主色保留")
+            self.assertGreater(r.get("complement", 0.0), 0.0, f"{sid} 缺互补去灰")
+            ts = r.get("tone_shading")
+            self.assertIsInstance(ts, dict, f"{sid} 缺 tone_shading")
+            for band in ("shadow", "mid", "high"):
+                self.assertIn(band, ts, f"{sid} tone_shading 缺 {band}")
+                self.assertEqual(len(ts[band]), 2, f"{sid} {band} 应为 (dh, ds)")
+
+    def test_palette_detects_hues_on_colour_and_none_on_gray(self):
+        st = film_engine.analyze(synth())
+        self.assertTrue(st["palette"]["hues"], "彩色图没检测出主色")
+        self.assertEqual(len(st["palette"]["hues"]), len(st["palette"]["weights"]))
+        g = np.clip(0.45 + 0.2 * np.random.default_rng(2).normal(0, 1, (128, 128)), 0.02, 0.98)
+        gray = np.clip(np.stack([g, g, g], -1) * 255.0, 0, 255).astype(np.uint8)
+        self.assertEqual(film_engine.analyze(gray)["palette"]["hues"], [], "黑白图不该有主色")
+
+    def test_tone_shading_wiring_changes_output(self):
+        src = synth()
+        stats = film_engine.analyze(src)
+        base = dict(film_styles.RECIPES["teal_orange"])
+        a, _ = film_engine.render(src, base, stats, seed=0)
+        zero = dict(base)
+        zero["tone_shading"] = {"shadow": (0.0, 0.0), "mid": (0.0, 0.0), "high": (0.0, 0.0)}
+        film_engine._FILM_LUT_CACHE.clear()
+        b, _ = film_engine.render(src, zero, stats, seed=0)
+        self.assertFalse(np.array_equal(a, b), "tone_shading 没有生效")
+
+
 class TestColorRoundTrip(unittest.TestCase):
     def test_srgb_tables(self):
         x = np.linspace(0.02, 0.98, 9, dtype=np.float32)

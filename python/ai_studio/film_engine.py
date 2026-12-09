@@ -479,6 +479,34 @@ def _chroma_core(y: np.ndarray, lin_src: np.ndarray, p: dict, inner_mask) -> np.
     if chroma_tab:
         s = s * _lookup_hue(_hue_lut(chroma_tab), h_s)
 
+    # ③ 分层原理：tone_shading 按明度三段（暗/中/亮）给各自的色相偏移与饱和倍数。
+    # 色相偏移先算成逐像素角度（弧度），稍后并入 shift，与 hue_shift 同口径、一起受肤色压制。
+    tone_dh = 0.0
+    ts = p.get("tone_shading")
+    if ts:
+        w_sh = 1.0 - smoothstep(L, 0.0, 0.45)
+        w_hi = smoothstep(L, 0.55, 1.0)
+        w_mid = np.clip(1.0 - w_sh - w_hi, 0.0, 1.0)
+        sh_dh, sh_ds = _tone_pair(ts, "shadow")
+        mid_dh, mid_ds = _tone_pair(ts, "mid")
+        hi_dh, hi_ds = _tone_pair(ts, "high")
+        s = s * (1.0 + sh_ds * w_sh + mid_ds * w_mid + hi_ds * w_hi)
+        tone_dh = sh_dh * w_sh + mid_dh * w_mid + hi_dh * w_hi
+
+    # ①② 主色 / 互补：按图像检测出的主色相调制彩度（无主色/黑片时 pal 为空整体跳过）。
+    #   主色原理：接近主色的保持、远离的降饱（primary_keep）。
+    #   互补去灰：接近「主色互补色」的降饱，压掉互补混色导致的灰浊（complement）。
+    pal = p.get("_palette")
+    if pal:
+        pk = float(p.get("primary_keep", 0.0))
+        cp = float(p.get("complement", 0.0))
+        if pk > 0:
+            pw = np.clip(_lookup_hue(_palette_lut(pal, 0.0), h_s), 0.0, 1.0)
+            s = s * (1.0 - pk * (1.0 - pw))
+        if cp > 0:
+            cw = np.clip(_lookup_hue(_palette_lut(pal, 180.0), h_s), 0.0, 1.0)
+            s = s * (1.0 - cp * cw)
+
     sp = float(p.get("skin_protect", 0.0))
     if inner_mask is not None and sp > 0:
         # 肤色保护 = 把「风格彩度系数」拉回 **1.0（原图彩度）**，而不是拉向 0。
@@ -492,10 +520,16 @@ def _chroma_core(y: np.ndarray, lin_src: np.ndarray, p: dict, inner_mask) -> np.
     if hue_ctrl:
         shift = np.deg2rad(_lookup_hue(_hue_lut(hue_ctrl), h_s)) \
             * float(p.get("hue_strength", 0.0))
-        if inner_mask is not None and sp > 0:
-            # 色相偏移的压制随 skin_protect 走（0.55 → 0.80，与旧写死的 0.8 等价）
-            damp = float(np.clip(sp * 1.45, 0.0, 0.95))
-            shift = shift * (1.0 - damp * inner_mask)
+    # ③ 分层：tone_shading 的逐像素色相偏移并入 shift（弧度）
+    if np.ndim(tone_dh) == 0:
+        if float(tone_dh) != 0.0:
+            shift = shift + np.deg2rad(np.float32(tone_dh))
+    else:
+        shift = shift + np.deg2rad(tone_dh)
+    if inner_mask is not None and sp > 0:
+        # 色相偏移（hue_shift + tone_shading）的压制随 skin_protect 走
+        damp = float(np.clip(sp * 1.45, 0.0, 0.95))
+        shift = shift * (1.0 - damp * inner_mask)
 
     target = c_s * s
     wgt = smoothstep(c_s, 3.0, 12.0)
@@ -576,9 +610,12 @@ def soft_limit(y: np.ndarray, start: float = 0.96, ceil: float = 0.984) -> np.nd
 
 
 # --------------------------------------------------------------------------- 参数
-def adapt_params(recipe: dict, f: dict) -> dict:
+def adapt_params(recipe: dict, f: dict, palette: dict | None = None) -> dict:
     """按场景特征连续调参：同一套公式覆盖所有场景。"""
     p = dict(recipe)
+    # 图像主色相（逐图统计）随参数带走：`_chroma_core` 的主色/互补调制与 LUT 缓存键都要它。
+    if palette and palette.get("hues"):
+        p["_palette"] = [(float(h), float(w)) for h, w in zip(palette["hues"], palette["weights"])]
     cs = f["contrast_stops"]
 
     p["gamma"] = float(np.clip(
@@ -683,6 +720,10 @@ def _lut_key(p: dict, exp_scale: float) -> tuple:
         q(p.get("hue_strength", 0.0)),
         tuple(q(v) for v in p["shadow_tint"]), tuple(q(v) for v in p["high_tint"]),
         q(p.get("skin_protect", 0.0)), q(p["pivot"]), q(exp_scale),
+        q(p.get("primary_keep", 0.0)), q(p.get("complement", 0.0)),
+        tuple(q(v) for nm in ("shadow", "mid", "high")
+              for v in (p.get("tone_shading") or {}).get(nm, (0.0, 0.0))),
+        tuple((q(h), q(w)) for h, w in (p.get("_palette") or ())),
     )
 
 
@@ -771,14 +812,41 @@ def film_lut(p: dict, exp_scale: float, mask_level: float) -> np.ndarray:
     return flat
 
 
-def _lookup(lin: np.ndarray, flat: np.ndarray) -> np.ndarray:
-    """对 float 线性 RGB 查稠密表（最近邻），按**像素数**分块。
+def _hash_offsets(row: np.ndarray, col: np.ndarray) -> np.ndarray:
+    """由像素**坐标**算 [-0.5,0.5) 的三通道抖动偏移。
+
+    用坐标而不是取值做哈希：坐标是 2D 空间量，相邻像素互相独立 → 抖动是 2D 随机噪声，
+    能把色阶平台打散成看不见的细噪；若用取值做哈希，会退化成「同一行同相位」的横条，
+    反而制造新的条纹。坐标在分块内按全局线性下标还原，故与分块大小无关。
+    """
+    base = (row.astype(np.uint32) * np.uint32(1973) +
+            col.astype(np.uint32) * np.uint32(9277) + np.uint32(26699)).astype(np.uint32)
+    h = base.copy()
+    h ^= h >> np.uint32(15); h *= np.uint32(0x2C1B3C6D)
+    h ^= h >> np.uint32(12); h *= np.uint32(0x297A2D39)
+    h ^= h >> np.uint32(15)
+
+    def fr(sh):
+        return ((h >> np.uint32(sh)) & np.uint32(0x3FF)).astype(np.float32) / 1024.0 - 0.5
+    return np.stack([fr(0), fr(10), fr(20)], axis=1)
+
+
+def _lookup(lin: np.ndarray, flat: np.ndarray, dither_w: "int | None" = None) -> np.ndarray:
+    """对 float 线性 RGB 查稠密表（**抖动后最近邻**），按**像素数**分块。
 
     `lutcube.apply_cube` 只吃 uint8 sRGB，这里输入是 float 线性光，用不上它的
     256 项索引表，只能现算索引 —— 所以分块把临时数组压进 L3。
 
     分块按像素数而不是按行数：肤色子集是 (N,1,3) 的窄数组，按 96 行分块会退化成
     每块 96 个像素、14526 次 numpy 调用（实测 770ms，比全图查表还慢一倍）。
+
+    **为什么要抖动而不是纯最近邻**：稠密表只有 `_FILM_DENSE_N`(=97) 级，
+    纯最近邻会把平滑渐变（天空/水面）量化成 97 级色阶 → 肉眼可见的分层。查表前给
+    坐标加一个 [-0.5,0.5] 格的**按坐标哈希的 2D 抖动**（`_hash_offsets`），等价于对
+    量化做抖动：相邻色带的像素在两个相邻表项间交替，空间平均后恢复连续渐变，把
+    「整片色阶台阶」换成被颗粒盖住的高频细噪。12MP 仅慢 ~0.2s；三线性插值（8 次
+    gather）要 8~10s，太慢。`dither_w` 传入全图宽即开启抖动；缺省（None）为纯最近邻，
+    供肤色子集等窄数组使用（保持与整图逐位一致的旧语义）。
     """
     d = _FILM_DENSE_N
     d2 = d * d
@@ -790,9 +858,114 @@ def _lookup(lin: np.ndarray, flat: np.ndarray) -> np.ndarray:
     for i in range(0, n, _FILM_CHUNK_PIXELS):
         j = min(i + _FILM_CHUNK_PIXELS, n)
         blk = px[i:j]
-        idx = np.clip(np.sqrt(np.clip(blk, 0.0, 1.0)) * scale + 0.5, 0, d - 1).astype(np.int32)
+        f = np.sqrt(np.clip(blk, 0.0, 1.0)) * scale
+        if dither_w:
+            gi = np.arange(i, j, dtype=np.int64)
+            dth = _hash_offsets(gi // dither_w, gi % dither_w)
+            idx = np.clip(np.floor(f + dth + 0.5), 0, d - 1).astype(np.int32)
+        else:
+            idx = np.clip(np.floor(f + 0.5), 0, d - 1).astype(np.int32)
         out[i:j] = np.take(flat, idx[:, 0] * d2 + idx[:, 1] * d + idx[:, 2], axis=0)
     return out.reshape(shape)
+
+
+# --------------------------------------------------------------------------- 主色检测
+# 「主色原理」与「互补去灰」的输入：从图像里找出 3~5 个主色相（按面积×彩度加权）。
+# 这些常量决定直方图分辨率、峰间隔与「什么算有色像素」的门槛。
+_PALETTE_BINS = 36
+_PALETTE_SIGMA = 28.0
+_PALETTE_MIN_WEIGHT = 0.05
+_PALETTE_MIN_SEP = 40.0
+_PALETTE_MIN_CHROMA = 12.0
+_PALETTE_MIN_L = 12.0
+
+
+def _hue_dist_deg(a: float, b: float) -> float:
+    return abs((a - b + 180.0) % 360.0 - 180.0)
+
+
+def analyze_palette(disp_s: np.ndarray, lin_s: np.ndarray, k: int = 4) -> dict:
+    """检测图像「主色相」：加权色相直方图 → 取 k 个互不相邻的峰。
+
+    只统计**有色且不暗**的像素（c>12、L>12），用彩度 c 加权（≈面积×饱和度），
+    避免把阴影灰/黑白片算成主色。返回 {"hues":[deg...], "weights":[0..1...]}，
+    两表等长；无有效主色时返回两张空表（下游据此整体跳过主色/互补调制）。
+    """
+    lab = _lin_to_lab(np.clip(lin_s, 0.0, 1.0))
+    L = lab[..., 0]
+    a = lab[..., 1]
+    b = lab[..., 2]
+    c = np.sqrt(a * a + b * b)
+    h = np.degrees(np.arctan2(b, a)) % 360.0
+    m = (c > _PALETTE_MIN_CHROMA) & (L > _PALETTE_MIN_L)
+    if int(m.sum()) < 50:
+        return {"hues": [], "weights": []}
+    hh = h[m]
+    cc = c[m]
+    step = 360.0 / _PALETTE_BINS
+    bins = np.clip((hh / step).astype(np.int32), 0, _PALETTE_BINS - 1)
+    hist = np.bincount(bins, weights=cc, minlength=_PALETTE_BINS).astype(np.float32)
+    tot = float(hist.sum())
+    if tot <= 0.0:
+        return {"hues": [], "weights": []}
+    hist = hist / tot
+    # 环形 1-2-1 平滑：一个主色不该被拆进相邻两格
+    hist = (np.roll(hist, 1) + 2.0 * hist + np.roll(hist, -1)) / 4.0
+    picked: list[float] = []
+    for idx in np.argsort(hist)[::-1]:
+        if float(hist[idx]) < _PALETTE_MIN_WEIGHT:
+            break
+        center = float(idx) * step + step * 0.5
+        if all(_hue_dist_deg(center, ph) > _PALETTE_MIN_SEP for ph in picked):
+            picked.append(center)
+            if len(picked) >= k:
+                break
+    if not picked:
+        return {"hues": [], "weights": []}
+    # 每个峰 ±30° 内的原始彩度权重和，再归一 → 主色占比
+    raw = []
+    for ph in picked:
+        d = np.abs(((hh - ph + 180.0) % 360.0) - 180.0)
+        raw.append(float(cc[d <= 30.0].sum()))
+    s = sum(raw) or 1.0
+    weights = [float(v / s) for v in raw]
+    return {"hues": [float(x) for x in picked], "weights": weights}
+
+
+def _tone_pair(ts: dict, name: str):
+    v = ts.get(name)
+    if not v:
+        return 0.0, 0.0
+    return float(v[0]), float(v[1])
+
+
+def _palette_lut(pal, offset: float) -> np.ndarray:
+    """把主色相（+offset，180 即取互补）展开成 3600 点高斯权重表，供 `_lookup_hue` 查。
+
+    多峰取 `maximum` 合成：一个像素只关心「离最近的主色/互补色多近」，叠加会漏。
+    """
+    grid = np.linspace(0.0, 360.0, _HUE_LUT_N, endpoint=False, dtype=np.float32)
+    out = np.zeros(_HUE_LUT_N, dtype=np.float32)
+    for ph, wt in pal:
+        d = np.abs(((grid - (float(ph) + float(offset)) + 180.0) % 360.0) - 180.0)
+        g = np.exp(-(d * d) / (2.0 * _PALETTE_SIGMA * _PALETTE_SIGMA)) * float(wt)
+        out = np.maximum(out, g.astype(np.float32))
+    return out
+
+
+def _param_meta(p: dict) -> dict:
+    """render/render_lut 回传的参数快照（JSON 安全）：去掉私有键、元组转列表。"""
+    out: dict = {}
+    for k, v in p.items():
+        if k in ("name", "_palette"):
+            continue
+        if isinstance(v, tuple):
+            out[k] = list(v)
+        elif isinstance(v, dict):
+            out[k] = {kk: (list(vv) if isinstance(vv, tuple) else vv) for kk, vv in v.items()}
+        else:
+            out[k] = v
+    return out
 
 
 # --------------------------------------------------------------------------- 渲染
@@ -808,11 +981,13 @@ def analyze(rgb: np.ndarray) -> dict:
     feats = scene_features(lin_s, disp_s)
     gains, wb_info = estimate_wb(lin_s, disp_s)
     wb_strength = wb_strength_for(feats, wb_info["cast_stops"])
+    palette = analyze_palette(disp_s, lin_s)
     return {
         "features": feats,
         "wb": {**wb_info, "strength": round(wb_strength, 3)},
         "wb_gains": gains,
         "wb_strength": wb_strength,
+        "palette": palette,
     }
 
 
@@ -828,7 +1003,7 @@ def render(rgb: np.ndarray, recipe: dict, stats: dict, seed: int = 0,
     wb_strength = stats["wb_strength"]
 
     lin = decode_u8(rgb)
-    p = adapt_params(recipe, f)
+    p = adapt_params(recipe, f, stats.get("palette"))
 
     lk = float(look)
     if abs(lk - 1.0) > 1e-3:
@@ -839,6 +1014,10 @@ def render(rgb: np.ndarray, recipe: dict, stats: dict, seed: int = 0,
         p["hue_strength"] = float(p["hue_strength"] * (1.0 + (lk - 1.0) * 0.8))
         p["chroma"] = [(h, 1.0 + (v - 1.0) * (1.0 + (lk - 1.0) * 0.9)) for h, v in p["chroma"]]
         p["s_curve"] = float(np.clip(p["s_curve"] * (1.0 + (lk - 1.0) * 0.14), 1.0, 1.6))
+        ts = p.get("tone_shading")
+        if ts:
+            fk = 1.0 + (lk - 1.0) * 0.8
+            p["tone_shading"] = {nm: (v[0] * fk, v[1] * fk) for nm, v in ts.items()}
 
     p.setdefault("skin_protect", 0.0)
     p.setdefault("s_curve", 1.0)
@@ -882,8 +1061,7 @@ def render(rgb: np.ndarray, recipe: dict, stats: dict, seed: int = 0,
     y = add_grain(y, float(p["grain"]), seed)
     y = soft_limit(y)
     out = np.clip(y * 255.0 + 0.5, 0, 255).astype(np.uint8)
-    return out, {"exp": exp_info, "params": {k: (list(v) if isinstance(v, tuple) else v)
-                                            for k, v in p.items() if k != "name"}}
+    return out, {"exp": exp_info, "params": _param_meta(p)}
 
 
 def render_lut(rgb: np.ndarray, recipe: dict, stats: dict, seed: int = 0,
@@ -902,7 +1080,7 @@ def render_lut(rgb: np.ndarray, recipe: dict, stats: dict, seed: int = 0,
     wb_strength = stats["wb_strength"]
 
     lin = decode_u8(rgb)
-    p = adapt_params(recipe, f)
+    p = adapt_params(recipe, f, stats.get("palette"))
 
     lk = float(look)
     if abs(lk - 1.0) > 1e-3:
@@ -911,6 +1089,10 @@ def render_lut(rgb: np.ndarray, recipe: dict, stats: dict, seed: int = 0,
         p["hue_strength"] = float(p["hue_strength"] * (1.0 + (lk - 1.0) * 0.8))
         p["chroma"] = [(h, 1.0 + (v - 1.0) * (1.0 + (lk - 1.0) * 0.9)) for h, v in p["chroma"]]
         p["s_curve"] = float(np.clip(p["s_curve"] * (1.0 + (lk - 1.0) * 0.14), 1.0, 1.6))
+        ts = p.get("tone_shading")
+        if ts:
+            fk = 1.0 + (lk - 1.0) * 0.8
+            p["tone_shading"] = {nm: (v[0] * fk, v[1] * fk) for nm, v in ts.items()}
 
     p.setdefault("skin_protect", 0.0)
     p.setdefault("s_curve", 1.0)
@@ -925,7 +1107,7 @@ def render_lut(rgb: np.ndarray, recipe: dict, stats: dict, seed: int = 0,
 
     h, w = lin.shape[:2]
     sp = float(p.get("skin_protect", 0.0))
-    y = _lookup(lin, film_lut(p, exp_scale, 0.0))
+    y = _lookup(lin, film_lut(p, exp_scale, 0.0), dither_w=w)
 
     if sp > 0:
         # 蒙版在 1/4 图上算：它本来就是 YCbCr 阈值 + 2px 高斯羽化的低频量，
@@ -943,8 +1125,7 @@ def render_lut(rgb: np.ndarray, recipe: dict, stats: dict, seed: int = 0,
 
     y = add_grain(y, float(p["grain"]), seed)
     out = np.clip(y * 255.0 + 0.5, 0, 255).astype(np.uint8)
-    return out, {"exp": exp_info, "params": {k: (list(v) if isinstance(v, tuple) else v)
-                                            for k, v in p.items() if k != "name"}}
+    return out, {"exp": exp_info, "params": _param_meta(p)}
 
 
 def apply_grade(rgb: np.ndarray, preset: dict, strength: float = 1.0) -> np.ndarray:

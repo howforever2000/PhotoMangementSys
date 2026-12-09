@@ -130,6 +130,33 @@ class TestLutPath(unittest.TestCase):
         joined = np.concatenate([a.reshape(-1, 3), b.reshape(-1, 3)], axis=0)
         np.testing.assert_array_equal(whole.reshape(-1, 3), joined)
 
+    def test_dither_breaks_lut_banding(self):
+        """平滑渐变经查表必须抖动破碎色阶（防「天空分层」回归）。
+
+        稠密表只有 97 级，纯最近邻会把窄色域渐变压成 ~60 级台阶；启用坐标抖动后
+        同列不同行会在相邻表项间交替，唯一值显著增多、长平台被打散。
+        """
+        h, w = 480, 48
+        t = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
+        top = np.array([150, 185, 232], np.float32)
+        bot = np.array([214, 208, 196], np.float32)
+        row = top * (1.0 - t) + bot * t
+        src = np.clip(np.repeat(row[:, None, :], w, axis=1) + 0.5, 0, 255).astype(np.uint8)
+        rec = film_styles.RECIPES["jp_fresh"]
+        st = film_engine.analyze(src)
+        p = film_engine.adapt_params(rec, st["features"], st.get("palette"))
+        flat = film_engine.film_lut(p, 1.0, 0.0)
+        lin = film_engine.decode_u8(src)
+
+        def uniq(arr):
+            col = arr[:, w // 2, :].astype(np.float64)
+            return len({tuple(np.round(c, 6)) for c in col})
+
+        plain = uniq(film_engine._lookup(lin, flat))
+        dith = uniq(film_engine._lookup(lin, flat, dither_w=w))
+        self.assertGreater(dith, plain * 1.5,
+                           f"抖动没生效：纯最近邻 {plain} 级，抖动后仅 {dith} 级")
+
     def test_gap_widens_with_noise(self):
         """噪声越大、旧路径的半分辨率平均越占便宜，两条路径差得越远。
 
