@@ -213,7 +213,7 @@ const RANGE_MAX_RAW = 1;
  * 单一真相源：步骤链与单步微调共用这一份；id 与 `python/ai_studio/film_styles.NEW_STYLES` 对齐。
  * `local_film.lut` 在 `op_catalog.json` 里只有 id 枚举、没有中文标签，标签只在前端。
  *
- * 只列**新版 5 套自适应风格**：老 .cube 风格（provia / velvia / astia / classic_chrome /
+ * 只列**新版 6 套自适应风格**：老 .cube 风格（provia / velvia / astia / classic_chrome /
  * classic_neg / eterna / nostalgic_neg / kodak_2383）仍留在 catalog 的 `values` 里，
  * 保证老计划 / 老配方 / 历史产物继续可执行，但不再出现在下拉里。
  *
@@ -226,6 +226,7 @@ const FILM_LUTS: { value: string; label: string; sub: string }[] = [
   { value: "teal_orange", label: "电影青橙", sub: "红橙 / 绿黄 / 蓝青" },
   { value: "cc_chrome", label: "经典纪实", sub: "富士 CLASSIC CHROME · 低饱和、硬朗" },
   { value: "nc_neg", label: "复古胶片", sub: "富士 CLASSIC Neg. · 色彩浓、层次深" },
+  { value: "jp_fresh", label: "日系清新", sub: "日系清透胶片 · 通透空气感" },
 ];
 
 /** 枚举标签：复用 aiPresets 的既有表，不另抄一份 */

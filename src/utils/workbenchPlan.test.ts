@@ -11,6 +11,9 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
 
 import {
   chainFromRecipe,
@@ -45,6 +48,11 @@ import {
 } from "./workbenchPlan.ts";
 
 const opsOf = (steps: WbChainStep[]) => steps.map((s) => s.op);
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+/** 读后端唯一真相源 op_catalog.json（与 src 镜像做同步校验用） */
+const opCatalog = (): { ops: Array<{ id: string; params: Record<string, { values?: unknown[] }> }> } =>
+  JSON.parse(readFileSync(path.join(ROOT, "python/ai_studio/op_catalog.json"), "utf8"));
 
 /* ---------------- 可串联算子清单 ---------------- */
 
@@ -213,8 +221,9 @@ test("枚举参数带中文标签（复用 aiPresets / LUT 表）", () => {
   const views = paramViews(film);
   const lut = views.find((v) => v.key === "lut");
   assert.equal(lut?.kind, "select");
-  // 只给新版 5 套自适应风格；老 .cube 风格不再进下拉
-  assert.equal(lut?.options.length, 5);
+  // 只给新版 6 套自适应风格（含日系清新 jp_fresh）；老 .cube 风格不再进下拉
+  assert.equal(lut?.options.length, 6);
+  assert.ok(lut?.options.some((o) => o.value === "jp_fresh"), "下拉缺「日系清新」");
   assert.ok(lut?.options.every((o) => !["provia", "velvia", "astia"].includes(o.value)));
   // 主名是最易懂的中文，不出现 Provia / Portra / CLASSIC CHROME 这类缩写
   assert.ok(lut?.options.every((o) => !/Provia|Portra|CLASSIC|NC|CC/.test(o.label)));
@@ -230,6 +239,21 @@ test("老链条里的下架风格 id 仍有「旧版」占位，不会显示成�
   assert.equal(lut?.value, "velvia");
   assert.equal(lut?.options[0].value, "velvia");
   assert.ok(lut?.options[0].label.includes("旧版"));
+});
+
+test("胶片下拉与 op_catalog 的 local_film.lut.values 同步（防漂移）", () => {
+  const op = opCatalog().ops.find((o) => o.id === "local_film")!;
+  const backendValues = (op.params.lut.values ?? []).map(String);
+  const dropdown = paramViews(defaultStep("local_film"))
+    .find((v) => v.key === "lut")!
+    .options.map((o) => o.value);
+  // 下拉里的每个值后端都必须认；否则提交后被 catalog._norm_one 静默夹成默认值
+  for (const v of dropdown) {
+    assert.ok(backendValues.includes(v), `下拉值 ${v} 不在 op_catalog.local_film.lut.values 里`);
+  }
+  // 新版 6 套一套都不能少（jp_fresh 漏加曾导致「创意组合看不到日系清新」）
+  assert.equal(dropdown.length, 6);
+  assert.ok(dropdown.includes("jp_fresh"));
 });
 
 test("胶片步骤只暴露风格与强度（风味细节收回后端）", () => {
