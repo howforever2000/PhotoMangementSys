@@ -16,7 +16,7 @@ import os
 from collections import OrderedDict
 from dataclasses import dataclass
 from functools import cached_property
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Sequence
 
 import numpy as np
 from PIL import Image
@@ -33,6 +33,7 @@ from . import (
     landmark,
     localmodels,
     refgrade,
+    relight,
     skinretouch,
     skintone,
 )
@@ -666,6 +667,83 @@ def op_skin_tone(
     )
 
 
+def relight_image(
+    img: Image.Image,
+    params: Dict[str, Any],
+    faces: Sequence["FaceAnalysis"],
+    warn: Warn = None,
+) -> Image.Image:
+    """人脸打光原语（FEAT-210）：方向光增益场贴回，分析复用调用方给的 FaceAnalysis。
+
+    params：strength ∈ [0,1]（≤0.001 视为关闭）、direction ∈ relight.DIRECTIONS
+    或 "auto"、temp ∈ [-1,1]（正暖负冷）。任一张脸没有可用皮肤区 → 该脸原样跳过。
+    """
+    strength = float(np.clip(float(params.get("strength", 0.0) or 0.0), 0.0, 1.0))
+    direction = str(params.get("direction", "auto") or "auto").strip().lower()
+    temp = float(np.clip(float(params.get("temp", 0.0) or 0.0), -1.0, 1.0))
+    if strength <= 1e-3 or not faces:
+        return img
+
+    arr = np.asarray(img.convert("RGB"), dtype=np.uint8)
+    result = arr.copy()
+
+    # 方向：显式档位逐脸同向；auto 按每张脸的明暗梯度估计、再按脸面积加权统一
+    # （照片里光只有一个方向 —— 探针 v4 教训：逐脸各自动各的，多人脸会各亮各的）
+    dirs: list[tuple[float, float]] = []
+    weights: list[float] = []
+    for face in faces:
+        weights.append(max(1.0, float((face.bbox[2] - face.bbox[0]) * (face.bbox[3] - face.bbox[1]))))
+        if direction in relight.DIRECTIONS:
+            dirs.append(relight.DIRECTIONS[direction])
+            continue
+        box = face.box
+        roi = arr[box[1]:box[3], box[0]:box[2]]
+        y = np.asarray(Image.fromarray(roi, "RGB").convert("YCbCr"), dtype=np.float32)[:, :, 0]
+        skin = face.tone_mask
+        ys, xs = np.nonzero(skin > 0.5)
+        if len(xs) < 64:
+            dirs.append(relight.auto_light_dir(y, skin, *np.asarray(roi.shape[:2][::-1]) / 2.0))
+        else:
+            dirs.append(relight.auto_light_dir(y, skin, float(xs.mean()), float(ys.mean())))
+    light_dir = relight.unify_light_dirs(dirs, weights)
+
+    touched = 0
+    for face in faces:
+        box = face.box
+        roi = arr[box[1]:box[3], box[0]:box[2]]
+        bbox_roi = (
+            face.bbox[0] - box[0],
+            face.bbox[1] - box[1],
+            face.bbox[2] - box[0],
+            face.bbox[3] - box[1],
+        )
+        patch, alpha = relight.relight_roi(
+            roi, face.cls_map, face.tone_mask, bbox_roi, strength, light_dir, temp
+        )
+        if not (alpha > 0.01).any():
+            continue
+        result = skinretouch.paste_region(result, patch, box, alpha)
+        touched += 1
+
+    if touched == 0 and warn:
+        _emit(warn, "人脸打光：未找到有效皮肤区，已跳过")
+        return img
+    return Image.fromarray(result)
+
+
+def op_face_relight(
+    img: Image.Image, params: Dict[str, Any], providers: Any, ctx: RunContext = EMPTY_CTX
+) -> Image.Image:
+    """打光算子：复用 ctx.scratch 里磨皮留下的分析；单独调用时自己分析一次。"""
+    scratch = getattr(ctx, "scratch", None)
+    faces = None
+    if scratch:
+        faces = scratch.get("face_analysis")
+    if not faces:
+        faces = _analyze_faces(img, None, purpose="face_relight")
+    return relight_image(img, params, faces)
+
+
 OPS_LOCAL = {
     "auto_grade": op_auto_grade,
     "color_transfer": op_color_transfer,
@@ -673,6 +751,7 @@ OPS_LOCAL = {
     "face_reshape": op_face_reshape,
     "skin_smooth": op_skin_smooth,
     "skin_tone": op_skin_tone,
+    "face_relight": op_face_relight,
     "local_vibrance": op_local_vibrance,
 }
 
@@ -685,12 +764,14 @@ __all__ = [
     "long_hair_hint",
     "smooth_image",
     "skin_tone_image",
+    "relight_image",
     "op_auto_grade",
     "op_color_transfer",
     "op_local_clarity",
     "op_face_reshape",
     "op_skin_smooth",
     "op_skin_tone",
+    "op_face_relight",
     "op_local_vibrance",
     "OPS_LOCAL",
 ]

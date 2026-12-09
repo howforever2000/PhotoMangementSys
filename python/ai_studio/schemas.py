@@ -46,6 +46,7 @@ class PreviewRequest(BaseModel):
 
     `plan` 优先于 `recipeId`；`paramsOverride` 形状为 `{op: {param: value}}`。
     `maxEdge` 由服务层夹到 320..2048（缺省 1280），这里只收原始值。
+    `wantLut` 请求「点运算烘焙成 3D LUT + 基线图」的 GPU 口径（纯点运算链才生效）。
     """
 
     path: str
@@ -53,3 +54,4 @@ class PreviewRequest(BaseModel):
     paramsOverride: Optional[Dict[str, Any]] = None
     plan: Optional[Dict[str, Any]] = None
     maxEdge: Optional[int] = None
+    wantLut: Optional[bool] = False

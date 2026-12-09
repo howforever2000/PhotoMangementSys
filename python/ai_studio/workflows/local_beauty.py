@@ -55,6 +55,12 @@ def run(req, progress, cancel) -> dict:
         "brighten": _opt_float(opts, "brighten", _skin_defaults.brighten),
         "blush": _opt_float(opts, "blush", _skin_defaults.blush),
     }
+    # 人脸打光（FEAT-210）：strength ≤ 0 = 关闭（默认关，只有用户拉了才生效）；
+    # direction ∈ relight.DIRECTIONS 或 "auto"；temp ∈ [-1,1]（正暖负冷）。
+    # 分析复用磨皮的 scratch（零重复推理），掩码对磨皮输出依然对得上（只改纹理不改几何）。
+    relight_strength = _opt_float(opts, "relight_strength", 0.0)
+    relight_direction = str(opts.get("relight_direction") or "auto").strip().lower()
+    relight_temp = _opt_float(opts, "relight_temp", 0.0)
 
     if not localmodels.face_det_ready():
         raise FileNotFoundError(
@@ -100,9 +106,23 @@ def run(req, progress, cancel) -> dict:
             result = np.asarray(toned, dtype=np.uint8)
             skin_touched = len(analysis)
 
+        # 人脸打光（FEAT-210）：排在磨皮/肤色之后 —— 打光增益场是低频的，
+        # 不会破坏磨皮保留的毛孔级高频，也不改变肤色锚点（肤色已应用完毕）。
+        relight_faces = 0
+        if analysis and relight_strength > 1e-3:
+            lit = ops_local.relight_image(
+                Image.fromarray(result),
+                {"strength": relight_strength, "direction": relight_direction, "temp": relight_temp},
+                analysis,
+                warn=warn,
+            )
+            result = np.asarray(lit, dtype=np.uint8)
+            relight_faces = len(analysis)
+
         out = save_image(Image.fromarray(result), out_dir, out_name, ".jpg", 95)
         return Outcome(outputs=[out], warnings=w,
-                        meta={"faces": len(analysis), "skin_faces": skin_touched})
+                        meta={"faces": len(analysis), "skin_faces": skin_touched,
+                              "relight_faces": relight_faces})
 
     stats = {"faces": 0}
     res = run_batch(
@@ -125,6 +145,11 @@ def run(req, progress, cancel) -> dict:
             "texture": round(keep_texture, 4),
             "faces": stats.get("faces", 0),
             "skin": {k: round(v, 4) for k, v in skin_params.items()},
+            "relight": {
+                "strength": round(relight_strength, 4),
+                "direction": relight_direction,
+                "temp": round(relight_temp, 4),
+            },
         },
     }
 
