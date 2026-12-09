@@ -213,11 +213,34 @@ def _reserve(path: str) -> bool:
 
 
 def save_image(img: Image.Image, out_dir: str, name: str, ext: str = ".jpg", quality: int = 95) -> str:
+    """编码并落盘一张产物，返回实际路径（同名自动加 _1/_2 后缀，见 unique_path）。
+
+    编码 / 写盘分离：若当前线程处于 `map_photos(write_sink=...)` 的并行批里，则
+    **只编码成字节、把 (path, bytes) 交给 sink 由后台线程顺序写盘**，本函数立即返回
+    路径（path 已由 unique_path 原子占位）。否则就地写盘（旧行为，逐字节不变）。
+    """
     p = unique_path(out_dir, name, ext)
+    # 延迟导入：避免 ai_studio.workflows 包初始化与 ai_studio.parallel 的 import 环。
+    from ..parallel import current_write_sink
+
+    sink = current_write_sink()
+    if sink is None:
+        if ext.lower() in (".jpg", ".jpeg"):
+            img.convert("RGB").save(p, "JPEG", quality=quality)
+        else:
+            img.save(p)
+        return p
+
+    buf = BytesIO()
     if ext.lower() in (".jpg", ".jpeg"):
-        img.convert("RGB").save(p, "JPEG", quality=quality)
+        img.convert("RGB").save(buf, "JPEG", quality=quality)
     else:
-        img.save(p)
+        _fmt = {".png": "PNG", ".webp": "WEBP"}.get(ext.lower())
+        if _fmt:
+            img.save(buf, _fmt)
+        else:
+            img.save(buf)
+    sink.add(p, buf.getvalue())
     return p
 
 

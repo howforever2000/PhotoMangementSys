@@ -29,10 +29,11 @@
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
-from ..parallel import is_cancelled, is_failed, map_photos, workers_for
+from ..parallel import is_cancelled, is_failed, map_photos, workers_for, WriteSink
 from .base import check_cancel, stem_of
 
 
@@ -64,6 +65,7 @@ def run_batch(
     stats: Optional[Dict[str, int]] = None,
     on_result: Optional[Callable[[int, Outcome], None]] = None,
     on_done: Optional[Callable[[int, int], None]] = None,
+    separate_writes: Optional[bool] = None,
 ) -> BatchResult:
     """并行跑一批照片，按原序返回产物/warning。
 
@@ -78,10 +80,26 @@ def run_batch(
 
     `on_done(finished, total)` 覆盖默认的进度推进：需要把「结构化步骤」一起上报的
     流程（`recipe`）用它，否则默认进度只推「已完成 X/Y 张」，步骤卡收不到更新。
+
+    `separate_writes`：编码/写盘分离开关（默认按环境变量 `AI_STUDIO_SEPARATE_WRITES`
+    取真）。为真时 worker 只把编码字节入队、由单个后台线程顺序写盘，避免多线程并发
+    写同一目录互相排队（实测 24MP×12 串行 18.4s → 并发就地写 8.7s → 分离 7.8s）。
     """
     total = len(paths)
     n_workers = workers if workers is not None else workers_for(onnx_heavy)
     span = 92.0 / total if total else 0.0
+
+    # 编码 / 写盘分离（可选）：worker 只编码入队，单后台线程顺序写盘，避免并发写
+    # 同一目录互相排队。队列有界（≈3×并发数）→ 回压，内存有界。
+    # 默认开启（本机实测 24MP×12：串行 18.4s → 并发就地写 8.7s(2.11x) → 分离 7.8s(2.35x)）；
+    # 设 AI_STUDIO_SEPARATE_WRITES=0 可退回并发就地写（老行为）。
+    if separate_writes is None:
+        separate_writes = os.environ.get("AI_STUDIO_SEPARATE_WRITES", "1").strip().lower() not in (
+            "0", "false", "off", "no",
+        )
+    sink: Optional[WriteSink] = None
+    if separate_writes:
+        sink = WriteSink(maxsize=max(4, int(n_workers) * 3))
 
     def _default_done(finished: int, _total: int) -> None:
         # 进度按完成张数推进：并行下完成顺序乱序，按计数才不会倒退
@@ -97,7 +115,9 @@ def run_batch(
         check_cancel(cancel)
         return process(index, path)
 
-    slots = map_photos(paths, _task, cancel=cancel, workers=n_workers, on_done=notify)
+    slots = map_photos(paths, _task, cancel=cancel, workers=n_workers, on_done=notify, write_sink=sink)
+    if sink is not None:
+        sink.close()  # 等后台写盘线程把队列写完；失败只记在 sink.errors 里
 
     outputs: List[str] = []
     warnings: List[str] = list(initial_warnings or [])
@@ -119,6 +139,11 @@ def run_batch(
             for k, v in slot.meta.items():
                 if isinstance(v, int):
                     stats[k] = stats.get(k, 0) + v
+
+    # 写盘失败转 per-image warning（保持「单张失败不拖垮整批」的降级纪律）
+    if sink is not None:
+        for path, err in sink.errors:
+            warnings.append(f"{stem_of(path)}: 写盘失败（{type(err).__name__}: {err}）")
 
     if cancelled:
         # 取消不是错误：已完成的产物保留，未完成的不落盘、不告警

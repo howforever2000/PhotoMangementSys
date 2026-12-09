@@ -30,7 +30,7 @@ from typing import Any, Callable, Dict, FrozenSet, List
 
 from PIL import Image
 
-from . import catalog, critic, ops
+from . import catalog, critic, ops, pointfusion
 from .logutil import log
 from .providers import openai_compat as oc
 from .renderopts import EMPTY as EMPTY_CTX, RunContext
@@ -122,6 +122,7 @@ def execute_plan(
     on_step: StepEvent | None = None,
     ctx: RunContext | None = None,
     log_tag: str | None = "",
+    fuse_point_ops: bool = True,
 ) -> Image.Image:
     """按计划逐步执行；每步前检查取消、每步发一次结构化事件。返回终图。
 
@@ -151,22 +152,72 @@ def execute_plan(
     steps = plan.get("steps") or []
     total = len(steps)
     prefix = f"{log_tag} " if log_tag else ""
-    for i, st in enumerate(steps, start=1):
+
+    # 结构化事件/日志的两个小助手：融合段与单步段共用同一口径（running 无 issues 键，
+    # done/failed/skipped 带 issues），保证 `StepTrace` 与前端步骤卡拿到的形状一致。
+    def _emit(idx: int, op: str, label: str, status: str, ms: int, issues=None) -> None:
+        if not on_step:
+            return
+        ev: Dict[str, Any] = {"index": idx, "total": total, "op": op, "label": label,
+                              "status": status, "ms": ms}
+        if issues is not None:
+            ev["issues"] = issues
+        on_step(ev)
+
+    def _log_step(idx: int, op: str, label: str, tail: str) -> None:
+        if log_tag is not None:
+            log(f"step {idx}/{total} {prefix}op={op}（{label}）{tail}")
+
+    i = 0
+    while i < total:
+        # ---- 连续纯点算子融合（B1）：把最长的可合成点算子串合成一次查表 ----
+        j = i
+        while j < total and steps[j].get("op") in pointfusion.POINT_OPS:
+            # auto_grade 必须落在串首：出现在后面就断开，让它自己起新串（统计口径不同）。
+            if j != i and steps[j].get("op") == "auto_grade":
+                break
+            j += 1
+        group = steps[i:j]
+        if fuse_point_ops and pointfusion.can_fuse(group):
+            check_cancel(cancel)
+            labels = [(catalog.op_spec(s["op"]) or {}).get("label", s["op"]) for s in group]
+            for k, s in enumerate(group):
+                _emit(i + k + 1, s["op"], labels[k], "running", 0)
+            before = cur
+            t0 = time.perf_counter()
+            try:
+                cur = pointfusion.fuse(cur, group)
+                ok, err = True, ""
+            except Exception as e:  # noqa: BLE001 —— 融合失败降级为原样通过
+                cur = before
+                ok, err = False, str(e)
+            ms = int((time.perf_counter() - t0) * 1000)
+            for k, s in enumerate(group):
+                step_ms = ms if k == 0 else 0  # 融合只计一次墙钟，挂到串首
+                if ok:
+                    _emit(i + k + 1, s["op"], labels[k], "done", step_ms)
+                    _log_step(i + k + 1, s["op"], labels[k], f" done | {step_ms}ms（点算子融合）")
+                else:
+                    _emit(i + k + 1, s["op"], labels[k], "failed", step_ms, [err])
+                    _log_step(i + k + 1, s["op"], labels[k], f" failed | {err}")
+            i = j
+            continue
+
+        # ---- 单步（原逻辑）----
+        st = steps[i]
         check_cancel(cancel)
         op = st.get("op")
+        idx = i + 1
         fn = ops.resolve(op)
         label = (catalog.op_spec(op) or {}).get("label", op)
         if fn is None:
-            if on_step:
-                on_step({"index": i, "total": total, "op": op, "label": label,
-                         "status": "skipped", "ms": 0, "issues": ["算子实现缺失"]})
+            _emit(idx, op, label, "skipped", 0, ["算子实现缺失"])
             if log_tag is not None:
-                log(f"step {i}/{total} {prefix}op={op}（{label}） skipped | 算子实现缺失")
+                log(f"step {idx}/{total} {prefix}op={op}（{label}） skipped | 算子实现缺失")
+            i += 1
             continue
         t0 = time.perf_counter()
-        if on_step:
-            on_step({"index": i, "total": total, "op": op, "label": label,
-                     "status": "running", "ms": 0})
+        _emit(idx, op, label, "running", 0)
         before = cur
         try:
             cur = fn(cur, st.get("params") or {}, providers, context)
@@ -185,12 +236,11 @@ def execute_plan(
             status = "failed"
             issues = [str(e)]
         ms = int((time.perf_counter() - t0) * 1000)
-        if on_step:
-            on_step({"index": i, "total": total, "op": op, "label": label,
-                     "status": status, "ms": ms, "issues": issues})
+        _emit(idx, op, label, status, ms, issues)
         if log_tag is not None:
             tail = f" | {'；'.join(issues)}" if issues else ""
-            log(f"step {i}/{total} {prefix}op={op}（{label}） {status} | {ms}ms{tail}")
+            log(f"step {idx}/{total} {prefix}op={op}（{label}） {status} | {ms}ms{tail}")
+        i += 1
     return cur
 
 

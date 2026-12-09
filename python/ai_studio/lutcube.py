@@ -18,8 +18,10 @@
 """
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import os
+from contextlib import contextmanager
 from typing import Tuple
 
 import numpy as np
@@ -138,6 +140,33 @@ def apply_cube(img_u8: np.ndarray, path_or_lut, strength: float = 1.0) -> np.nda
 # D=97 → 均值 0.87~1.04 / 最大 11~12；D=129 → 均值 0.5~0.76（收益递减、表涨到 26MB）。
 # 取 97：11MB 表、每张 LUT 建表一次约 0.87s，之后 12MP 单张 ~0.54s（原三线性 6.0s）。
 _DENSE = 97
+# 当前线程/任务的高密度覆盖（contextvars 隔离：预览线程 97、导出线程 65 互不影响）。
+# 导出经 `dense_scope(65)` 临时降密：建表量与 D³ 成正比，65³ 约为 97³ 的 0.30 倍，
+# 实测色差均值 1.0~1.6 级（见上），肉眼无差。预览仍保持 97（最高保真）。
+_DENSE_OVERRIDE: contextvars.ContextVar = contextvars.ContextVar(
+    "ai_studio_lut_dense", default=None
+)
+
+
+def current_dense() -> int:
+    """当前生效的高密度边长：dense_scope 覆盖优先，否则默认 `_DENSE`。"""
+    v = _DENSE_OVERRIDE.get()
+    return int(v) if v else _DENSE
+
+
+@contextmanager
+def dense_scope(dense: int):
+    """在本线程/任务内把高密度查表边长临时设为 `dense`（如导出 65），退出即还原。
+
+    用 contextvars 而非全局变量：预览与导出在同一进程并发时，预览线程仍走 97、
+    导出线程走 65，互不串味。典型用法见 `workflows/recipe.py::run_plan`。
+    """
+    d = max(9, min(129, int(dense)))
+    token = _DENSE_OVERRIDE.set(d)
+    try:
+        yield d
+    finally:
+        _DENSE_OVERRIDE.reset(token)
 
 # 量化表缓存条数上限。单条 97³×3 ≈ 2.7MB；胶片 LUT 的 strength 可连续变化，
 # 不设上限会随滑动调参无限堆积。取 8 条（约 22MB）足够覆盖一批照片里出现的档位。
@@ -163,28 +192,31 @@ def _sample_trilinear(lut: np.ndarray, n: int, coords: np.ndarray) -> np.ndarray
     return c0 * (1 - fb) + c1 * fb
 
 
-def _dense_flat(lut: np.ndarray, n: int, key) -> tuple[np.ndarray, int]:
-    """源 LUT → (高密度扁平常量表, 边长)，按 `key` 缓存，与 strength 无关。
+def _dense_flat(lut: np.ndarray, n: int, key, d: int | None = None) -> tuple[np.ndarray, int]:
+    """源 LUT → (高密度扁平常量表, 边长)，按 `(key, d)` 缓存，与 strength 无关。
 
-    建表一次实测 330~578ms（D=97），之后的强度混合在常量表上做（11MB，几毫秒），
-    这样同一批照片里切强度、或拖滑杆反复预览同一组参数时都不必重建。
+    `d` 是高密度边长（缺省取 `current_dense()`：默认 97；导出经 `dense_scope` 降 65）。
+    **缓存键含 d**：否则同一张运行时 LUT 先按 97 建表命中后，导出要 65 时会拿回 97
+    的旧表（错口径）。
 
-    `key` 由 `apply_cube` 给出：路径 LUT 用路径，运行时 LUT 用内容摘要。
-    缓存条目里仍持有 `lut` 引用做身份校验 —— 纯按 id 做 key 时 GC 后 id 可能被
-    复用，会命中别的表、套用别的照片的调色参数（静默错色）。
+    `key` 由 `apply_cube` 给出：路径 LUT 用路径，运行时 LUT 用内容摘要；缓存条目
+    仍持有 `lut` 引用做身份校验，避免 GC 后 id 复用命中别的表（静默错色）。
     """
-    hit = _DENSE_CACHE.get(key)
+    if d is None:
+        d = current_dense()
+    ck = (key, d)
+    hit = _DENSE_CACHE.get(ck)
     if hit is not None:
         return hit[1], hit[2]
-    line = np.linspace(0.0, 1.0, _DENSE, dtype=np.float32)
+    line = np.linspace(0.0, 1.0, d, dtype=np.float32)
     b, g, r = np.meshgrid(line, line, line, indexing="ij")
     coords = np.stack([r, g, b], axis=-1)                 # [b,g,r] 轴序，坐标顺序 [r,g,b]
     dense = _sample_trilinear(lut, n, coords)
     flat = np.ascontiguousarray(dense.reshape(-1, 3), dtype=np.float32)
     if len(_DENSE_CACHE) >= _DENSE_CACHE_MAX:
         _DENSE_CACHE.pop(next(iter(_DENSE_CACHE)))
-    _DENSE_CACHE[key] = (lut, flat, _DENSE)
-    return flat, _DENSE
+    _DENSE_CACHE[ck] = (lut, flat, d)
+    return flat, d
 
 
 def _identity_flat(d: int) -> np.ndarray:
@@ -221,11 +253,12 @@ def _dense_u8(
     这是本函数存在的唯一理由。strength 混合仍在 float 域完成后再量化，
     与旧实现（float 混合 → 末端量化）逐位一致。
     """
-    cache_key = (key, round(float(strength), 4))
+    d = current_dense()
+    cache_key = (key, d, round(float(strength), 4))
     hit = _DENSE_U8_CACHE.get(cache_key)
     if hit is not None:
         return hit[1], hit[2]
-    flat, d = _dense_flat(lut, n, key)
+    flat, d = _dense_flat(lut, n, key, d)
     if strength < 1.0:
         flat = flat * strength + _identity_flat(d) * (1.0 - strength)
     u8 = np.clip(flat * 255.0 + 0.5, 0, 255).astype(np.uint8)

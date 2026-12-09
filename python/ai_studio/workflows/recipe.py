@@ -18,17 +18,32 @@ plan 只解析一次（在循环外），与旧版逐张重算是等价的（同
 """
 from __future__ import annotations
 
+import os
 from typing import Any, Dict, List
 
 from PIL import Image
 
-from .. import catalog, critic, pipeline, recipecatalog
+from .. import catalog, critic, lutcube, pipeline, recipecatalog
 from ..renderopts import RunContext, clamp_render_steps
 from ..steptrace import StepTrace
 from .base import filter_inputs, read_image, save_image, stem_of
 from .batch import Outcome, run_batch
 
 _ONNX_HEAVY = True
+
+
+def _export_lut_dense() -> int:
+    """导出默认把逐图 LUT 的高密度查表边长从 97 降到 65（A2 降密）。
+
+    建表量与 D³ 成正比，65³ 约为 97³ 的 0.30 倍（建表耗时约减到 1/3），实测色差
+    均值 1.0~1.6 级、肉眼无差。环境变量 `AI_STUDIO_EXPORT_LUT_DENSE` 可覆盖；
+    夹到 [33,129]：不低于源 LUT 的 33³，也不超过 129（再高只是表更大、收益递减）。
+    """
+    try:
+        v = int(os.environ.get("AI_STUDIO_EXPORT_LUT_DENSE", "65") or 65)
+    except ValueError:
+        v = 65
+    return max(33, min(129, v))
 
 
 def _on_step_factory(trace: StepTrace, base_pct: float, span: float, emit):
@@ -74,10 +89,13 @@ def run_plan(
         kwargs["ctx"] = ctx
     if log_tag is not None:
         kwargs["log_tag"] = log_tag
-    return pipeline.execute_plan(
-        img, plan, providers, cancel,
-        on_step=_on_step_factory(trace, base_pct, span, emit), **kwargs,
-    )
+    # A2 导出降密：仅在本照片任务内把逐图 LUT 高密度边长降到 65（预览不受影响，
+    # 因预览直接调 pipeline.execute_plan、不经本函数）。contextvars 按线程隔离。
+    with lutcube.dense_scope(_export_lut_dense()):
+        return pipeline.execute_plan(
+            img, plan, providers, cancel,
+            on_step=_on_step_factory(trace, base_pct, span, emit), **kwargs,
+        )
 
 
 def _critic(

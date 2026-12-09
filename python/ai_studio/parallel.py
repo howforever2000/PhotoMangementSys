@@ -42,6 +42,7 @@ P=6 时 12 张并发会到 GB 级，和宿主的缩略图/扫描抢内存，反�
 """
 from __future__ import annotations
 
+import queue
 import threading
 from typing import Any, Callable, List
 
@@ -88,12 +89,70 @@ class PhotoFailed:
         return str(e) if not isinstance(e, BaseException) else f"{type(e).__name__}: {e}"
 
 
+# 编码 / 写盘分离（可选）：worker 线程只把编码后的字节入队，由一个后台线程顺序写盘。
+# 头注已实测：并行收益在 CPU 段（解码/算子/编码，P=6 1.95x），而多线程并发写同一
+# 目录会互相排队（1.02x）。把写盘收敛到单线程顺序执行，worker 不再被磁盘争用卡住。
+_SENTINEL = object()
+
+# 线程本地：当前线程所属的写盘 sink（None = 旧行为，就地写盘）。由 map_photos 在
+# 每个任务前后设置/清除；base.save_image 只读取它决定「就地写」还是「入队」。
+_WRITE_LOCAL = threading.local()
+
+
+def set_write_sink(sink) -> None:
+    _WRITE_LOCAL.sink = sink
+
+
+def current_write_sink():
+    """当前线程的写盘 sink（None → 就地写盘）。供 base.save_image 调用。"""
+    return getattr(_WRITE_LOCAL, "sink", None)
+
+
+class WriteSink:
+    """单线程顺序写盘器（编码与写盘分离）。
+
+    用法：`map_photos(..., write_sink=sink)`，跑完后 `sink.close()`；`sink.errors`
+    收集写盘失败（**只记不抛**，由 run_batch 转成 per-image warning，保持「单张失败
+    不拖垮整批」纪律）。
+
+    队列 `maxsize` 提供回压：编码快于写盘时 add() 阻塞，内存有界（不会把所有产物
+    字节一次性堆在内存里 —— 那正是本模块头注警告过的风险）。
+    """
+
+    def __init__(self, maxsize: int = 16):
+        self._q: "queue.Queue" = queue.Queue(maxsize=max(1, int(maxsize)))
+        self.errors: List[tuple] = []
+        self._t = threading.Thread(target=self._writer, name="ai-photo-writer", daemon=True)
+        self._t.start()
+
+    def add(self, path: str, data: bytes) -> None:
+        self._q.put((path, data))
+
+    def _writer(self) -> None:
+        while True:
+            path, data = self._q.get()
+            try:
+                if path is _SENTINEL:
+                    return
+                with open(path, "wb") as f:
+                    f.write(data)
+            except BaseException as e:  # noqa: BLE001 —— 单张写盘失败只记不抛
+                self.errors.append((path, e))
+            finally:
+                self._q.task_done()
+
+    def close(self) -> None:
+        self._q.put((_SENTINEL, b""))
+        self._t.join()
+
+
 def map_photos(
     paths: List[str],
     fn: Callable[[int, str], Any],
     cancel=None,
     workers: int | None = None,
     on_done: Callable[[int, int], None] | None = None,
+    write_sink: "WriteSink | None" = None,
 ) -> List[Any]:
     """按 `paths` 顺序返回 `fn(i, path)` 的结果；单张抛异常记为 `PhotoFailed`。
 
@@ -126,10 +185,15 @@ def map_photos(
                 if _is_cancelled(cancel):
                     results[index] = _CancelledSlot()
                 else:
+                    if write_sink is not None:
+                        set_write_sink(write_sink)
                     try:
                         results[index] = fn(index, path)
                     except BaseException as e:  # noqa: BLE001 —— 单张失败不拖垮整批
                         results[index] = PhotoFailed(e)
+                    finally:
+                        if write_sink is not None:
+                            set_write_sink(None)
         with done_lock:
             done += 1
             finished = done
@@ -193,9 +257,12 @@ def is_cancelled(slot: Any) -> bool:
 
 __all__ = [
     "PhotoFailed",
+    "WriteSink",
+    "current_write_sink",
     "is_cancelled",
     "is_failed",
     "map_photos",
     "photo_slots",
+    "set_write_sink",
     "workers_for",
 ]
