@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { ref, watch, onMounted } from "vue";
 import { useRouter } from "vue-router";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useAlbumStore } from "../stores/album";
 import type { Album } from "../types/album";
+import type { AlbumPersonBinding } from "../types/album";
 import { formatSize } from "../types/album";
 import { trace } from "../utils/trace";
 import { useNotify } from "../composables/useNotify";
@@ -168,6 +169,50 @@ const saveLocation = trace("saveLocation", async () => {
   }
 });
 
+// ---- FEAT-118：相册-人物绑定（规则高于人脸识别） ----
+const bindingPerson = ref<AlbumPersonBinding | null>(null);
+const editingPerson = ref(false);
+const personInput = ref("");
+const savingPerson = ref(false);
+
+const loadBinding = trace("loadBinding", async () => {
+  try {
+    bindingPerson.value = await store.getAlbumPersonBinding(props.album.id);
+  } catch {
+    bindingPerson.value = null; // 查询失败按未绑定展示，不阻塞页面
+  }
+});
+
+function startEditPerson() {
+  personInput.value = bindingPerson.value?.person_name ?? "";
+  editingPerson.value = true;
+}
+
+const savePerson = trace("savePerson", async () => {
+  if (savingPerson.value) return;
+  savingPerson.value = true;
+  try {
+    const name = personInput.value.trim();
+    bindingPerson.value = await invoke<AlbumPersonBinding>(
+      "bind_album_person_by_name_cmd",
+      { albumId: props.album.id, personName: name || null }
+    );
+    editingPerson.value = false;
+    notify.success(
+      name ? "人物绑定成功" : "已解除绑定",
+      name ? `本相册照片将归入人物「${bindingPerson.value?.person_name ?? name}」` : undefined
+    );
+  } catch (e) {
+    notify.error("绑定人物失败", String(e));
+  } finally {
+    savingPerson.value = false;
+  }
+});
+
+// 首次挂载即拉取绑定状态（album 切换时由 watch 重拉）
+onMounted(loadBinding);
+watch(() => props.album.id, loadBinding);
+
 // ---- 标签编辑 ----
 const editingTags = ref(false);
 const tagInput = ref("");
@@ -293,6 +338,22 @@ const saveTags = trace("saveTags", async () => {
         <div class="stat-block">
           <span class="stat-label">照片数量</span>
           <span class="stat-value">{{ album.photo_count }} 张</span>
+        </div>
+        <!-- FEAT-118：绑定人物（规则高于人脸识别） -->
+        <div v-if="!editingPerson" class="stat-block stat-clickable" @click="startEditPerson"
+             title="点击设置绑定人物：本相册全部照片将归入该人物，即使人脸识别未认出">
+          <span class="stat-label">绑定人物 👤</span>
+          <span class="stat-value">{{ bindingPerson?.person_name || "点击设置" }}</span>
+        </div>
+        <div v-else class="stat-block stat-edit">
+          <span class="stat-label">绑定人物</span>
+          <div class="loc-edit-row">
+            <input v-model="personInput" class="input-sm"
+                   placeholder="人物名称（留空解除绑定）" maxlength="50"
+                   @keyup.enter="savePerson" />
+            <button class="btn btn-sm btn-primary" :disabled="savingPerson" @click="savePerson">保存</button>
+            <button class="btn btn-sm" @click="editingPerson = false">取消</button>
+          </div>
         </div>
         <div class="stat-block">
           <span class="stat-label">相册大小</span>

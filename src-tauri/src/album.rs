@@ -35,6 +35,12 @@ pub fn validate_create(input: &CreateAlbumInput) -> Result<(), String> {
 /// 创建相册（需求 §4.2 create_album）
 ///
 /// 多用户隔离：新相册归属当前登录用户。
+///
+/// FEAT-118「导入时指定人物」：`input.bind_person_name` 非空时——
+/// 1. 在 persons.db 落占位人物（ensure_person_named：零质心，永不被人脸匹配误吸）；
+/// 2. 写 album_person_map 绑定行；
+/// 3. 对已入库照片回填 person_ids（回填命令/扫描层随后也会注入该规则）。
+/// 失败降级：绑人失败不影响建册（先建册成功，绑定失败仅记日志）。
 #[tauri::command]
 pub fn create_album(
     input: CreateAlbumInput,
@@ -44,14 +50,181 @@ pub fn create_album(
     let _t = log_call!("create_album", &format!("name={}, path={}", input.name, input.path));
     let user_id = crate::require_user(&session)?;
     validate_create(&input)?;
+    let bind_name = input.bind_person_name.clone();
     let db = state.0.lock().map_err(|e| e.to_string())?;
     let r = db.create_album(input, user_id).map_err(|e| e.to_string());
     if let Ok(album) = &r {
         crate::logger::log_call_end_with("create_album", _t, &format!("created id={}", album.id));
+        // FEAT-118：规则层绑定（失败不阻断建册）
+        if let Some(name) = bind_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            match crate::persons::ensure_person_named(name) {
+                Ok(pid) => {
+                    if let Err(e) = apply_album_person_binding(&db, album.id, album.path.as_str(), Some(&pid), None) {
+                        crate::logger::log_info(&format!(
+                            "[FEAT-118] create_album 绑定人物失败（建册已成功）: album={} pid={pid} err={e}",
+                            album.id
+                        ));
+                    }
+                }
+                Err(e) => {
+                    crate::logger::log_info(&format!(
+                        "[FEAT-118] create_album 登记占位人物失败（建册已成功）: {e}"
+                    ));
+                }
+            }
+        }
     } else {
         crate::logger::log_call_end_with("create_album", _t, "FAILED");
     }
     r
+}
+
+/// FEAT-118：落「相册-人物绑定」并同步规则层影响面（共用编排，供建册/换绑调用）。
+///
+/// 编排顺序（不可换）：
+/// 1. bind_album_person 写绑定行（规则事实源）；
+/// 2. backfill_person_ids_for_album 把规则注入已入库照片的 person_ids
+///    （add=新人物；remove=换绑时的旧人物，避免旧规则残留）。
+fn apply_album_person_binding(
+    db: &std::sync::MutexGuard<'_, crate::db::Database>,
+    album_id: i64,
+    _album_path: &str,
+    new_pid: Option<&str>,
+    old_pid: Option<&str>,
+) -> Result<(), String> {
+    match new_pid {
+        Some(pid) => db
+            .bind_album_person(album_id, pid)
+            .map_err(|e| e.to_string())?,
+        None => db.unbind_album_person(album_id).map_err(|e| e.to_string())?,
+    }
+    if let Some(pid) = new_pid {
+        // 回填失败不致命：扫描层在后续 upsert 时也会按绑定注入（规则层兜底），
+        // 这里失败只影响「绑定前已入库照片」的即时可见性。
+        db.backfill_person_ids_for_album(album_id, pid, old_pid)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// FEAT-118：为相册绑定 / 换绑人物（独立命令，供相册详情页随时管理）。
+///
+/// `person_id` 为 None 表示解绑。换绑 = 先解旧绑再绑新绑，person_ids 回填
+/// 一次完成（remove 旧 + add 新），不产生中间态。
+#[tauri::command]
+pub fn bind_album_person_cmd(
+    album_id: i64,
+    person_id: Option<String>,
+    state: tauri::State<crate::AppState>,
+    session: tauri::State<crate::SessionState>,
+) -> Result<(), String> {
+    let _t = log_call!(
+        "bind_album_person_cmd",
+        &format!("album={album_id} person={}", person_id.as_deref().unwrap_or("<unbind>"))
+    );
+    crate::require_user(&session)?;
+    let db = state.0.lock().map_err(|e| e.to_string())?;
+    let old = db
+        .get_album_person_binding(album_id)
+        .map_err(|e| e.to_string())?;
+    // 换绑校验：新人物必须真实存在（persons 行在），防手滑写错 id
+    if let Some(pid) = &person_id {
+        if !crate::persons::person_exists(pid) {
+            return Err(format!("人物 {pid} 不存在"));
+        }
+    }
+    let r = apply_album_person_binding(&db, album_id, "", person_id.as_deref(), old.as_deref());
+    match &r {
+        Ok(_) => crate::logger::log_call_end_with("bind_album_person_cmd", _t, "OK"),
+        Err(e) => crate::logger::log_call_end_with("bind_album_person_cmd", _t, &format!("ERR | {e}")),
+    }
+    r
+}
+
+/// FEAT-118：相册绑定人物查询结果（person_id/person_name 均 null = 未绑定；
+/// 孤儿绑定 person_name 为 null，前端自行兜底展示）。
+#[derive(serde::Serialize)]
+pub struct AlbumPersonBinding {
+    pub album_id: i64,
+    pub person_id: Option<String>,
+    pub person_name: Option<String>,
+}
+
+/// FEAT-118：查询相册当前绑定的人物（只读，不写任何状态）。
+#[tauri::command]
+pub fn get_album_person_cmd(
+    album_id: i64,
+    state: tauri::State<crate::AppState>,
+    session: tauri::State<crate::SessionState>,
+) -> Result<AlbumPersonBinding, String> {
+    crate::require_user(&session)?;
+    let db = state.0.lock().map_err(|e| e.to_string())?;
+    let person_id = db
+        .get_album_person_binding(album_id)
+        .map_err(|e| e.to_string())?;
+    let person_name = person_id.as_deref().and_then(crate::persons::person_name_of);
+    Ok(AlbumPersonBinding {
+        album_id,
+        person_id,
+        person_name,
+    })
+}
+
+/// FEAT-118：按人物名绑定 / 换绑 / 解绑相册（详情页输入名字即可，前端不用先查 id）。
+///
+/// 流程 = ensure_person_named（同名复用）+ person_exists 校验 +
+/// apply_album_person_binding（一次完成 remove 旧 add 新）。
+/// `person_name` 为空 / None → 解绑。返回绑定后的最终状态。
+#[tauri::command]
+pub fn bind_album_person_by_name_cmd(
+    album_id: i64,
+    person_name: Option<String>,
+    state: tauri::State<crate::AppState>,
+    session: tauri::State<crate::SessionState>,
+) -> Result<AlbumPersonBinding, String> {
+    let _t = log_call!(
+        "bind_album_person_by_name_cmd",
+        &format!("album={album_id} name={}", person_name.as_deref().unwrap_or("<unbind>"))
+    );
+    let r = bind_album_person_by_name_inner(album_id, person_name, &state, &session);
+    match &r {
+        Ok(_) => crate::logger::log_call_end_with("bind_album_person_by_name_cmd", _t, "OK"),
+        Err(e) => crate::logger::log_call_end_with("bind_album_person_by_name_cmd", _t, &format!("ERR | {e}")),
+    }
+    r
+}
+
+fn bind_album_person_by_name_inner(
+    album_id: i64,
+    person_name: Option<String>,
+    state: &tauri::State<crate::AppState>,
+    session: &tauri::State<crate::SessionState>,
+) -> Result<AlbumPersonBinding, String> {
+    crate::require_user(&session)?;
+    let name = person_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let db = state.0.lock().map_err(|e| e.to_string())?;
+    let old = db
+        .get_album_person_binding(album_id)
+        .map_err(|e| e.to_string())?;
+    let new_pid = match name {
+        Some(n) => Some(crate::persons::ensure_person_named(n)?),
+        None => None,
+    };
+    if let Some(pid) = &new_pid {
+        if !crate::persons::person_exists(pid) {
+            return Err(format!("人物 {pid} 不存在"));
+        }
+    }
+    apply_album_person_binding(&db, album_id, "", new_pid.as_deref(), old.as_deref())?;
+    let out_name = new_pid.as_deref().and_then(crate::persons::person_name_of);
+    Ok(AlbumPersonBinding {
+        album_id,
+        person_id: new_pid,
+        person_name: out_name,
+    })
 }
 
 
@@ -1357,6 +1530,8 @@ pub fn import_albums(
                             name: folder_name.clone(),
                             path: path_str,
                             description: None,
+                            // 批量导入不指定人物（无交互入口）；绑人走单册导入/详情页命令
+                            bind_person_name: None,
                         },
                         user_id,
                     );

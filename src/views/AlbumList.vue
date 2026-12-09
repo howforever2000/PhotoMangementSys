@@ -735,10 +735,11 @@ function onGlobalClick() {
 // ---------- 新建相册对话框状态 ----------
 const showCreateDialog = ref(false);
 const isCreating = ref(false);
-const form = ref<{ name: string; path: string; description: string }>({
+const form = ref<{ name: string; path: string; description: string; bindPersonName: string }>({
   name: "",
   path: "",
   description: "",
+  bindPersonName: "",
 });
 const errorMsg = ref("");
 
@@ -761,7 +762,7 @@ async function chooseFolder() {
 }
 
 function openCreateDialog() {
-  form.value = { name: "", path: "", description: "" };
+  form.value = { name: "", path: "", description: "", bindPersonName: "" };
   errorMsg.value = "";
   showCreateDialog.value = true;
 }
@@ -784,6 +785,8 @@ async function submitCreate() {
       name: form.value.name.trim(),
       path: form.value.path,
       description: form.value.description.trim() || null,
+      // FEAT-118：导入时指定人物（可选；规则高于人脸识别）
+      bind_person_name: form.value.bindPersonName.trim() || null,
     };
     const album = await store.createAlbum(input);
     showCreateDialog.value = false;
@@ -2164,6 +2167,17 @@ function onKey(e: KeyboardEvent) {
             maxlength="500"
           ></textarea>
           <span class="char-count">{{ form.description.length }}/500</span>
+        </div>
+
+        <!-- FEAT-118：导入时指定人物（规则高于人脸识别） -->
+        <div class="form-field">
+          <label class="form-label">指定人物（选填）</label>
+          <input
+            v-model="form.bindPersonName"
+            class="input"
+            placeholder="填写后，本相册全部照片会归入该人物（即使人脸识别未认出）"
+            maxlength="50"
+          />
         </div>
 
         <!-- 错误提示 -->

@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { invoke } from "@tauri-apps/api/core";
 import { useOverviewStore } from "./overview";
-import type { Album, CreateAlbumInput, UpdateAlbumInput, BatchAlbumOutcome, MergeAlbumOutcome } from "../types/album";
+import type { Album, CreateAlbumInput, UpdateAlbumInput, BatchAlbumOutcome, MergeAlbumOutcome, AlbumPersonBinding } from "../types/album";
 import { getThumbs, forgetThumb } from "../utils/thumbQueue";
 import { filterVisibleAlbums } from "../types/album";
 import { useVaultStore } from "./vault";
@@ -259,6 +259,13 @@ export const useAlbumStore = defineStore("album", {
       const album = await invoke<Album>("create_album", { input });
       await this.fetchAlbums();
       return album;
+    },
+
+    /** FEAT-118：查询相册当前绑定的人物 */
+    async getAlbumPersonBinding(albumId: number): Promise<AlbumPersonBinding> {
+      return await invoke<AlbumPersonBinding>("get_album_person_cmd", {
+        albumId,
+      });
     },
 
     /** 批量导入相册（遍历一级子文件夹建相册），成功后刷新列表 */

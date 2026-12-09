@@ -668,8 +668,27 @@ impl Database {
 
     /// 事务内批量写入（无自愈，供 `upsert_photo_contents` 重试复用）
     fn upsert_photo_contents_inner(&self, recs: &[PhotoContentRecord]) -> Result<(), DbError> {
-        let tx: Transaction = self.conn.unchecked_transaction()?;
+        // FEAT-118：规则高于识别 —— 相册若绑定了「指定人物」，本批里落在该相册的
+        // 记录先把绑定人物并入 person_ids 再落库（人脸识别没认出也照写，智慧相册
+        // 人物列表因此必然包含该人物）。一张注入预取绑定表，批量无额外每张开销。
+        let mut injected: Vec<PhotoContentRecord> = Vec::with_capacity(recs.len());
+        let mut bind_cache: std::collections::HashMap<i64, Option<String>> =
+            std::collections::HashMap::new();
         for rec in recs {
+            let mut rec = rec.clone();
+            if let Some(aid) = rec.album_id {
+                let pid = bind_cache
+                    .entry(aid)
+                    .or_insert_with(|| self.get_album_person_binding(aid).ok().flatten());
+                if let Some(pid) = pid {
+                    rec.person_ids = inject_person_id(rec.person_ids, pid);
+                    rec.person_count = rec.person_count.max(1);
+                }
+            }
+            injected.push(rec);
+        }
+        let tx: Transaction = self.conn.unchecked_transaction()?;
+        for rec in &injected {
             upsert_one(&tx, rec)?;
         }
         tx.commit()?;
@@ -2259,6 +2278,195 @@ impl Database {
         }
         Ok(n)
     }
+
+    // ------------------------------------------------------------------
+    // FEAT-118：相册 ↔ 人物绑定（「导入时指定人物」规则层）
+    //
+    // 绑定行存 photos.db 的 album_person_map；person_id 指向 persons.db 的
+    // persons.id。跨库无外键，一致性约定：
+    //   - 绑定写入方（album 命令层）负责先在 persons.db 落占位人物；
+    //   - 删除人物（persons.rs::delete_person）负责连带解绑；
+    //   - 读取层对「绑定存在但 persons 行已被重建清掉」的孤儿绑定做兜底
+    //     （见 persons.rs 绑定合并逻辑：查无此 id 时跳过展示，不报错）。
+    // ------------------------------------------------------------------
+
+    /// 读取某相册的绑定人物 id（无绑定 → None）
+    pub fn get_album_person_binding(&self, album_id: i64) -> Result<Option<String>, DbError> {
+        match self.conn.query_row(
+            "SELECT person_id FROM album_person_map WHERE album_id = ?1",
+            params![album_id],
+            |r| r.get::<_, String>(0),
+        ) {
+            Ok(pid) => Ok(Some(pid)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(DbError::Sqlite(e)),
+        }
+    }
+
+    /// 换绑 / 首绑相册人物（覆盖旧行；一个相册最多一个绑定人物）
+    pub fn bind_album_person(&self, album_id: i64, person_id: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO album_person_map (album_id, person_id, created_at) VALUES (?1, ?2, ?3)",
+            params![album_id, person_id, Self::now_secs()],
+        )?;
+        Ok(())
+    }
+
+    /// 解绑相册人物（行不存在时静默成功，幂等）
+    pub fn unbind_album_person(&self, album_id: i64) -> Result<(), DbError> {
+        self.conn
+            .execute("DELETE FROM album_person_map WHERE album_id = ?1", params![album_id])?;
+        Ok(())
+    }
+
+    /// 删除人物后连带解绑：清掉所有指向该人物 id 的绑定行
+    pub fn unbind_person_everywhere(&self, person_id: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "DELETE FROM album_person_map WHERE person_id = ?1",
+            params![person_id],
+        )?;
+        Ok(())
+    }
+
+    /// 列出全部绑定（album_id → person_id），供读取层把绑定人物合并进人物列表。
+    /// 相册可能已被删除（绑定行随 delete_album_refs 级联清理，正常不会有孤儿；
+    /// 兜底起见调用方对查无此册的绑定自行跳过）。
+    pub fn list_album_person_bindings(&self) -> Result<Vec<(i64, String)>, DbError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT album_id, person_id FROM album_person_map ORDER BY album_id ASC")?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// 相册路径 → 相册 id（读取层把 faces 的 photo_path 归属相册时用）
+    pub fn album_path_to_id(&self, album_path: &str) -> Result<Option<i64>, DbError> {
+        match self.conn.query_row(
+            "SELECT id FROM albums WHERE path = ?1 LIMIT 1",
+            params![album_path],
+            |r| r.get::<_, i64>(0),
+        ) {
+            Ok(id) => Ok(Some(id)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(DbError::Sqlite(e)),
+        }
+    }
+
+    /// 参数 `under_dir` 已移除：photo_content_scan 自带 album_id 列，按 id 过滤
+    /// 精准且避免路径 LIKE 通配符（`_`/`%`）误伤相邻目录。
+    pub fn backfill_person_ids_for_album(
+        &self,
+        album_id: i64,
+        add: &str,
+        remove: Option<&str>,
+    ) -> Result<usize, DbError> {
+        // 读改写与 sync_person_ids_for_paths 相同：先取 (hash, person_ids) 再逐行改。
+        // 不用一条 UPDATE + LIKE 的原因：person_ids 是 JSON 数组文本，LIKE 只能做
+        // 子串判断，无法去重 / 无法精确移除；读改写量级 = 相册内已入库照片数，可控。
+        let mut upd = self.conn.prepare_cached(
+            "UPDATE photo_content_scan SET person_ids = ?1, person_count = ?2 WHERE photo_hash = ?3",
+        )?;
+        let mut apply = |hash: String, raw: Option<String>| -> Result<usize, DbError> {
+            let mut ids: Vec<String> = raw
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
+                .unwrap_or_default();
+            let before = ids.clone();
+            if let Some(rm) = remove {
+                ids.retain(|x| x != rm);
+            }
+            if !ids.iter().any(|x| x == add) {
+                ids.push(add.to_string());
+            }
+            if ids == before {
+                return Ok(0);
+            }
+            let json = if ids.is_empty() {
+                None
+            } else {
+                Some(serde_json::to_string(&ids).unwrap_or_default())
+            };
+            Ok(upd.execute(params![json, ids.len() as i64, hash])?)
+        };
+        let mut stmt = self
+            .conn
+            .prepare("SELECT photo_hash, person_ids FROM photo_content_scan WHERE album_id = ?1")?;
+        let rows: Vec<(String, Option<String>)> = stmt
+            .query_map(params![album_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut n = 0usize;
+        for (hash, raw) in rows {
+            n += apply(hash, raw)?;
+        }
+        Ok(n)
+    }
+
+    /// 某人物经绑定规则出现在多少本相册（读取层展示「绑定标记」与去重计数用）
+    pub fn count_album_person_bindings(&self, person_id: &str) -> Result<i64, DbError> {
+        self.conn.query_row(
+            "SELECT COUNT(*) FROM album_person_map WHERE person_id = ?1",
+            params![person_id],
+            |r| r.get(0),
+        )
+        .map_err(DbError::Sqlite)
+    }
+
+    /// FEAT-240：person_ids 含指定人物的已入库照片路径（规则层照片来源）。
+    ///
+    /// 占位人物（零质心、无 faces 行）的全部照片都从这里出；真实人物则作为
+    /// faces 来源的并集补集（绑定册里识别没命中的照片）。
+    /// LIKE 带引号匹配 `'%"P029"%'`：JSON 数组元素的完整匹配，避免 P02
+    /// 作为子串误命中 P029。
+    pub fn list_photo_paths_by_person(&self, person_id: &str) -> Result<Vec<String>, DbError> {
+        let like = format!("%\"{}\"%", person_id);
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT path FROM photo_content_scan WHERE person_ids LIKE ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![like], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// 相册照片总数（album_stats 缓存；无统计行时回退 photo_content_scan 计数）。
+    ///
+    /// FEAT-118：占位人物的 photo_count 下限 = 各绑定相册的照片总数。优先读
+    /// album_stats（导入时写入的文件系统统计，快），缺行时用 content_scan 兜底。
+    pub fn album_photo_count(&self, album_id: i64) -> Result<i64, DbError> {
+        match self.conn.query_row(
+            "SELECT photo_count FROM album_stats WHERE album_id = ?1",
+            params![album_id],
+            |r| r.get::<_, i64>(0),
+        ) {
+            Ok(n) => Ok(n),
+            Err(rusqlite::Error::QueryReturnedNoRows) => self
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM photo_content_scan WHERE album_id = ?1",
+                    params![album_id],
+                    |r| r.get(0),
+                )
+                .map_err(DbError::Sqlite),
+            Err(e) => Err(DbError::Sqlite(e)),
+        }
+    }
+}
+
+/// FEAT-118：把绑定人物 id 注入 person_ids JSON 数组文本（已存在则原样返回，幂等）。
+///
+/// 解析失败（历史脏数据）→ 视为空数组重建；注入后保持 JSON 数组格式。
+fn inject_person_id(raw: Option<String>, pid: &str) -> Option<String> {
+    let mut ids: Vec<String> = raw
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
+        .unwrap_or_default();
+    if ids.iter().any(|x| x == pid) {
+        return raw;
+    }
+    ids.push(pid.to_string());
+    Some(serde_json::to_string(&ids).unwrap_or_default())
 }
 
 /// 事务内写入一条记录（供批量 upsert 复用）

@@ -106,6 +106,15 @@ export interface CreateAlbumInput {
   name: string;
   path: string;
   description?: string | null;
+  /** FEAT-118：建册时绑定的人物名；服务端据此落占位人物并把相册内照片并入其列表 */
+  bind_person_name?: string | null;
+}
+
+/** FEAT-118：相册-人物绑定结果 —— 对应 Rust `AlbumPersonBinding` */
+export interface AlbumPersonBinding {
+  album_id: number;
+  person_id: string | null;
+  person_name: string | null;
 }
 
 /** 更新相册输入 —— 对应 Rust `db::UpdateAlbumInput` */

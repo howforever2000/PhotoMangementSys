@@ -16,12 +16,22 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-/// 人物条目 —— 对应前端 `PersonInfo`（已命名在前、faces 张数降序返回）
+/// 人物条目 —— 对应前端 `PersonInfo`（已命名在前、去重照片数降序返回）
+///
+/// 两种计数并存、语义不同，**不可互换**：
+/// - `face_count`：脸数 = `faces` 表行数（一张照片里多张脸 / 同一张脸多次命中都各算一次）。
+///   合并质心加权、「张脸」文案用它。
+/// - `photo_count`：照片数 = 该人物出现过的**去重**照片张数（`COUNT(DISTINCT photo_path)`），
+///   与 `list_person_photos` 的清单同源。用户说的「这个人物有多少张照片」用它。
+///
+/// 历史上前端把 `face_count` 当照片数显示（BUG-2026-1208-001），导致人物墙上
+/// 「N 张照片」远大于详情页实际照片数。
 #[derive(Debug, Clone, Serialize)]
 pub struct PersonEntry {
     pub id: String,
     pub name: String,
     pub face_count: i64,
+    pub photo_count: i64,
     pub created_at: String,
 }
 
@@ -69,22 +79,30 @@ fn open_db() -> Result<Option<rusqlite::Connection>, String> {
     Ok(Some(conn))
 }
 
-/// 列出全部人物：**已命名的人物排在前面**，组内按 face_count 降序、id 升序稳定排序。
+/// 列出全部人物：**已命名的人物排在前面**，组内按**去重照片数**降序、id 升序稳定排序。
 ///
 /// 「未命名」判定与前端 `displayName()` 同口径：name 为空 / 空白 / 等于 id（P001 这类
 /// 自动编号）。为什么要把命名的人提前：人名墙是给用户找人的，900 多个 Pxxx 聚类占满
 /// 首屏时，自己命过名的那十几个反而要翻页找（用户反馈「取名的人物应该考前排列」）。
 /// 排序放在这里而不是前端：列表顺序是全站口径（人物墙 / 概览「近期人物」/ AI 描述
 /// 都读同一个命令），前端各自排序会漂移。
+///
+/// 照片数口径：一次子查询聚合 `COUNT(DISTINCT photo_path)`，与 `list_person_photos`
+/// 的清单**同源**（一张照片里多张脸只算一张）。用派生表一次扫描 faces 全表聚合，
+/// 不依赖 faces 表上是否存在索引（索引由 Python 侧 `_init_schema` 建，见 BUG-2026-1208-001）。
 pub fn list_persons() -> Result<Vec<PersonEntry>, String> {
     let Some(conn) = open_db()? else {
         return Ok(Vec::new());
     };
     let mut stmt = conn
         .prepare(
-            "SELECT id, name, face_count, created_at FROM persons \
-             ORDER BY CASE WHEN name IS NULL OR TRIM(name) = '' OR name = id THEN 1 ELSE 0 END ASC, \
-                      face_count DESC, id ASC",
+            "SELECT p.id, p.name, p.face_count, p.created_at, \
+                    COALESCE(f.cnt, 0) AS photo_count \
+             FROM persons p \
+             LEFT JOIN (SELECT person_id, COUNT(DISTINCT photo_path) AS cnt FROM faces GROUP BY person_id) f \
+                    ON f.person_id = p.id \
+             ORDER BY CASE WHEN p.name IS NULL OR TRIM(p.name) = '' OR p.name = p.id THEN 1 ELSE 0 END ASC, \
+                      photo_count DESC, p.id ASC",
         )
         .map_err(|e| format!("查询人物失败: {e}"))?;
     let rows = stmt
@@ -93,6 +111,7 @@ pub fn list_persons() -> Result<Vec<PersonEntry>, String> {
                 id: r.get(0)?,
                 name: r.get(1)?,
                 face_count: r.get(2)?,
+                photo_count: r.get(4)?,
                 created_at: r.get(3)?,
             })
         })
@@ -101,8 +120,34 @@ pub fn list_persons() -> Result<Vec<PersonEntry>, String> {
         .map_err(|e| format!("读取人物行失败: {e}"))
 }
 
+/// FEAT-240：人物照片双来源合并 —— faces 命中 ∪ 规则注入（photo_content_scan.
+/// person_ids），保序去重（faces 在前保持时间序，规则补集追加在后）。
+///
+/// 占位人物（零质心、永不被识别命中）没有 faces 行，其全部照片都来自
+/// 规则注入；真实人物则补上绑定册里识别没命中的照片。
+pub fn merge_person_photo_paths(
+    mut faces_paths: Vec<String>,
+    scan_paths: Vec<String>,
+) -> Vec<String> {
+    if scan_paths.is_empty() {
+        return faces_paths;
+    }
+    let mut seen = std::collections::HashSet::with_capacity(faces_paths.len() + scan_paths.len());
+    faces_paths.retain(|p| seen.insert(p.clone()));
+    for p in scan_paths {
+        if seen.insert(p.clone()) {
+            faces_paths.push(p);
+        }
+    }
+    faces_paths
+}
+
 /// 列出某人物出现的全部照片（按拍摄/录入时间升序去重）。
 /// 返回 persons.db 中该人物 faces 行对应的 photo_path；图片可能缺失，交由前端占比占位。
+///
+/// 注意：本函数只读 persons.db（faces 来源）。规则层来源（绑定人物的
+/// photo_content_scan 注入）由命令层经 `merge_person_photo_paths` 并入 ——
+/// 那需要 photos.db 的 AppState 锁，本函数拿不到。
 pub fn list_person_photos(pid: &str) -> Result<Vec<String>, String> {
     let Some(conn) = open_db()? else {
         return Ok(Vec::new());
@@ -125,7 +170,9 @@ pub fn list_person_photos(pid: &str) -> Result<Vec<String>, String> {
 /// 会看到其他相册的人物与全局脸数，与"当前相册"语境不符。
 /// 做法：读 faces 全表 (person_id, photo_path)，用与照片归属解析同一套
 /// `p_is_under`（Windows 大小写不敏感 + 前缀边界）过滤出落在 album_path
-/// 之下的记录，按人物聚合**去重后的照片数**（一张脸多次/一图多脸都只算一图）。
+/// 之下的记录，按人物聚合：
+/// - `photo_count` = 相册内**去重后的照片数**（一张脸多次/一图多脸都只算一图）；
+/// - `face_count` = 相册内的人脸行数（脸数语义，与全局 `persons.face_count` 同口径）。
 /// 只返回在当前相册中出现（计数>0）的人物，按相册内照片数降序。
 pub fn list_persons_in_album(album_path: &str) -> Result<Vec<PersonEntry>, String> {
     if album_path.trim().is_empty() {
@@ -144,11 +191,14 @@ pub fn list_persons_in_album(album_path: &str) -> Result<Vec<PersonEntry>, Strin
         .map_err(|e| format!("读取人脸行失败: {e}"))?;
     drop(stmt);
 
-    let mut per_person: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+    // 人物 → (相册内照片去重集合, 相册内人脸行数)
+    let mut per_person: std::collections::BTreeMap<String, (std::collections::BTreeSet<String>, i64)> =
         std::collections::BTreeMap::new();
     for (pid, photo) in pairs {
         if crate::persons::commands::p_is_under(album_path, &photo) {
-            per_person.entry(pid).or_default().insert(photo);
+            let entry = per_person.entry(pid).or_default();
+            entry.0.insert(photo);
+            entry.1 += 1;
         }
     }
     if per_person.is_empty() {
@@ -171,18 +221,23 @@ pub fn list_persons_in_album(album_path: &str) -> Result<Vec<PersonEntry>, Strin
     let mut out: Vec<PersonEntry> = Vec::new();
     for row in rows {
         let (id, name, created_at) = row.map_err(|e| format!("读取人物行失败: {e}"))?;
-        if let Some(paths) = per_person.get(&id) {
+        if let Some((paths, face_rows)) = per_person.get(&id) {
             if !paths.is_empty() {
                 out.push(PersonEntry {
                     id,
                     name,
-                    face_count: paths.len() as i64,
+                    face_count: *face_rows,
+                    photo_count: paths.len() as i64,
                     created_at,
                 });
             }
         }
     }
-    out.sort_by(|a, b| b.face_count.cmp(&a.face_count).then_with(|| a.id.cmp(&b.id)));
+    out.sort_by(|a, b| {
+        b.photo_count
+            .cmp(&a.photo_count)
+            .then_with(|| a.id.cmp(&b.id))
+    });
     Ok(out)
 }
 
@@ -321,6 +376,271 @@ pub fn delete_person(pid: &str) -> Result<(), String> {
 
 /// `face_overrides.person_id` 的哨兵值：明确「不属于任何人」（与 Python 侧 NO_PERSON 同值）
 const FACE_OVERRIDE_NONE: &str = "__none__";
+
+// ---------------------------------------------------------------------------
+// FEAT-118：相册-人物绑定（「导入时指定人物」规则层）
+// ---------------------------------------------------------------------------
+//
+// 目的：解决「浓妆 / cosplay / 大改妆」让人脸聚类认不出（分类不准）的问题——
+// 用户在导入相册时直接指定「这册照片是某个人」，规则**高于**人脸识别结果：
+// 该人物必然出现在智慧相册的人物列表里，无论识别有没有认出来。
+//
+// 数据形态：
+//   - photos.db 的 album_person_map 存 (album_id, person_id) 绑定行；
+//   - persons.db 的 persons 表落一个「占位人物」：id 用 P 编号延续，质心为
+//     **零向量**（match 的 dot=0 → sim=0.0，永远低于 FACE_SIM，绝不误吸人脸）；
+//   - persons.db 是 Python 微服务与 Rust 并发共写的库，占位人物必须把
+//     meta.emb_model、向量维度这些「库级契约」一并遵守，否则 Python 的
+//     register() 会因「模型已切换」直接拒绝登记（毒害整条扫描链）。
+// ---------------------------------------------------------------------------
+
+/// 占位人物质心：全零 f32 向量的小端字节（match 的归一化分母加 1e-9，零向量
+/// dot=0 → sim=0.0 < FACE_SIM，永远不会被人脸匹配命中——这正是占位的含义）
+fn zero_centroid_blob(dim: usize) -> Vec<u8> {
+    vec![0u8; dim * 4]
+}
+
+/// 当前激活人脸档位的识别模型文件名（与 python config.py::FACE_MODEL_META 同表）
+///
+/// 档位选择持久化在 models/current_face.json（Python set_active_face_tier 写）。
+/// 这里复刻其读取逻辑：文件缺失/非法 → 按两档文件就绪情况自动探测 → 回落 precise。
+/// 注意与 Python 的「不回落到不存在的档位」约定一致：探测只选两个文件都在的档。
+fn active_rec_model_name() -> String {
+    // models 目录口径与 model_dl::models_dir 一致（VCR_MODEL_DIR 优先）
+    let models_dir = crate::model_dl::models_dir();
+    let tier_meta: [(&str, &str, &str); 2] = [
+        ("precise", "det_10g.onnx", "w600k_r50.onnx"),
+        ("light", "det_500m.onnx", "w600k_mbf.onnx"),
+    ];
+    let ready = |m: &str| models_dir.join(m).is_file();
+    // 1) 持久化选择（current_face.json）
+    if let Ok(text) = std::fs::read_to_string(models_dir.join("current_face.json")) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(name) = v.get("name").and_then(|x| x.as_str()) {
+                if let Some((_, det, rec)) = tier_meta.iter().find(|(t, _, _)| *t == name) {
+                    if ready(det) && ready(rec) {
+                        return rec.to_string();
+                    }
+                }
+            }
+        }
+    }
+    // 2) 第一个两文件齐全的档（FACE_TIERS 顺序：precise → light）
+    for (_, det, rec) in tier_meta {
+        if ready(det) && ready(rec) {
+            return rec.to_string();
+        }
+    }
+    // 3) 回落默认档（precise）——此时人脸模型尚未下载，占位人物先落库；
+    //    Python 首次 register 时 meta.emb_model 会与之比对，不一致则拦截扫描
+    //    （这正是防混聚闸门的职责，不是本功能的坑）。
+    "w600k_r50.onnx".to_string()
+}
+
+/// 识别模型 → 嵌入维度（w600k_r50=512、w600k_mbf=128；ArcFace 两档的公开维度）
+fn rec_model_dim(rec: &str) -> usize {
+    if rec == "w600k_mbf.onnx" {
+        128
+    } else {
+        512
+    }
+}
+
+/// 确保「指定人物」在 persons.db 中存在，返回其 id。
+///
+/// - persons.db 尚不存在（从未扫描过）：先按 Python `_init_schema` 同款结构建
+///   库建表，并写入 meta.emb_model=当前档——**必须写**：Python 迁移逻辑对
+///   「有 persons 无 meta」的历史库会补记 w600k_mbf（旧模型），默认档 precise
+///   下 active=w600k_r50，若我们不写 meta，Python 首次 register 时 active≠registered
+///   会直接 RuntimeError 拒绝扫描。
+/// - persons.db 已存在：直接 INSERT（persons 表有唯一 id 主键；P 编号用
+///   `_next_id` 同款口径生成，避免与自动聚类编号冲突）。
+///
+/// 命名失败不阻断建相册：返回 Err 由命令层降级为「绑定跳过 + 提示」。
+pub fn ensure_person_named(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("人物名称不能为空".into());
+    }
+    let final_name: String = trimmed.chars().take(50).collect();
+    let path = persons_db_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    // FEAT-118：同名人物直接复用（重命名人物后绑定仍指向同一 id，不产生重复占位行）
+    if path.is_file() {
+        if let Ok(conn) = rusqlite::Connection::open(&path) {
+            if let Ok(pid) = conn.query_row(
+                "SELECT id FROM persons WHERE name = ?1 ORDER BY created_at LIMIT 1",
+                rusqlite::params![final_name],
+                |r| r.get::<_, String>(0),
+            ) {
+                return Ok(pid);
+            }
+        }
+    }
+    let existed = path.is_file();
+    let conn = rusqlite::Connection::open(&path).map_err(|e| format!("打开人物注册表失败: {e}"))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    if !existed {
+        // 全新 persons.db：结构必须与 python/vcr/persistence/person_store.py
+        // `_init_schema` 逐字段一致（Python 打开时会 IF NOT EXISTS，兼容即可，
+        // 但直接建齐能让首次扫描零迁移），并写入当前档 emb_model。
+        conn.execute_batch(
+            "BEGIN IMMEDIATE;
+             CREATE TABLE IF NOT EXISTS persons (
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 centroid BLOB NOT NULL,
+                 face_count INTEGER NOT NULL DEFAULT 1,
+                 created_at TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS faces (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 person_id TEXT NOT NULL,
+                 photo_path TEXT NOT NULL,
+                 bbox TEXT NOT NULL,
+                 embedding BLOB NOT NULL,
+                 created_at TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS meta (
+                 key TEXT PRIMARY KEY,
+                 value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS face_overrides (
+                 photo_path TEXT NOT NULL,
+                 bbox TEXT NOT NULL,
+                 person_id TEXT NOT NULL,
+                 created_at TEXT NOT NULL,
+                 PRIMARY KEY (photo_path, bbox));
+             CREATE INDEX IF NOT EXISTS idx_faces_person_photo ON faces(person_id, photo_path);
+             COMMIT;",
+        )
+        .map_err(|e| format!("初始化人物库失败: {e}"))?;
+        let rec = active_rec_model_name();
+        conn.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('emb_model', ?1)",
+            rusqlite::params![rec],
+        )
+        .map_err(|e| format!("登记人脸模型标记失败: {e}"))?;
+    }
+    // P 编号生成（与 Python _next_id 同口径：MAX(CAST(SUBSTR(id,2) AS INTEGER))+1）
+    let next: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(CAST(SUBSTR(id, 2) AS INTEGER)), 0) + 1 FROM persons WHERE id LIKE 'P%'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("生成人物编号失败: {e}"))?;
+    let pid = format!("P{next:03}");
+    let now = chrono_like_now();
+    conn.execute(
+        "INSERT INTO persons(id, name, centroid, face_count, created_at) VALUES(?1, ?2, ?3, 0, ?4)",
+        rusqlite::params![
+            pid,
+            final_name,
+            zero_centroid_blob(rec_model_dim(&active_rec_model_name())),
+            now
+        ],
+    )
+    .map_err(|e| format!("登记人物失败: {e}"))?;
+    Ok(pid)
+}
+
+/// 本地时间戳（persons.created_at 是 TEXT，与 Python `time.strftime` 同格式）
+fn chrono_like_now() -> String {
+    // 无 chrono 依赖：SystemTime → epoch 秒 → 粗略本地格式由 Python 侧不解析该列，
+    // 排序/展示均按 faces.created_at 语义（本占位人物无 faces 行，不会参与排序）。
+    // 这里给出 epoch 秒的十进制串，可读性够用且无需引依赖。
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("unix-{secs}")
+}
+
+/// 人物 id 是否真实存在（persons.db 有行）；库不存在 → false。
+///
+/// FEAT-118：bind_album_person_cmd 换绑校验用，防手滑把不存在的 id 写进绑定行。
+pub fn person_exists(pid: &str) -> bool {
+    let Some(conn) = open_db().ok().flatten() else {
+        return false;
+    };
+    conn.query_row(
+        "SELECT 1 FROM persons WHERE id = ?1",
+        rusqlite::params![pid],
+        |_| Ok(()),
+    )
+    .is_ok()
+}
+
+/// 人物名（persons.db 有行则取 name）；库不存在 / 无此行 → None。
+///
+/// FEAT-118：查询相册绑定时把 person_id 翻译成可展示的名字。
+pub fn person_name_of(pid: &str) -> Option<String> {
+    open_db().ok().flatten().and_then(|conn| {
+        conn.query_row(
+            "SELECT name FROM persons WHERE id = ?1",
+            rusqlite::params![pid],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+    })
+}
+
+/// 把「相册-人物绑定」规则折算进人物列表（FEAT-118，规则高于识别）。
+///
+/// `lower`：person_id → 照片数下限（调用方已把每条绑定相册折算成该相册的
+/// 照片总数——规则层承诺「整册都是这个人」，整册照片计入下限；同一人物绑
+/// 定多册时取和，识别命中更多照片时以真实计数为准，取 max）。
+///
+/// 三类处理：
+/// 1. 列表里已有该人物（有 faces 命中）：photo_count 抬到下限（max）；
+/// 2. 列表里没有（占位人物，无 faces 行）：从 persons.db 补读 name/created_at
+///    建条目，photo_count=下限、face_count=0；
+/// 3. 孤儿绑定（persons 行已删但绑定行还在）：跳过不展示，读取层兜底。
+pub fn merge_binding_entries(entries: &mut Vec<PersonEntry>, lower: &[(String, i64)]) {
+    use std::collections::BTreeMap;
+    if lower.is_empty() {
+        return;
+    }
+    let mut mins: BTreeMap<String, i64> = BTreeMap::new();
+    for (pid, n) in lower {
+        *mins.entry(pid.clone()).or_insert(0) += *n;
+    }
+    // 1) 已有人物：抬下限
+    for e in entries.iter_mut() {
+        if let Some(c) = mins.get(&e.id) {
+            if *c > e.photo_count {
+                e.photo_count = *c;
+            }
+        }
+    }
+    // 2) 占位人物补条目（孤儿绑定跳过）
+    let have: std::collections::HashSet<String> =
+        entries.iter().map(|e| e.id.clone()).collect();
+    for (pid, n) in &mins {
+        if have.contains(pid.as_str()) {
+            continue;
+        }
+        let row: Option<(String, String)> = open_db()
+            .ok()
+            .flatten()
+            .and_then(|conn| {
+                conn.query_row(
+                    "SELECT name, created_at FROM persons WHERE id = ?1",
+                    rusqlite::params![pid],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .ok()
+            });
+        let Some((name, created_at)) = row else { continue };
+        entries.push(PersonEntry {
+            id: pid.clone(),
+            name,
+            face_count: 0,
+            photo_count: *n,
+            created_at,
+        });
+    }
+}
 
 /// f32 blob（小端）→ 向量；空 / 长度非 4 的倍数 → None
 fn blob_to_vec(blob: &[u8]) -> Option<Vec<f32>> {
@@ -1311,19 +1631,34 @@ pub async fn get_person_photos(
     );
     let user_id = crate::require_user(&session)?;
     let mut paths = crate::persons::list_person_photos(&pid)?;
-    // 分页切片：放在 spawn_blocking 之前，缺图补齐的重活只落在当前页
-    let offset = offset.unwrap_or(0).min(paths.len());
-    let limit = limit.unwrap_or(300).clamp(1, 5000);
-    paths = paths.drain(offset..).take(limit).collect::<Vec<_>>();
     // 短锁取归属数据（MutexGuard 不得跨 spawn_blocking 边界，同 get_photo_thumbs 模式）
     let albums: Vec<(i64, String)> = {
         let db = state.0.lock().map_err(|e| e.to_string())?;
+        // FEAT-240：并入规则层来源（绑定人物在 photo_content_scan 里被注入的
+        // 照片）。占位人物无 faces 行，全靠这里出图；真实人物则补绑定册里
+        // 识别没命中的照片。
+        match db.list_photo_paths_by_person(&pid) {
+            Ok(extra) => {
+                paths = crate::persons::merge_person_photo_paths(paths, extra);
+            }
+            Err(e) => {
+                crate::logger::log_error(
+                    "get_person_photos",
+                    &format!("规则层照片来源查询失败 pid={pid}: {e:?}"),
+                );
+            }
+        }
         db.get_albums(user_id)
             .map_err(|e| e.to_string())?
             .into_iter()
             .map(|a| (a.id, a.path))
             .collect()
     };
+    // 分页切片：放在 spawn_blocking 之前，缺图补齐的重活只落在当前页
+    // （切片在规则层合并之后：占位人物的首页就是绑定册照片）
+    let offset = offset.unwrap_or(0).min(paths.len());
+    let limit = limit.unwrap_or(300).clamp(1, 5000);
+    paths = paths.drain(offset..).take(limit).collect::<Vec<_>>();
     let thumbs_dir = crate::thumbs_dir(&app).ok();
     // 重活（解码原图→缩放→编码→落盘）放阻塞线程执行
     let (out, generated, unresolved, gen_failed, unresolved_samples, cached_count) =
@@ -1447,15 +1782,33 @@ pub fn p_is_under(dir: &str, photo: &str) -> bool {
 
 
 /// 人物注册表：列出全部已标号人物（直读 persons.db，按脸数降序；不依赖微服务）
+///
+/// FEAT-118：把相册-人物绑定行合并进列表（规则高于识别）——占位人物
+/// face_count=0 也会出现，photo_count 至少等于「经绑定规则出现的相册数」。
 #[tauri::command]
-pub fn list_persons() -> Result<Vec<crate::persons::PersonEntry>, String> {
+pub fn list_persons(
+    state: tauri::State<crate::AppState>,
+) -> Result<Vec<crate::persons::PersonEntry>, String> {
     let _t = log_call!("list_persons", "db-direct");
-    let r = crate::persons::list_persons();
-    match &r {
-        Ok(list) => crate::logger::log_call_end_with("list_persons", _t, &format!("OK | n={}", list.len())),
-        Err(e) => crate::logger::log_call_end_with("list_persons", _t, &format!("ERR | {e}")),
+    let mut list = crate::persons::list_persons()?;
+    // 绑定规则注入：bindings 来自 photos.db，(album_id, person_id) 二元组。
+    // 占位人物照片计数 = 各绑定相册的照片总数（规则层承诺「整册都是这个人」），
+    // faces 真实命中更高时以真实值为准；孤儿绑定由 merge 内部跳过。
+    if let Ok(db) = state.0.lock() {
+        if let Ok(bindings) = db.list_album_person_bindings() {
+            if !bindings.is_empty() {
+                let mut lower: Vec<(String, i64)> = Vec::new();
+                for (aid, pid) in &bindings {
+                    if let Ok(n) = db.album_photo_count(*aid) {
+                        lower.push((pid.clone(), n));
+                    }
+                }
+                crate::persons::merge_binding_entries(&mut list, &lower);
+            }
+        }
     }
-    r
+    crate::logger::log_call_end_with("list_persons", _t, &format!("OK | n={}", list.len()));
+    Ok(list)
 }
 
 
@@ -1475,11 +1828,31 @@ pub fn list_persons_in_album(album_path: String) -> Result<Vec<crate::persons::P
 }
 
 
-/// 人物注册表：列出某人物出现的全部照片路径（直读 persons.db；供前端展示缩略图）
+/// 人物注册表：列出某人物出现的全部照片路径（供前端展示缩略图）
+///
+/// FEAT-240：faces 来源 ∪ 规则来源（绑定人物在 photo_content_scan 里被注入
+/// 的照片），与 get_person_photos 同口径 —— 占位人物无 faces 行，全靠规则层出图。
 #[tauri::command]
-pub fn list_person_photos(pid: String) -> Result<Vec<String>, String> {
+pub fn list_person_photos(
+    pid: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<Vec<String>, String> {
     let _t = log_call!("list_person_photos", &format!("pid={pid}"));
-    let r = crate::persons::list_person_photos(&pid);
+    let mut paths = crate::persons::list_person_photos(&pid)?;
+    if let Ok(db) = state.0.lock() {
+        match db.list_photo_paths_by_person(&pid) {
+            Ok(extra) => {
+                paths = crate::persons::merge_person_photo_paths(paths, extra);
+            }
+            Err(e) => {
+                crate::logger::log_error(
+                    "list_person_photos",
+                    &format!("规则层照片来源查询失败 pid={pid}: {e:?}"),
+                );
+            }
+        }
+    }
+    let r = Ok(paths);
     match &r {
         Ok(list) => crate::logger::log_call_end_with("list_person_photos", _t, &format!("OK | n={}", list.len())),
         Err(e) => crate::logger::log_call_end_with("list_person_photos", _t, &format!("ERR | {e}")),
@@ -1539,6 +1912,7 @@ pub fn merge_persons(
     target: String,
     source: String,
     app: tauri::AppHandle,
+    state: tauri::State<crate::AppState>,
     session: tauri::State<crate::SessionState>,
 ) -> Result<(), String> {
     let _t = log_call!("merge_persons", &format!("target={target} source={source}"));
@@ -1549,6 +1923,22 @@ pub fn merge_persons(
         // 否则 P 编号被后续新建复用时会拿旧头像冒充（BUG-2026-1001-001 同类）。
         if let Ok(dir) = crate::avatar::commands::avatars_dir(&app) {
             crate::avatar::remove_avatar_cache(&dir, &source);
+        }
+        // FEAT-118：绑定行换指 —— source 的相册绑定改挂到 target 后再补齐
+        // person_ids（先换指、后回填，回填内部自带 remove(source)+add(target)）
+        if let Ok(db) = state.0.lock() {
+            let moved_albums: Vec<i64> = match db.list_album_person_bindings() {
+                Ok(pairs) => pairs
+                    .into_iter()
+                    .filter(|(_, pid)| pid == &source)
+                    .map(|(aid, _)| aid)
+                    .collect(),
+                Err(_) => Vec::new(),
+            };
+            for aid in moved_albums {
+                let _ = db.bind_album_person(aid, &target);
+                let _ = db.backfill_person_ids_for_album(aid, &target, Some(&source));
+            }
         }
         // target 人脸集已变 → 签名失配，下次读取自动重裁（前端还会 force 一次）
         spawn_desc_rebuild(&app, user_id, format!("merge {source}->{target}"));
@@ -1566,6 +1956,7 @@ pub fn merge_persons(
 pub fn delete_person(
     pid: String,
     app: tauri::AppHandle,
+    state: tauri::State<crate::AppState>,
     session: tauri::State<crate::SessionState>,
 ) -> Result<(), String> {
     let _t = log_call!("delete_person", &format!("pid={pid}"));
@@ -1575,6 +1966,12 @@ pub fn delete_person(
         // 头像缓存文件已无意义，一并清理（含 .sig / .custom 伴随文件）
         if let Ok(dir) = crate::avatar::commands::avatars_dir(&app) {
             crate::avatar::remove_avatar_cache(&dir, &pid);
+        }
+        // FEAT-118：连带解绑相册（album_person_map 无外键，跨库一致性由应用层维护）
+        if let Ok(db) = state.0.lock() {
+            if let Err(e) = db.unbind_person_everywhere(&pid) {
+                crate::logger::log_call_end_with("delete_person", _t, &format!("WARN unbind | {e}"));
+            }
         }
         crate::logger::log_call_end_with("delete_person", _t, "OK");
     } else if let Err(e) = &r {
@@ -1783,14 +2180,14 @@ mod tests {
     }
 
     #[test]
-    fn test_list_persons_named_first_then_face_count() {
+    fn test_list_persons_named_first_then_photo_count() {
         // 不 mock 文件系统：函数对缺失 db 必须返回空列表而非报错
         // （persons_db_path 固定指向项目 data 目录；若本机已有 db 则验证真实读取）
         let r = list_persons();
         match r {
             Ok(list) => {
                 // 排序口径：已命名（name 非空且不等于 id）排在前面；
-                // 同一组内按 face_count 降序（id 升序兜底）。
+                // 同一组内按 photo_count（去重照片数）降序（id 升序兜底）。
                 let is_named = |p: &PersonEntry| {
                     let n = p.name.trim();
                     !n.is_empty() && n != p.id
@@ -1806,10 +2203,20 @@ mod tests {
                         seen_unnamed = true;
                     }
                     if prev_named == Some(named) {
-                        assert!(prev_count >= p.face_count, "组内应按 face_count 降序");
+                        assert!(prev_count >= p.photo_count, "组内应按 photo_count 降序");
                     }
-                    prev_count = p.face_count;
+                    prev_count = p.photo_count;
                     prev_named = Some(named);
+                }
+                // 照片数口径：必须与 list_person_photos 的去重清单一致（BUG-2026-1208-001）
+                for p in &list {
+                    let photos = list_person_photos(&p.id).unwrap_or_default();
+                    assert_eq!(
+                        p.photo_count,
+                        photos.len() as i64,
+                        "人物 {} 的 photo_count 应等于去重照片清单长度",
+                        p.id
+                    );
                 }
             }
             Err(e) => panic!("缺失/存在库都不应报错: {e}"),

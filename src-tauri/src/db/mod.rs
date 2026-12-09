@@ -187,10 +187,17 @@ pub struct AlbumSearchResult {
 pub struct CreateAlbumInput {
     /// 必填，1-100 字符（长度校验在命令层完成）
     pub name: String,
-    /// 必填，文件夹绝对路径
+    /// 必填，文件夹 absolute path
     pub path: String,
     /// 选填，最多 500 字符
     pub description: Option<String>,
+    /// FEAT-118：选填，创建时绑定的「相册人物」显示名。    ///
+    /// 该名字会在 persons.db 里登记一个「占位人物」（零质心，永远不会被
+    /// 人脸识别 match 命中——零向量 dot=0 恒为 0.0 < FACE_SIM），扫描完成
+    /// 后扫描层会把绑定人物追加到相册内容行的 person_ids 里（规则高于
+    /// 人脸识别结果），人物墙与相册人物列表都会显示该人物。
+    #[serde(default)]
+    pub bind_person_name: Option<String>,
 }
 
 /// 更新相册的输入参数
@@ -491,6 +498,22 @@ impl Database {
         let _ = self.conn.execute_batch(
             "UPDATE albums SET kind = 'normal' WHERE kind IS NULL OR kind = '';",
         );
+        // FEAT-118：相册 ↔ 人物绑定表（「导入时指定人物」规则层）
+        //   - album_id 为主键：一个相册最多绑一个人物（换绑 = 覆盖，解绑 = 删行）
+        //   - person_id 指向 persons.db 的 persons.id；persons.db 是独立 SQLite
+        //     库，跨库无外键，一致性由应用层维护（删除人物时连带解绑）
+        //   - created_at 为 unix 秒，与 photo_marks 同风格
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS album_person_map (
+                album_id   INTEGER PRIMARY KEY,
+                person_id  TEXT    NOT NULL,
+                created_at INTEGER NOT NULL
+            );",
+        )?;
+        let _ = self
+            .conn
+            .execute_batch("CREATE INDEX IF NOT EXISTS idx_album_person_map_pid ON album_person_map(person_id);");
+
         // FEAT-095：照片标记表（归档 / 隐藏）
         //   - 只打标记，不移动文件：照片仍在原相册目录，EXIF / 评分 / 人物关联全部保留
         //   - state ∈ ('archived', 'hidden')，主键 (user_id, path) 保证幂等去重
@@ -1667,6 +1690,9 @@ impl Database {
         crate::db::embedding::delete_embeddings_by_album_in_tx(tx, album_id)?;
         // v5：语义分类命中同生命周期级联清理
         crate::db::Database::delete_category_hits_in_tx(tx, album_id)?;
+        // FEAT-118：相册-人物绑定随相册删除级联清理（persons.db 侧占位人物不动：
+        // 人物墙上是否显示由读取层的绑定计数决定，见 persons.rs 绑定合并逻辑）
+        tx.execute("DELETE FROM album_person_map WHERE album_id = ?1", params![album_id])?;
         Ok(())
     }
 
