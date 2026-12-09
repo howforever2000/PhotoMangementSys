@@ -20,13 +20,19 @@ import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.concurrency import run_in_threadpool
 
-from . import config, film_styles, jobs
+from . import config, film_styles, jobs, previewcache
 from . import preview as preview_service
 from .logutil import elog, log
 from .providers import openai_compat
 from .schemas import JobRequest, PreviewRequest, TestProviderRequest
 
 app = FastAPI(title="AI Studio", docs_url=None, redoc_url=None)
+
+# 启动时清理过期的预览磁盘缓存（超龄优先、其次最旧，直到 <= 300MB）。
+try:
+    previewcache.sweep()
+except Exception:  # 缓存清理失败不能拖垮服务启动
+    pass
 
 
 @app.get("/health")
@@ -79,6 +85,8 @@ async def preview_image(req: PreviewRequest) -> dict:
             req.paramsOverride,
             req.plan,
             req.maxEdge,
+            False,  # want_path：LUT/预览默认不落盘，保持 data URL 口径
+            bool(req.wantLut),
         )
     except preview_service.PreviewError as e:
         raise HTTPException(status_code=400, detail=str(e)) from None

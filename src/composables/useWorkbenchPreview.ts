@@ -21,6 +21,8 @@ import { onUnmounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { trace } from "../utils/trace";
 import { getLru, previewCacheKey, putLru, PREVIEW_CACHE_LIMIT } from "../utils/previewCache";
+import { blobToDisplayUrl, dataUrlToBlob, revokeDisplayUrl } from "../utils/previewBlob";
+import { previewSchedulePlan, PREVIEW_MAX_EDGE } from "../utils/previewSchedule";
 import type { RunPlan } from "../types/ai";
 
 export interface PreviewRequest {
@@ -33,6 +35,12 @@ export interface PreviewRequest {
   plan?: RunPlan;
   /** 预览长边：1280（默认）或 0（= 原图分辨率） */
   maxEdge?: number;
+  /**
+   * 请求后端额外「烘焙 3D LUT」：仅当计划是**纯点运算链**（auto_grade / local_vibrance）
+   * 时生效，届时 `image` 返回**未施加点运算的基线图**，`lut` 携带可交给 GPU 的 LUT。
+   * 用于本机算子模式下的 WebGL 即时调色（拖强度只改 uniform，不回后端）。
+   */
+  wantLut?: boolean;
 }
 
 export interface PreviewResult {
@@ -44,9 +52,13 @@ export interface PreviewResult {
   /** 被摘掉的算子（云端步 / 模型未就绪） */
   dropped: string[];
   warnings: string[];
+  /** `wantLut` 且计划可 LUT 化时：33³ LUT 的 base64（RGB，C 序 r 最快） */
+  lut?: string;
+  /** LUT 边长（33） */
+  lutSize?: number;
+  /** 该计划能否走 GPU LUT 通路（false = 含邻域/模型/颗粒，须回退后端 data URL） */
+  lutEligible?: boolean;
 }
-
-const PREVIEW_MAX_EDGE = 1280;
 
 /**
  * 归一化 `maxEdge`：只把「未传」当成默认 1280。
@@ -57,13 +69,18 @@ function maxEdgeOf(req: PreviewRequest): number {
   return req.maxEdge ?? PREVIEW_MAX_EDGE;
 }
 
-const DEBOUNCE_MS = 220;
+/**
+ * 三档预览的调度决策（延迟/长边）见 `utils/previewSchedule.ts` 的 `previewSchedulePlan`：
+ *   常态只排 1280 一档；用户开「原图分辨率」时排「640 草稿 → 1280 交互 → 停手补原图」三档。
+ * 定时器本身仍在这里管理（需要与单飞 `pending` 协同）。
+ */
 /**
  * 缓存条数上限见 `utils/previewCache.PREVIEW_CACHE_LIMIT`（8 条）。
- * 每条是 1280px 的 JPEG data URL（约 340~600KB 字符串），24 条意味着 8~14MB
- * 常驻字符串、且在 JS 堆上是不可回收的大串（滑动窗口 GC 会卡）。
+ * 每条曾是 1280px 的 JPEG data URL（约 340~600KB 字符串）——大字符串在 JS 堆上
+ * 不可回收、连发时 GC 卡顿。现在**缓存只留 Blob**（二进制，约小 25% 且可被 GC），
+ * 展示用短小的 objectURL；`src` 已是 objectURL（环境不支持时回退 dataURL）。
  *
- * 「原图分辨率」开启后单条会大很多（24MP 一张的 JPEG data URL 可达数 MB），
+ * 「原图分辨率」开启后单条会大很多（24MP 一张的 JPEG 可达数 MB），
  * 8 条同时存两档最多几十 MB。这里仍然保留 8 条：LRU 会自然把另一档挤出去，
  * 而且清空代价只是多算一次预览（本机免费）。
  */
@@ -79,6 +96,7 @@ const fetchPreview = trace(
       paramsOverride: req.paramsOverride ?? null,
       plan: req.plan ?? null,
       maxEdge: maxEdgeOf(req),
+      wantLut: req.wantLut ?? false,
     }),
 );
 
@@ -95,7 +113,7 @@ function cacheKey(req: PreviewRequest): string {
 }
 
 export function useWorkbenchPreview() {
-  /** 最近一次成功的预览图（data URL）；null = 还没有 */
+  /** 最近一次成功的预览图（objectURL；环境不支持时回退为 data URL）；null = 还没有 */
   const src = ref<string | null>(null);
   /**
    * 预览图宽度（px）。`src` 是 data URL，页面拿不到尺寸，所以在这里把后端回传的
@@ -107,23 +125,37 @@ export function useWorkbenchPreview() {
   const lastMs = ref(0);
   const dropped = ref<string[]>([]);
   const error = ref("");
+  /** 最近一次可 LUT 化预览的 GPU 载荷（含基线图 + LUT）；null = 当前结果只能走后端图 */
+  const lut = ref<{ baseImage: string; lutBase64: string; lutSize: number } | null>(null);
 
-  const cache = new Map<string, string>();
+  const cache = new Map<string, Blob>();
   /** 与 `cache` 同键的宽度表：data URL 本身不带尺寸，命中缓存时靠它还原 `size` */
   const sizeCache = new Map<string, string>();
   let seq = 0;
-  let timer: ReturnType<typeof setTimeout> | null = null;
+  /** 草稿档定时器（640）；仅「原图分辨率」三档模式下存在 */
+  let draftTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 交互档定时器（1280）；三档模式下还会有一个精细档定时器 */
+  let tierTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 精细档定时器（原图分辨率）；仅用户开「原图分辨率」时存在 */
+  let fullTimer: ReturnType<typeof setTimeout> | null = null;
   /** 当前在飞的请求数（恒 ≤1）；单飞是防止拖滑杆时 Python 端堆积的关键 */
   let inflight = false;
   /** 在飞期间最多记住「最新一条」待发请求，中间的全部丢弃 */
   let pending: PreviewRequest | null = null;
 
-  function putCache(key: string, value: string): void {
-    putLru(cache, key, value, CACHE_LIMIT);
+  function putCache(key: string, blob: Blob): void {
+    putLru(cache, key, blob, CACHE_LIMIT);
   }
 
-  function readCache(key: string): string | undefined {
+  function readCache(key: string): Blob | undefined {
     return getLru(cache, key);
+  }
+
+  /** 换掉当前展示的图：先撤掉旧 objectURL 再挂新的，避免大图 URL 泄漏。 */
+  function setDisplayUrl(next: string | null): void {
+    const prev = src.value;
+    src.value = next;
+    if (prev && prev !== next) revokeDisplayUrl(prev);
   }
 
   function readCacheSize(key: string): number {
@@ -136,11 +168,13 @@ export function useWorkbenchPreview() {
     const key = cacheKey(req);
     const hit = readCache(key);
     if (hit) {
-      src.value = hit;
+      // 缓存里是 Blob：命中时现做一个 objectURL（短句柄，不是几 MB 的 base64 串）
+      setDisplayUrl(blobToDisplayUrl(hit, ""));
       // 尺寸随缓存条目一起落库：否则命中缓存后底部标注会回落到「即时预览」
       size.value = readCacheSize(key);
       previewing.value = false;
       error.value = "";
+      lut.value = null; // 缓存只存了成图，没有 LUT 载荷 → 走 <img>
       return;
     }
     inflight = true;
@@ -150,12 +184,30 @@ export function useWorkbenchPreview() {
     try {
       const res = await fetchPreview(req);
       if (mine !== seq) return; // 已经有更新的请求，丢弃这次的旧结果
-      src.value = res.image;
       size.value = res.width;
       lastMs.value = res.ms;
       dropped.value = res.dropped ?? [];
-      putCache(key, res.image);
+      // 传输层 base64 → Blob：收到 dataURL 立刻转成二进制 Blob（约小 25%、可被 GC），
+      // 展示用 objectURL，缓存也只留 Blob —— 大 base64 字符串不再在 JS 堆常驻。
+      let blob: Blob | null = null;
+      try {
+        blob = dataUrlToBlob(res.image);
+      } catch {
+        blob = null; // 极端兜底：解析失败就退回直接用 dataURL
+      }
+      if (blob) {
+        setDisplayUrl(blobToDisplayUrl(blob, res.image));
+        putCache(key, blob);
+      } else {
+        setDisplayUrl(res.image);
+      }
       putLru(sizeCache, key, String(res.width), CACHE_LIMIT);
+      // GPU 通路载荷：后端确认可 LUT 化并回传基线图 + LUT 时才挂上，否则清空走 <img>
+      const baseImage = src.value ?? res.image;
+      lut.value =
+        res.lut && res.lutSize
+          ? { baseImage, lutBase64: res.lut, lutSize: res.lutSize }
+          : null;
     } catch (e) {
       if (mine !== seq) return;
       error.value = String(e);
@@ -179,10 +231,11 @@ export function useWorkbenchPreview() {
     const key = cacheKey(req);
     const hit = readCache(key);
     if (hit) {
-      src.value = hit;
+      setDisplayUrl(blobToDisplayUrl(hit, ""));
       size.value = readCacheSize(key);
       previewing.value = false;
       error.value = "";
+      lut.value = null;
       return;
     }
     if (inflight) {
@@ -193,26 +246,56 @@ export function useWorkbenchPreview() {
     await dispatch(req);
   }
 
-  /** 防抖请求：参数变更时调它 */
+  function clearTimers(): void {
+    if (draftTimer) {
+      clearTimeout(draftTimer);
+      draftTimer = null;
+    }
+    if (tierTimer) {
+      clearTimeout(tierTimer);
+      tierTimer = null;
+    }
+    if (fullTimer) {
+      clearTimeout(fullTimer);
+      fullTimer = null;
+    }
+  }
+
+  /** 防抖请求：参数变更时调它（双档：交互期出 1280，停手补原图） */
   function schedule(req: PreviewRequest): void {
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(() => {
-      timer = null;
-      void run(req);
-    }, DEBOUNCE_MS);
+    clearTimers();
+    const plan = previewSchedulePlan(maxEdgeOf(req));
+    // 草稿档（仅原图分辨率三档模式）：最快先出 640 快速反馈
+    if (plan.draft) {
+      draftTimer = setTimeout(() => {
+        draftTimer = null;
+        void run({ ...req, maxEdge: plan.draft!.maxEdge });
+      }, plan.draft.delay);
+    }
+    tierTimer = setTimeout(() => {
+      tierTimer = null;
+      void run({ ...req, maxEdge: plan.tier.maxEdge });
+    }, plan.tier.delay);
+    if (plan.full) {
+      // 停手后才补原图：持续拖动会不断重置本定时器，故拖动期间不出 24MP。
+      fullTimer = setTimeout(() => {
+        fullTimer = null;
+        void run({ ...req, maxEdge: plan.full!.maxEdge });
+      }, plan.full.delay);
+    }
   }
 
   /** 清空当前预览（切方案 / 换图时用，避免拿旧图冒充新图） */
   function reset(): void {
-    if (timer) clearTimeout(timer);
-    timer = null;
+    clearTimers();
     pending = null;
     seq += 1;
-    src.value = null;
+    setDisplayUrl(null);
     size.value = 0;
     previewing.value = false;
     dropped.value = [];
     error.value = "";
+    lut.value = null;
   }
 
   // 页面卸载后防抖定时器仍会到点发请求（220ms 窗口），还会把 data URL 缓存留在
@@ -223,6 +306,6 @@ export function useWorkbenchPreview() {
     sizeCache.clear();
   });
 
-  return { src, size, previewing, lastMs, dropped, error, schedule, run, reset };
+  return { src, size, previewing, lastMs, dropped, error, lut, schedule, run, reset };
 }
 

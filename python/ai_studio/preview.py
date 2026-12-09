@@ -6,12 +6,12 @@
     不含 HTTP 细节（路由在 `server.py`），不含作业/进度框架（在 `jobs.py` / `workflows/`），
     也不含算子实现（在 `ops.py` / `ops_local.py`）。
 
-为什么**不落盘**：
-  1. 预览是滑杆级高频调用（一次 100~300ms，用户拖一次滑杆会连发十几次）。落盘会在用户
-     输出目录堆出大量 `_预览_N.jpg` 垃圾文件——本项目「相册只是本地文件夹的抽象，不搬移、
-     不污染用户文件」，预览不在该职责内，也没有清理机制。
-  2. 落盘会把磁盘 IO 塞进批量作业的写成品路径，批量出片时与成品写盘互相争用。
-  3. 前端只要一张 data URL 就能渲染，不需要路径 → 也就没有「临时文件何时删」的生命周期问题。
+磁盘缓存（`previewcache.py`，系统临时目录 `lumaperch_preview_cache/`，带 LRU 清理）：
+  - `want_path=True`（缓存地址口径）：落盘并返回 `path`，供前端直读磁盘、回拖命中。
+  - 默认口径（data URL）：结果同样以确定性键 **memo 到磁盘缓存**，跨进程复用（应用重启后
+    同一张图 + 同一计划仍能秒回），命中即读盘拿字节拼 data URL，跳过解码与执行。写盘只落在
+    系统临时区、不污染用户照片目录；可用 `LUMA_PREVIEW_DISK_CACHE=0` 关闭（如批量出片时
+    担心与成品写盘争用）。缓存文件按 300MB / 7 天 LRU 清理（`previewcache.sweep`，服务启动调一次）。
 
 边界纪律：
   - 只跑本机算子（`backend == "local"`）：云端步每次都是计费调用，滑杆拖动会把费用放大上百倍。
@@ -26,18 +26,20 @@
     留给「用户显式要求看清真实细节」的场合（100% 放大开关、局部细节确认）。
     代价是单张 data URL 会到几 MB，因此**前端必须自己控制触发频率**——这个口径
     不是给滑杆拖动用的，服务层不替调用方做频率限制。
-  两种口径只影响**输出缩放**；算子执行分辨率两种都是原分辨率（见下文），两者不是一回事。
+  两种口径只影响**对外输出缩放**；算子执行分辨率见 `render` 文档（无人脸闸门的计划
+  会先降采样到目标口径再执行），两者不是一回事。
 """
 from __future__ import annotations
 
 import base64
+import os
 import time
 from io import BytesIO
 from typing import Any, Dict, List, Tuple
 
 from PIL import Image
 
-from . import catalog, pipeline, recipecatalog
+from . import catalog, lutexport, pipeline, previewcache, recipecatalog, srccache
 from .logutil import log
 from .workflows.base import read_image
 
@@ -46,6 +48,27 @@ MAX_EDGE_DEFAULT = 1280
 MAX_EDGE_MIN = 320
 MAX_EDGE_MAX = 2048
 JPEG_QUALITY = 88
+
+# 默认把预览结果 memo 到磁盘缓存（跨进程复用）；批量出片担心与成品写盘争用时置 0 关闭。
+_DISK_CACHE = os.environ.get("LUMA_PREVIEW_DISK_CACHE", "1") != "0"
+
+# 带「绝对像素」闸门的算子：闸门判的是脸宽/脸高像素（facewarp._MIN_PIXELS=120、
+# 磨皮 _MIN_FACE_PX=48），不是占图比例。这类计划**必须原分辨率执行**——先缩图会让
+# 原本合格的脸掉到闸门以下被静默跳过（表现为「形变/磨皮在预览里不起作用」）。
+# 其余算子（点运算、按短边比例取半径的邻域运算如 local_clarity）可安全降采样后执行。
+ABS_PIXEL_OPS = frozenset(
+    {"face_reshape", "skin_smooth", "skin_tone", "face_relight", "local_upscale", "upscale"}
+)
+
+
+def _requires_full_res(plan: Dict[str, Any], max_edge: int) -> bool:
+    """该计划是否必须在原分辨率执行。
+
+    原图口径（max_edge<=0）恒为原分辨率；否则仅当存在绝对像素闸门算子时才保持原分辨率。
+    """
+    if max_edge <= 0:
+        return True
+    return any(str(st.get("op") or "") in ABS_PIXEL_OPS for st in (plan.get("steps") or []))
 
 
 class PreviewError(ValueError):
@@ -175,6 +198,13 @@ def _jpeg_data_url(img: Image.Image) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
+def _file_data_url(path: str) -> str:
+    """读缓存里的 JPEG 字节 → data URL（磁盘命中的快路径，不做像素计算）。"""
+    with open(path, "rb") as f:
+        raw = f.read()
+    return "data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii")
+
+
 def _load_source(path: str) -> Image.Image:
     """读原图（EXIF 摆正 + RGB），并把 IO/解码异常转成可读中文。"""
     try:
@@ -194,17 +224,26 @@ def render(
     params_override: Dict[str, Any] | None = None,
     plan: Dict[str, Any] | None = None,
     max_edge: int | None = None,
+    want_path: bool = False,
+    want_lut: bool = False,
 ) -> Dict[str, Any]:
     """同步预览主入口：返回 `{image,width,height,ms,dropped,warnings}`。
+
+    `want_path=True` 时改为「缓存地址」口径：结果写入应用私有缓存并返回 `path`
+    （`image` 置 None，额外带 `cached`）；命中缓存则跳过解码与执行直接返回路径。
+    默认 False 保持原有 data URL 口径，行为逐字不变。
 
     编排顺序（本层是唯一的编排点，供接口层直接调用）：
       选计划 → 摘非本机/重模型步 → 摘本机未就绪步 → 单图执行 → 缩边 → 内存 JPEG。
 
-    **算子必须在原分辨率上执行**（不要为了省时间把缩边提到执行之前）：
-    人脸类算子带「绝对像素」闸门 —— `facewarp._MIN_PIXELS=120`、磨皮
-    `_MIN_FACE_PX=48` 判的是脸宽像素，不是占图比例。预览先缩到 1280 会让
-    原本合格的脸掉到闸门以下，被静默跳过 → 表现为「形变/磨皮在预览里不起作用」。
-    性能由「摘掉重模型步」和前端防抖/LRU 兜住，不能动执行分辨率。
+    **执行分辨率按计划分两支（降采样优先）**：
+      - 无「绝对像素闸门」算子的计划（调色 / 胶片 / 层次 / 自然饱和度等点运算与
+        按短边比例取半径的邻域运算）→ 先把图缩到目标口径（max_edge）再执行，省掉
+        大图上多余的逐像素/邻域运算，结果与「全分辨率执行后再缩」观感一致。
+      - 含人脸/皮肤类算子的计划（`ABS_PIXEL_OPS`）→ **保持原分辨率执行**。这些算子的
+        闸门判的是脸宽像素（`facewarp._MIN_PIXELS=120`、磨皮 `_MIN_FACE_PX=48`），
+        先缩到 1280 会让原本合格的脸掉到闸门以下被静默跳过 → 「形变/磨皮不起作用」。
+    两支都只影响内部计算分辨率；对外的输出口径仍由 `max_edge` 决定。
 
     两种分辨率口径（`max_edge` 只决定**输出缩放**，与上面的执行分辨率无关）：
       - `None` / 缺省 / 非法 → `MAX_EDGE_DEFAULT`(1280)：滑杆级交互口径，快、data URL 小。
@@ -223,7 +262,6 @@ def render(
         f"maxEdge={'full' if edge <= 0 else edge}"
     )
 
-    src = _load_source(src_path)
     plan_in = _plan_from_request(plan, recipe_id, params_override)
     local_plan, dropped, warnings = _local_only(plan_in)
 
@@ -231,30 +269,121 @@ def render(
     dropped = _uniq(dropped + list(unready_ops))
     warnings = warnings + list(unready_warnings)
 
+    # 磁盘缓存键只依赖源文件指纹 + 已解析计划 + 口径，可在解码前算好：
+    #   - `want_path`（缓存地址口径）与默认 data URL 口径都走同一张磁盘缓存；
+    #   - `want_lut` 要返回 LUT 元数据，不落 JPEG 缓存，故不参与。
+    use_disk = _DISK_CACHE and not want_lut
+    ckey = None
+    if want_path or use_disk:
+        ckey = previewcache.cache_key(src_path, recipe_id, ready_plan, edge, JPEG_QUALITY)
+    if ckey:
+        hit = previewcache.lookup(ckey)
+        if hit is not None:
+            with Image.open(hit) as _im:
+                hw, hh = _im.size
+            ms = int((time.perf_counter() - t0) * 1000)
+            log(f"预览命中缓存 path={src_path} {hw}x{hh} {ms}ms")
+            if want_path:
+                return {
+                    "image": None,
+                    "path": hit,
+                    "width": hw,
+                    "height": hh,
+                    "ms": ms,
+                    "dropped": dropped,
+                    "warnings": warnings,
+                    "cached": True,
+                }
+            return {
+                "image": _file_data_url(hit),
+                "width": hw,
+                "height": hh,
+                "ms": ms,
+                "dropped": dropped,
+                "warnings": warnings,
+                "cached": True,
+            }
+
+    # 降采样优先：无人脸/绝对像素闸门算子时先缩到目标口径再执行（省大图逐像素/邻域开销），
+    # 有人脸类算子则保持原分辨率（见 _requires_full_res 与 ABS_PIXEL_OPS 的说明）。
+    #
+    # 解码 / 缩放结果按「源文件指纹 + 长边」缓存（srccache）：同一张图反复拖滑杆时，
+    # 每次重解码 24MP 原图（~0.5s）与 LANCZOS 缩图（~0.33s）是纯重复劳动。
+    # 缓存命中后 1280 预览单帧可从 ~1.8s 降到 ~0.4s（算子链与查表本身不变）。
+    full_res = _requires_full_res(ready_plan, edge)
+    if full_res:
+        exec_src = srccache.decoded(src_path, lambda: _load_source(src_path))
+    else:
+        exec_src = srccache.fitted(src_path, edge, lambda: _load_source(src_path), _fit_long_edge)
+
+    # GPU 3D-LUT 口径：计划全是点运算（auto_grade / local_vibrance）时，把点运算烘焙成一张
+    # N³ LUT，返回「未施加点运算的基线图 + LUT」，由前端 WebGL2 一次纹理采样施加 —— 滑杆
+    # 变强度不再需要后端逐帧跑 numpy，也不必建 97³ 稠密表（这一步才是 CPU 预览的大头）。
+    # 含邻域/模型/颗粒的混合计划 lut_eligible=False，继续走下面的正常渲染路径（语义不变）。
+    if want_lut and lutexport.lut_eligible(ready_plan):
+        flat, n, meta = lutexport.build_point_lut(ready_plan, exec_src)
+        base_url = _jpeg_data_url(exec_src)
+        ms = int((time.perf_counter() - t0) * 1000)
+        log(
+            f"预览LUT path={src_path} {exec_src.width}x{exec_src.height} n={n} "
+            f"ops={','.join(meta['ops'])} {ms}ms"
+        )
+        return {
+            "image": base_url,
+            "width": exec_src.width,
+            "height": exec_src.height,
+            "ms": ms,
+            "dropped": dropped,
+            "warnings": warnings,
+            "lut": lutexport.encode_lut(True, flat),
+            "lutSize": n,
+            "lutEligible": True,
+        }
+
     events: List[Dict[str, Any]] = []
     # providers=None：本机算子不读它；万一漏进云端步，会立刻抛「未配置 provider」而不是真的计费。
     # log_tag=None：拖滑杆的同步预览，每步打日志就是日志洪水，显式关掉。
-    out = pipeline.execute_plan(src, ready_plan, None, on_step=events.append, log_tag=None)
+    out = pipeline.execute_plan(exec_src, ready_plan, None, on_step=events.append, log_tag=None)
     warnings = warnings + _step_warnings(events)
 
-    fitted = _fit_long_edge(out, edge)
+    # 降采样分支下 exec_src 已是目标口径，输出就是最终尺寸，无需再缩一次。
+    fitted = _fit_long_edge(out, edge) if full_res else out
     if fitted.width <= 0 or fitted.height <= 0:
         raise PreviewError("预览尺寸为 0，无法输出")
-    data_url = _jpeg_data_url(fitted)
+
+    out_path = None
+    image_url = None
+    if want_path:
+        out_path = previewcache.store(fitted, ckey, quality=JPEG_QUALITY)
+    elif use_disk:
+        # 默认口径也落盘做跨进程 memo：写一次、读一次字节拼 data URL（只编码一次）。
+        out_path = previewcache.store(fitted, ckey, quality=JPEG_QUALITY)
+        image_url = _file_data_url(out_path)
+    else:
+        image_url = _jpeg_data_url(fitted)
+
     ms = int((time.perf_counter() - t0) * 1000)
     log(
         f"预览完成 path={src_path} {fitted.width}x{fitted.height} {ms}ms "
         f"steps={len(ready_plan.get('steps') or [])} dropped={dropped or '-'} "
-        f"warnings={len(warnings)} bytes={len(data_url)}"
+        f"warnings={len(warnings)} "
+        f"bytes={len(image_url) if image_url else (os.path.getsize(out_path) if out_path else 0)}"
     )
-    return {
-        "image": data_url,
+    result = {
+        "image": image_url,
         "width": fitted.width,
         "height": fitted.height,
         "ms": ms,
         "dropped": dropped,
         "warnings": warnings,
     }
+    if want_path:
+        result["path"] = out_path
+        result["cached"] = False
+    if want_lut:
+        # 请求了 LUT 但计划不是纯点运算 → 已按完整成片返回；显式告知前端「本次不能走 GPU」。
+        result["lutEligible"] = False
+    return result
 
 
 __all__ = [

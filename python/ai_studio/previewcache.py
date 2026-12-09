@@ -1,0 +1,117 @@
+"""预览结果的磁盘缓存（「缓存地址」口径，FEAT-152 延伸）。
+
+职责（只做一件事）：把一张已渲染的预览 JPEG 以一个**确定性键**原子落到应用私有缓存目录，
+并按需查回路径；同时提供容量/时限清理。不参与像素计算、不认识计划结构、不碰 HTTP。
+
+为什么单独成文件：
+  - 预览主流程（`preview.py`）只负责「选计划 → 执行 → 输出」；落盘是另一件事，
+    混进去会让 preview.py 同时承担「计算」和「IO 生命周期」，违反单文件单职责。
+  - 缓存目录用系统临时目录下 `lumaperch_preview_cache/`：本项目纪律是「不搬移、不污染
+    用户照片目录」，预览缓存属于派生数据，放系统临时区 + LRU 清理最干净。
+
+键 = 源文件路径 + mtime_ns/size + recipeId + 已解析计划 + 输出口径 + 质量。
+源文件被改/换（mtime 或大小变）→ 键变 → 自然失效，无需手动删。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import tempfile
+import time
+from typing import Any, Dict, Optional
+
+from PIL import Image
+
+_DEFAULT_DIRNAME = "lumaperch_preview_cache"
+DEFAULT_MAX_BYTES = 300 * 1024 * 1024
+DEFAULT_MAX_AGE_S = 7 * 24 * 3600
+
+
+def cache_dir() -> str:
+    """缓存根目录（可用 LUMA_PREVIEW_CACHE_DIR 覆盖，便于测试）。不存在则创建。"""
+    d = os.environ.get("LUMA_PREVIEW_CACHE_DIR") or os.path.join(
+        tempfile.gettempdir(), _DEFAULT_DIRNAME
+    )
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def cache_key(
+    src_path: str,
+    recipe_id: Optional[str],
+    plan: Dict[str, Any],
+    max_edge: int,
+    quality: int = 88,
+) -> str:
+    """确定性缓存键。源文件指纹取不到时退化为 '0:0'（此时必然 miss，不会拿旧图冒充新图）。"""
+    try:
+        st = os.stat(src_path)
+        stamp = f"{st.st_mtime_ns}:{st.st_size}"
+    except OSError:
+        stamp = "0:0"
+    payload = json.dumps(
+        {
+            "p": os.path.abspath(src_path),
+            "s": stamp,
+            "r": recipe_id or "",
+            "plan": plan,
+            "e": int(max_edge),
+            "q": int(quality),
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        default=str,
+    )
+    return hashlib.sha1(payload.encode("utf-8")).hexdigest()
+
+
+def lookup(key: str) -> Optional[str]:
+    """命中返回缓存文件绝对路径；未命中/文件为空返回 None。"""
+    p = os.path.join(cache_dir(), key + ".jpg")
+    try:
+        return p if os.path.isfile(p) and os.path.getsize(p) > 0 else None
+    except OSError:
+        return None
+
+
+def store(img: Image.Image, key: str, quality: int = 88) -> str:
+    """原子写入：先写 .tmp 再 os.replace，避免并发读到半截文件。返回最终路径。"""
+    d = cache_dir()
+    final = os.path.join(d, key + ".jpg")
+    tmp = final + ".tmp"
+    img.convert("RGB").save(tmp, "JPEG", quality=quality)
+    os.replace(tmp, final)
+    return final
+
+
+def sweep(max_bytes: int = DEFAULT_MAX_BYTES, max_age_s: int = DEFAULT_MAX_AGE_S) -> int:
+    """按「超龄优先、其次最旧」清理，直到总量 <= max_bytes。返回删除个数。启动时调一次即可。"""
+    d = cache_dir()
+    now = time.time()
+    entries = []
+    for name in os.listdir(d):
+        if not name.endswith(".jpg"):
+            continue
+        fp = os.path.join(d, name)
+        try:
+            st = os.stat(fp)
+        except OSError:
+            continue
+        entries.append((st.st_mtime, st.st_size, fp))
+    removed = 0
+    total = sum(e[1] for e in entries)
+    for mtime, size, fp in sorted(entries):  # 最旧在前
+        if total <= max_bytes and (now - mtime) <= max_age_s:
+            continue
+        try:
+            os.remove(fp)
+            total -= size
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+__all__ = ["cache_dir", "cache_key", "lookup", "store", "sweep",
+           "DEFAULT_MAX_BYTES", "DEFAULT_MAX_AGE_S"]
