@@ -72,6 +72,13 @@ class PersonStore:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(faces)")}
             if "kps" not in cols:
                 conn.execute("ALTER TABLE faces ADD COLUMN kps TEXT")
+            # BUG-2026-1208-001：按人物统计「去重照片数」要走 (person_id, photo_path)，
+            # 没有索引时每次统计都是 faces 全表扫描（人脸库可达十万行级）。
+            # 幂等创建，历史库下次启动自动补上。
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_faces_person_photo "
+                "ON faces(person_id, photo_path)"
+            )
             conn.execute(
                 """CREATE TABLE IF NOT EXISTS meta (
                     key TEXT PRIMARY KEY,
@@ -348,9 +355,20 @@ class PersonStore:
 
     # ------------------------------------------------------------------
     def list_persons(self) -> list[dict]:
+        """列出全部人物。
+
+        `face_count` 是**脸数**（faces 行数）；`photo_count` 是**去重照片数**
+        （同一人出现在同一张照片的多张脸上只算一张）。两者语义不同，
+        展示「N 张照片」必须用 photo_count（BUG-2026-1208-001）。
+        """
         with self._conn() as conn:
             rows = conn.execute(
-                "SELECT id, name, face_count, created_at FROM persons ORDER BY id"
+                "SELECT p.id, p.name, p.face_count, p.created_at, "
+                "COALESCE(f.cnt, 0) AS photo_count "
+                "FROM persons p "
+                "LEFT JOIN (SELECT person_id, COUNT(DISTINCT photo_path) AS cnt "
+                "           FROM faces GROUP BY person_id) f ON f.person_id = p.id "
+                "ORDER BY p.id"
             ).fetchall()
         return [dict(r) for r in rows]
 

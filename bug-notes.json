@@ -7809,7 +7809,48 @@
       "lesson": "后台任务的「结果」不等于「计数」：收尾函数只接计数时，完整结果列表必须在同一条路径上落进任务状态（或显式持久化），否则前端回读通道拿到的永远是重建数据；回读通道与产出通道数据口径不一致（scan_test_photos 无 place）是这类「跑完却没结果」缺陷的典型形态",
       "created_at": "2026-12-05T23:25:00+08:00",
       "fixed_at": "2026-12-05T23:25:00+08:00"
+    },
+    {
+      "id": "BUG-2026-1208-001",
+      "title": "人物墙显示的「张照片数」是脸数不是照片数：P027 显示 66 张实际 12 张",
+      "status": "fixed",
+      "severity": "high",
+      "symptom": "人物墙上每个头像下方显示「N 张照片」，与人物详情页照片清单对不上；实测 28 个人物全部偏大（P027 显示 66 张/实际 12 张，P023 显示 24 张/实际 8 张，P003 显示 13 张/实际 3 张）；全库 faces 行数合计 185，但去重后(person,photo)组合只有 50",
+      "root_cause": "persons.face_count 语义是「脸数」（faces 表行数）：Python PersonStore.register 每张脸 +1、Rust recompute_person 按 faces 行数写回、merge_persons 按脸数加权求质心；人物墙却把这个字段当「张照片」渲染（PersonGallery.vue 卡片与 title），而详情页总数来自 list_person_photos（SELECT DISTINCT photo_path），两处口径不同——一张照片里有多张脸就被重复计数。同一字段还在 list_persons（全局=脸数）与 list_persons_in_album（相册内=去重照片数）之间被重载，两种含义混用",
+      "fix": "①Rust PersonEntry 新增 photo_count 字段表示去重照片数，list_persons 改为 LEFT JOIN 派生表（SELECT person_id, COUNT(DISTINCT photo_path) FROM faces GROUP BY person_id）一次聚合取全员照片数，排序改为「已命名前置 + photo_count 降序 + id 升序」；②list_persons_in_album 同时输出 photo_count（相册内去重照片数）与 face_count（相册内脸行数），排序按 photo_count；③Python person_store.list_persons 同步返回 photo_count，_init_schema 补 faces(person_id, photo_path) 索引；④前端 PersonInfo 增 photo_count，人物墙/近期人物/概览 top 人物/删除改挂候选统一改用 photo_count 显示「张照片」，合并弹窗等「张脸」语义处保留 face_count",
+      "related_files": [
+        "src-tauri/src/persons.rs",
+        "python/vcr/persistence/person_store.py",
+        "python/vcr/schemas.py",
+        "src/components/PersonGallery.vue",
+        "src/components/PhotoDeleteDialog.vue",
+        "src/components/OverviewPane.vue",
+        "src/views/Memories.vue",
+        "src/types/photo.ts"
+      ],
+      "log_hint": "无运行日志：偏差全部来自字段语义错配（计数静态错），只能在数据层用「faces 行数 vs COUNT(DISTINCT photo_path)」对比暴露；验证入口=sqlite3 直接对 persons.db 跑两条计数做差",
+      "lesson": "「计数」字段必须先钉死单位再复用：同一列名在不同查询里承载不同单位（脸数/照片数）比写错算法更隐蔽——界面越界不报错，只是数字一直不对；口径统一的做法是让所有读方都从同一聚合口径取数（派生表一次 COUNT(DISTINCT)），并让展示方显式区分字段名（face_count=脸、photo_count=照片）；新增聚合计数前先在真实库上核对「行数 vs 去重数」的差，本例差 3.7 倍正是缺陷信号",
+      "created_at": "2026-12-08T11:05:00+08:00",
+      "fixed_at": "2026-12-08T11:05:00+08:00"
+    },
+    {
+      "id": "BUG-2026-1208-002",
+      "title": "绑定人物点击后显示 0 张照片：人物照片查询只走 faces 表，规则层来源未并入",
+      "status": "fixed",
+      "severity": "high",
+      "symptom": "相册绑定人物 test(P029) 后，人物墙卡片显示 58 张（折算自绑定相册照片总数），点进详情却显示没有照片；占位人物（零质心、从未被识别命中）点进去永远为空，绑定规则形同虚设",
+      "root_cause": "get_person_photos 与 list_person_photos 命令都只调 persons::list_person_photos（SELECT DISTINCT photo_path FROM faces WHERE person_id=?）——占位人物没有任何 faces 行，查询恒为空。而卡片 58 张来自 list_persons 的 merge_binding_entries 折算（album_person_map × 相册照片总数）：列表层已感知规则层、详情层没有，两层口径不一致。photo_content_scan.person_ids 里其实已回填好 P029，只是详情查询没人去读",
+      "fix": "①db/content.rs 新增 list_photo_paths_by_person（SELECT path FROM photo_content_scan WHERE person_ids LIKE '%\"pid\"%'，带引号匹配 JSON 数组元素，防 P02 子串误命中 P029）；②persons.rs 新增 merge_person_photo_paths（faces 在前保持时间序 + 规则补集追加，保序去重）；③get_person_photos 在 albums 短锁块内并入规则层来源、分页切片移到合并之后；④list_person_photos 命令补 state 参数同样并入。cargo check 通过（无新警告）",
+      "related_files": [
+        "src-tauri/src/db/content.rs",
+        "src-tauri/src/persons.rs",
+        "src/components/PersonGallery.vue"
+      ],
+      "log_hint": "get_person_photos 日志 END 行 n= 应等于绑定相册照片数；规则层查询失败会打 log_error",
+      "lesson": "列表计数与详情清单必须同口径取数：任何「规则/绑定/映射层」写入的数据（album_person_map、person_ids 回填）都要接入全部读通道，只查原始事实表（faces）的详情查询对规则产生的数据恒为空；带引号 LIKE（'%\"P029\"%'）是 JSON 数组文本列做元素精确匹配的最低成本做法，裸 LIKE 子串会跨编号误命中",
+      "created_at": "2026-12-08T14:20:00+08:00",
+      "fixed_at": "2026-12-08T14:20:00+08:00"
     }
   ],
-  "updated": "2026-12-05T23:25:00+08:00"
+  "updated": "2026-12-08T14:20:00+08:00"
 }

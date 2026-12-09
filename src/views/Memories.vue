@@ -201,8 +201,10 @@ async function loadThumbs(items: ContentSearchHit[]) {
 }
 
 /* -------------------- 近期人物（FEAT-046：真实头像 + 点击跳转） -------------------- */
-/** 展示前 8 位；pid → 头像 asset URL（获取失败无键，回退首字占位） */
-const topPersons = computed(() => persons.value.slice(0, 8));
+/** 展示前 8 位（按去重照片数降序，与副标题「出现次数 top 8」一致）；pid → 头像 asset URL（获取失败无键，回退首字占位） */
+const topPersons = computed(() =>
+  [...persons.value].sort((a, b) => b.photo_count - a.photo_count).slice(0, 8),
+);
 const personAvatarMap = ref<Record<string, string>>({});
 
 async function loadPersonAvatars() {
@@ -445,7 +447,7 @@ function goAlbumFromLightbox(albumId: number) {
     <section v-if="persons.length" class="mem-section">
       <header class="mem-section-head">
         <h2>近期人物</h2>
-        <span class="mem-section-sub">出现次数 top 8</span>
+        <span class="mem-section-sub">照片数 top 8</span>
       </header>
       <div class="mem-person-row">
         <div
@@ -464,7 +466,7 @@ function goAlbumFromLightbox(albumId: number) {
             <div v-else class="mem-person-fb">{{ p.name.slice(0, 1) }}</div>
           </div>
           <div class="mem-person-name">{{ p.name }}</div>
-          <div class="mem-person-count">{{ p.face_count }} 次</div>
+          <div class="mem-person-count">{{ p.photo_count }} 张照片</div>
         </div>
       </div>
     </section>

@@ -2,7 +2,7 @@
 /**
  * 人物画廊 —— 智慧相册「人物」分类的展示组件
  *
- * 数据源：persons.db 直读（list_persons，按脸数降序）；头像本地裁剪缓存。
+ * 数据源：persons.db 直读（list_persons，按照片数降序）；头像本地裁剪缓存。
  * 支持：行内重命名 / 合并到其他人物（二次确认）。
  * 人物注册表/人物浏览的唯一入口（相册页扫描面板已不再展示注册表）。
  */
@@ -444,11 +444,11 @@ const personLabel = computed(() => {
   return p ? displayName(p) : "该人物";
 });
 
-/** 可改挂的候选人物（排除当前人物，按张数降序由后端保证） */
+/** 可改挂的候选人物（排除当前人物，按照片数降序由后端保证） */
 const reassignCandidates = computed(() =>
   persons.value
     .filter((p) => p.id !== viewingPerson.value?.id)
-    .map((p) => ({ id: p.id, name: displayName(p), face_count: p.face_count })),
+    .map((p) => ({ id: p.id, name: displayName(p), photo_count: p.photo_count })),
 );
 
 function enterSelectMode() {
@@ -819,7 +819,7 @@ const vFocus: Directive<HTMLElement> = {
     <!-- ============ 视图 1：人物列表（FEAT-200：点击人物 → 全页二级视图，不再是弹窗） ============ -->
     <template v-if="!viewingPerson">
     <div class="pg-toolbar">
-      <span class="pg-summary" v-if="!loading && !loadError">共 {{ persons.length }} 位人物（按出现次数排序）</span>
+      <span class="pg-summary" v-if="!loading && !loadError">共 {{ persons.length }} 位人物（按照片数排序）</span>
       <button
         class="mini-btn danger pg-rebuild-btn"
         :disabled="rebuilding"
@@ -853,7 +853,7 @@ const vFocus: Directive<HTMLElement> = {
         v-for="p in persons"
         :key="p.id"
         class="person-card"
-        :title="`${displayName(p)}（${p.id}）· ${p.face_count} 张照片`"
+        :title="`${displayName(p)}（${p.id}）· ${p.photo_count} 张照片`"
       >
         <div
           class="pc-cover"
@@ -887,7 +887,7 @@ const vFocus: Directive<HTMLElement> = {
               <div class="pc-meta">
                 <span class="mono pc-id">{{ p.id }}</span>
                 <span class="pc-dot">·</span>
-                {{ p.face_count }} 张照片
+                {{ p.photo_count }} 张照片
               </div>
             </template>
           </div>

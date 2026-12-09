@@ -47,7 +47,8 @@ class ClassifyBatchRequest(BaseModel):
 class PersonInfo(BaseModel):
     id: str
     name: str
-    face_count: int
+    face_count: int      # 脸数（faces 行数）
+    photo_count: int = 0  # 去重照片数（展示「N 张照片」用这个）
     created_at: str
 
 
