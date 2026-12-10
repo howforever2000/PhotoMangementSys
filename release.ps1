@@ -1,4 +1,4 @@
-﻿# ============================================================================
+# ============================================================================
 # PhotoManagementSys 发布打包脚本（Windows）
 #
 # 流程：
@@ -194,7 +194,20 @@ if (-not $setup) {
     if (-not $sevenZip) {
         Write-Host "    ⚠ 未装 7-Zip，无法解包自检。请人工确认 $($setup.Name) 内含 vcr\models\*.onnx" -ForegroundColor Yellow
     } else {
-        $listing = (& $sevenZip l $setup) -join "`n"
+        # 必须传 .FullName 字符串，不能直接传 FileInfo 对象：
+        # Windows PowerShell 5.1（本脚本就是用它跑的）把对象传给原生 exe 时按
+        # .ToString() 展开，FileInfo 只给出**文件名**，于是 7z 在 cwd 里找不到包、
+        # 以 exit=2 失败、stdout 只剩一行 ERROR —— $listing 变短，下面每个资源都
+        # 判成缺失，自检把**正确打好的包**报成「缺少全部资源」（2026-12-09 实测）。
+        # 失败时输出是空的，而 foreach 一个都匹配不上，正是最能骗人的那种"验证"。
+        $listing = (& $sevenZip l "$($setup.FullName)" 2>&1) -join "`n"
+        if ($LASTEXITCODE -ne 0 -or $listing -notmatch 'Type = Nsis') {
+            throw @"
+7-Zip 无法读取安装包（exit=$LASTEXITCODE），自检**没有真正执行**，不能当成通过：
+  $($setup.FullName)
+请人工核对包内是否含 vcr\models\*.onnx 与 ai\ai-server.exe。
+"@
+        }
         $missing = @()
         foreach ($rel in $expectTargets) {
             $want = $rel -replace '/', '\'

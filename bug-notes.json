@@ -7850,7 +7850,23 @@
       "lesson": "列表计数与详情清单必须同口径取数：任何「规则/绑定/映射层」写入的数据（album_person_map、person_ids 回填）都要接入全部读通道，只查原始事实表（faces）的详情查询对规则产生的数据恒为空；带引号 LIKE（'%\"P029\"%'）是 JSON 数组文本列做元素精确匹配的最低成本做法，裸 LIKE 子串会跨编号误命中",
       "created_at": "2026-12-08T14:20:00+08:00",
       "fixed_at": "2026-12-08T14:20:00+08:00"
+    },
+    {
+      "id": "BUG-2026-1209-001",
+      "title": "release.ps1 产物自检把正确安装包误判为「缺少全部资源」：FileInfo 传给 7z 只传了文件名",
+      "status": "fixed",
+      "severity": "high",
+      "symptom": "v5.5.0 打包时 tauri build 成功产出 NSIS（1016.9MB）与 MSI（1029.3MB），第 5 步自检却报「安装包缺少以下资源：ai\\ai-server.exe, vcr\\vcr-server.exe, vcr\\models\\*.onnx…」共 11 项全缺，脚本以非 0 退出，看起来像是用错 --config 打出了无模型包。实际用 7z 手工列包，11 项资源（含本轮 20:36/20:37 重建的两个微服务）全在包里。",
+      "root_cause": "release.ps1 用 `& $sevenZip l $setup` 把 Get-ChildItem 得到的 FileInfo 对象直接传给 7z.exe。Windows PowerShell 5.1（release.ps1 正是用它执行）给原生 exe 传对象时按 .ToString() 展开，FileInfo.ToString() 只返回**文件名**不带目录，于是 7z 在当前工作目录找不到该文件、以 exit=2 失败，stdout 只剩一行 ERROR。$listing 因此只有几百字符且不含任何资源名，下面 foreach 里每一项都匹配不上 → 全判缺失。同一脚本在 pwsh 7 下正常（pwsh 会传 FullName），所以本地一键复核时不易复现。",
+      "fix": "①改为显式传字符串 `& $sevenZip l \"$($setup.FullName)\"`；②加一道「自检真的跑起来了没有」的前置断言：`if ($LASTEXITCODE -ne 0 -or $listing -notmatch 'Type = Nsis') { throw \"7-Zip 无法读取安装包（exit=…），自检没有真正执行，不能当成通过\" }` —— 空列表再也不会被当成「全都缺」，也不会被当成「全都对」。",
+      "related_files": [
+        "release.ps1"
+      ],
+      "log_hint": "运行 release.ps1 第 5 步；正常应打印「自检通过：11 项资源全部命中」。若 7z 读不到包，现在会明确报 exit 码而不是罗列一堆假缺失。",
+      "lesson": "「验证脚本失败」和「产物真的错」必须能区分开：断言里只要出现「遍历期望项、逐项判缺失」，就必须先确认取证动作本身成功（退出码 + 输出形状），否则空结果会被读成「全部不符」。另外 PowerShell 5.1 与 7 给原生 exe 传对象的展开规则不同（FileInfo→文件名 vs FullName），跨版本脚本一律显式传字符串。",
+      "created_at": "2026-12-09T21:25:00+08:00",
+      "fixed_at": "2026-12-09T21:25:00+08:00"
     }
   ],
-  "updated": "2026-12-08T14:20:00+08:00"
+  "updated": "2026-12-09T13:25:00.000Z"
 }
