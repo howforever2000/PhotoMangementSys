@@ -10027,6 +10027,68 @@
       ],
       "created_at": "2026-12-10T19:05:00+08:00",
       "updated_at": "2026-12-10T19:05:00+08:00"
+    },
+    {
+      "id": "FEAT-245",
+      "name": "创意工坊两侧栏收纳：可折叠窄轨 + 专注模式 + 折叠状态跨会话记忆（参考 Lightroom）",
+      "module": "src/utils/railLayout.ts、src/utils/railLayout.test.ts、src/components/ui/RailChevron.vue、src/components/ui/RailCollapseButton.vue、src/components/ui/RailStub.vue、src/stores/workbench.ts、src/stores/workshopUi.ts、src/views/AiWorkbench.vue、src/views/Workshop.vue",
+      "status": "done",
+      "purpose": "用户反馈「创意工坊布局不太美观，两边功能栏占比太大太宽」，要求两侧栏可折叠，参考 Lightroom 布局。实测 1280 默认窗口下工作台左 208 + 右 336 = 544px（占屏 42%），中间对比图只剩 672；落地页左导航固定 176px 且完全不可折叠。目标：把宽度还给画布，同时让收纳状态成为可记住的工作空间形状，而不是每次进来重复操作。",
+      "implementation": {
+        "宽度唯一真相点": "新增 src/utils/railLayout.ts 的 RAIL_WIDTHS / WORKSHOP_NAV_WIDTHS：工作台左 208→200、右 336→312、窄轨 34；落地页导航 176→168、收起 40。视图与 CSS 都读常量或由常量派生的 CSS 变量，不在模板里手写像素（那正是宽度在三个文件里各写一遍然后漂移的成因）。左栏取 200 而非更窄：.sel-actions 四个小按钮要留在同一行（208 是 FEAT-183 实测的临界值）。",
+        "折叠持久化": "utils/railLayout.ts 纯函数层：loadRailLayout / saveRailLayout / clearRailLayout / normalizeRailLayout，键 pm-rail-layout，带 v=1。写入是**读-改-写**（两页各 toggle 自己那一格，整份覆盖会让后写的把先写的抹回默认）；坏 JSON / 版本不符 / 非布尔字段一律逐字段回默认；无 localStorage / 配额满静默降级。7 条单测钉死这五条不变量。",
+        "窄轨取代 40px 灰条": "原来收起后只剩一个 22px 的 « 按钮 + 40px 空槽，读起来像没画完的留白，且那 22px 是唯一可点处。新增 RailStub（整条窄轨既是展开落点又是说明）与 RailCollapseButton（22px 图标按钮）+ RailChevron（两处共用的双箭头 SVG，不用 « 字形：字形粗细与基线由字体决定，11px 下宽度会漂）。RailStub 不撑满整列高度（撑满会得到 34px × 数百 px 的空框，是同一个缺陷的另一种写法），高度随内容、min-height 44px 保底可点，align-self:flex-start 贴顶。",
+        "专注模式（对应 LR 的 Tab 隐藏面板）": "workbench store 新增 focusMode 字段 + leftHidden/rightHidden getter（= focusMode || 对应 collapsed；视图只读 getter，不自己 OR，否则某处漏了就会在专注态露出本该消失的侧栏）。专注态不落盘 —— 它是一次性临时动作，记了会导致「下次打开两栏都不见了，以为坏了」。还原的是**进入专注前的收纳形状**而非「都展开」：因此不能靠把两个 collapsed 都置 true 实现，否则原状态丢失。",
+        "快捷键选 F 而不是 Tab": "浏览器里 Tab 是键盘导航主干，劫持它等于把只用键盘的用户关在门外（LR 用 Tab 是因为它是桌面原生应用）。F 的守卫缺一不可：带修饰键不触发、焦点在 input/textarea/select/contenteditable 不触发、存在 [aria-modal=true] 弹窗时不触发 —— 否则在提示词里敲一个 f 就会把侧栏全收起来。",
+        "入口层编排": "专注按钮放面包屑右侧（.focus-toggle，带 kbd 提示），不放中栏选区条：那是「这次选了几张」那一行，混进一个改变整个工作区形状的开关会让读者以为它只作用于本次选区。落地页收起时展开成**图标轨**（图标仍可点，换工具不必先展开）：收起是为了把宽度还给工作区，不是禁用导航。",
+        "落地页宽度用 CSS 变量下发": "grid-template-columns 写成 var(--ws-nav-w, 168px)，由页面按收起/展开改这个变量。**不能**写 inline grid-template-columns：inline 会压过 900px 窄窗那条「折成单栏」的媒体查询，导致窄窗下仍被强行分成两栏（已由 _verify_rail.cjs 的 860px 用例验证）。"
+      },
+      "highlights": [
+        "1280 下工作台画布宽度：两侧展开 628px → 单侧收起 794px → 专注 1072px（+70%）。",
+        "折叠状态跨会话：刷新后仍保持上次收纳，与项目既有滑条记忆同一口径（记忆是增强，读写失败一律回默认/展开）。",
+        "窄轨不再是空槽：整条可点、竖排标签说明是哪一栏、读数回答「收起了多少」（工作集张数 / 微调改动数）。",
+        "专注模式退出还原原形状：先收右栏再进专注，退出后右栏仍是收起的 —— 替用户「都展开」等于抹掉他刚做的收纳。",
+        "键盘可达：所有收起/展开/专注都是原生 button + aria-expanded / aria-pressed，focus-visible 有独立描边；F 不劫持输入框与弹窗。"
+      ],
+      "tests": [
+        "src/utils/railLayout.test.ts 7 tests OK（无存储回默认 / 坏 JSON 与版本不符 / 非布尔逐字段回默认 / 读-改-写不互相抹 / 版本号 / 配额满静默 / 清空删键）。",
+        "npm run test 全量 461 tests OK（原 454 + 新增 7）。",
+        "npx vue-tsc --noEmit 通过。",
+        "_verify_rail.cjs（Playwright + Tauri stub）15 条断言全绿：默认栅格 200/628/312、收左 34、收右 34、刷新记忆、点窄轨只展开那一栏、专注两侧皆 34 且 aria-pressed=true、F 退出还原 200/906/34、落地页 168→40、收起后图标轨可见且文字分组隐藏、刷新记忆、860px 窄窗折成单栏（812px）不被宽度变量锁死。",
+        "_verify_keys.cjs：模型理解路线的 textarea 里敲 f 不被拦截、两侧仍展开。",
+        "三档视口（1280×800 / 1440×900 / 960×600）× 展开 / 收起 / 专注 截图复核，无溢出、无空框、无文字重叠。"
+      ],
+      "keywords": [
+        "侧栏折叠",
+        "rail collapse",
+        "专注模式",
+        "focus mode",
+        "Lightroom",
+        "LR",
+        "布局",
+        "宽度",
+        "创意工坊",
+        "工作台",
+        "railLayout",
+        "窄轨",
+        "RailStub",
+        "跨会话记忆",
+        "快捷键"
+      ],
+      "related_files": [
+        "src/utils/railLayout.ts",
+        "src/utils/railLayout.test.ts",
+        "src/components/ui/RailChevron.vue",
+        "src/components/ui/RailCollapseButton.vue",
+        "src/components/ui/RailStub.vue",
+        "src/stores/workbench.ts",
+        "src/stores/workshopUi.ts",
+        "src/views/AiWorkbench.vue",
+        "src/views/Workshop.vue"
+      ],
+      "created_at": "2026-12-09T20:05:00+08:00",
+      "updated_at": "2026-12-09T20:05:00+08:00",
+      "renumber_note": "原登记编号 FEAT-242，因与远端 02edeb2「相册详情·珍珠玻璃视觉稿」撞号，本地落库时重编为 FEAT-245。"
     }
   ],
   "updated": "2026-12-10T11:05:00.000Z"

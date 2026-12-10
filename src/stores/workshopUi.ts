@@ -10,6 +10,7 @@
  */
 import { defineStore } from "pinia";
 import { primaryTool, WORKSHOP_TOOL_IDS } from "../utils/toolCatalog.ts";
+import { loadRailLayout, saveRailLayout } from "../utils/railLayout.ts";
 
 /**
  * 创意工坊工具 id：与 `op_catalog.json` 同域（FEAT-168）。
@@ -28,13 +29,25 @@ interface WorkshopUiState {
   active: WorkshopToolId;
   /** 素材托盘（跨工具 / 跨页面切换保留） */
   tray: string[];
+  /**
+   * 左侧导航是否收起为图标轨。
+   *
+   * 收起后图标仍然可点 —— 收起是为了「把宽度还给工作区」，不是「禁用导航」。
+   * 与工作台两侧栏同一套持久层（`pm-rail-layout`），三处收纳状态各记一格。
+   */
+  navCollapsed: boolean;
 }
 
 export const useWorkshopUiStore = defineStore("workshopUi", {
-  state: (): WorkshopUiState => ({
-    active: primaryTool().id,
-    tray: [],
-  }),
+  state: (): WorkshopUiState => {
+    /* 折叠状态跨会话记住；读失败一律回展开（记忆是增强，不该挡住使用） */
+    const rails = loadRailLayout();
+    return {
+      active: primaryTool().id,
+      tray: [],
+      navCollapsed: rails.workshopNav,
+    };
+  },
 
   actions: {
     setActive(id: WorkshopToolId): void {
@@ -51,6 +64,11 @@ export const useWorkshopUiStore = defineStore("workshopUi", {
     },
     clearTray(): void {
       this.tray = [];
+    },
+    /** 收起 / 展开左侧导航，并记住这次收纳 */
+    toggleNav(): void {
+      this.navCollapsed = !this.navCollapsed;
+      saveRailLayout({ workshopNav: this.navCollapsed });
     },
   },
 });

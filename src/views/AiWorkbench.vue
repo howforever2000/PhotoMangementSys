@@ -50,6 +50,8 @@ import WorkbenchSteps from "../components/workshop/ai/WorkbenchSteps.vue";
 import WorkbenchTune from "../components/workshop/ai/WorkbenchTune.vue";
 import WorkbenchFilmstrip from "../components/workshop/ai/WorkbenchFilmstrip.vue";
 import WorkbenchGrid from "../components/workshop/ai/WorkbenchGrid.vue";
+import RailCollapseButton from "../components/ui/RailCollapseButton.vue";
+import RailStub from "../components/ui/RailStub.vue";
 import { pickPhotos, pickDirectory } from "../composables/useOpenDialog";
 import { opById } from "../utils/toolCatalog";
 import { useWorkbenchStore, type WbEngine } from "../stores/workbench";
@@ -63,6 +65,7 @@ import { useWorkbenchPreview } from "../composables/useWorkbenchPreview";
 import { usePhotoSrcMap } from "../composables/usePhotoSrcMap";
 import { useWorkbenchThumbs } from "../composables/useWorkbenchThumbs";
 import { baseName } from "../utils/pathParts";
+import { RAIL_WIDTHS } from "../utils/railLayout";
 import {
   scopeText as scopeTextOf,
   scopeWord,
@@ -792,10 +795,41 @@ async function ensureAlbum(): Promise<number> {
 }
 
 /* ---------------- 视图与选片 ---------------- */
+
+/**
+ * 三栏栅格宽度（FEAT-180 / 本轮收窄）。
+ *
+ * 数值唯一真相点在 `utils/railLayout.ts` 的 `RAIL_WIDTHS`：视图只读常量，
+ * 不要在模板或 CSS 里再写 200 / 312 这类数字（那正是宽度在三个文件里漂移的成因）。
+ * 专注模式通过 getter `leftHidden/rightHidden` 参与判断 —— 视图不自己 OR。
+ */
 const layoutCols = computed(
   () =>
-    `${wb.leftRailCollapsed ? "40px" : "208px"} minmax(0, 1fr) ${wb.rightRailCollapsed ? "40px" : "336px"}`,
+    `${wb.leftHidden ? `${RAIL_WIDTHS.workbenchStub}px` : `${RAIL_WIDTHS.workbenchLeft}px`} ` +
+    `minmax(0, 1fr) ` +
+    `${wb.rightHidden ? `${RAIL_WIDTHS.workbenchStub}px` : `${RAIL_WIDTHS.workbenchRight}px`}`,
 );
+
+/**
+ * 专注模式快捷键：`F` 单独按下（不抢 Tab —— 浏览器里 Tab 是键盘导航主干，
+ * 劫持它等于把只用键盘的用户关在门外；LR 用 Tab 是因为它是桌面原生应用）。
+ *
+ * 排除条件缺一不可：在输入框里打字、弹窗开着、带修饰键 —— 否则
+ * 「在提示词里敲一个 f」就会把侧栏全收起来。
+ */
+function onGlobalKey(e: KeyboardEvent): void {
+  if (e.key !== "f" && e.key !== "F") return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const el = e.target as HTMLElement | null;
+  const tag = el?.tagName?.toLowerCase() ?? "";
+  if (tag === "input" || tag === "textarea" || tag === "select" || el?.isContentEditable) return;
+  if (document.querySelector('[aria-modal="true"]')) return;
+  e.preventDefault();
+  wb.toggleFocusMode();
+}
+
+onMounted(() => window.addEventListener("keydown", onGlobalKey));
+onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKey));
 
 /** 当前图：自选样片模式下点格子是勾样片，不是换对比对象 */
 function selectPhoto(path: string) {
@@ -864,23 +898,37 @@ const previewNote = computed(() => {
       <span class="wb-sep">/</span>
       <span class="wb-cur">工作台</span>
       <span class="crumb-hint">固定工作区 · 胶片条横向滑动 · 网格一次看完</span>
+      <!--
+        专注模式（LR 的 Tab 隐藏面板）：两侧栏一起收起，画布吃满整宽。
+        放面包屑右侧而不是中栏选区条里 —— 那是「这次选了几张」那一行，
+        混进一个改变整个工作区形状的开关会让读者以为它只作用于本次选区。
+        Web 里 Tab 是键盘导航主干，劫持它等于把键盘用户关在门外，所以用 F。
+      -->
+      <button
+        class="focus-toggle"
+        type="button"
+        :aria-pressed="wb.focusMode"
+        :title="
+          wb.focusMode ? '退出专注：恢复两侧栏（F）' : '专注：收起两侧栏，画布吃满整宽（F）'
+        "
+        @click="wb.toggleFocusMode"
+      >
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M2.6 6V2.6H6M10 2.6h3.4V6M13.4 10v3.4H10M6 13.4H2.6V10" />
+        </svg>
+        {{ wb.focusMode ? "退出专注" : "专注" }}
+        <kbd>F</kbd>
+      </button>
     </div>
 
     <div class="wb-layout" :style="{ gridTemplateColumns: layoutCols }">
       <!-- ============ 左栏：工作集 / 导入 / 输出（可折叠） ============ -->
-      <aside class="wb-left" :class="{ collapsed: wb.leftRailCollapsed }">
-        <div v-if="!wb.leftRailCollapsed" class="rail-panel">
+      <aside class="wb-left" :class="{ collapsed: wb.leftHidden }">
+        <div v-if="!wb.leftHidden" class="rail-panel">
           <div class="ws-head">
             <span class="ws-num">{{ wb.total }}</span>
             <span class="ws-unit">张 · 本次工作集</span>
-            <button
-              class="rail-toggle"
-              type="button"
-              title="收起左栏"
-              @click="wb.toggleRail('left')"
-            >
-              «
-            </button>
+            <RailCollapseButton side="left" @collapse="wb.toggleRail('left')" />
           </div>
 
           <dl class="ws-stat">
@@ -920,18 +968,15 @@ const previewNote = computed(() => {
           </div>
         </div>
 
-        <div v-else class="rail-mini">
-          <button
-            class="rail-toggle"
-            type="button"
-            title="展开左栏"
-            @click="wb.toggleRail('left')"
-          >
-            »
-          </button>
-          <span class="rail-mini-n">{{ wb.total }}</span>
-          <span class="rail-mini-label">工作集</span>
-        </div>
+        <RailStub
+          v-else
+          side="left"
+          label="工作集"
+          :count="wb.total"
+          unit="张"
+          :title="`展开左栏（${wb.total} 张工作集）`"
+          @expand="wb.expandRail('left')"
+        />
       </aside>
 
       <!-- ============ 中栏：对比 / 网格 + 胶片条 ============ -->
@@ -1092,18 +1137,11 @@ const previewNote = computed(() => {
       </section>
 
       <!-- ============ 右栏：五段式（可折叠） ============ -->
-      <aside class="wb-right" :class="{ collapsed: wb.rightRailCollapsed }">
-        <template v-if="!wb.rightRailCollapsed">
+      <aside class="wb-right" :class="{ collapsed: wb.rightHidden }">
+        <template v-if="!wb.rightHidden">
           <div class="rail-head">
             <span class="rail-head-t">出片方案</span>
-            <button
-              class="rail-toggle"
-              type="button"
-              title="收起右栏"
-              @click="wb.toggleRail('right')"
-            >
-              »
-            </button>
+            <RailCollapseButton side="right" @collapse="wb.toggleRail('right')" />
           </div>
 
           <div class="rail-scroll">
@@ -1401,18 +1439,19 @@ const previewNote = computed(() => {
           </div>
         </template>
 
-        <div v-else class="rail-mini">
-          <button
-            class="rail-toggle"
-            type="button"
-            title="展开右栏"
-            @click="wb.toggleRail('right')"
-          >
-            «
-          </button>
-          <span v-if="wb.tuneChangedCount" class="rail-mini-n">{{ wb.tuneChangedCount }}</span>
-          <span class="rail-mini-label">出片方案</span>
-        </div>
+        <RailStub
+          v-else
+          side="right"
+          label="出片方案"
+          :count="wb.tuneChangedCount"
+          unit="处改动"
+          :title="
+            wb.tuneChangedCount
+              ? `展开右栏（${wb.tuneChangedCount} 处改动）`
+              : '展开右栏'
+          "
+          @expand="wb.expandRail('right')"
+        />
       </aside>
     </div>
   </div>
@@ -1472,6 +1511,70 @@ const previewNote = computed(() => {
   text-overflow: ellipsis;
 }
 
+/* 专注模式开关：面包屑右侧的小按钮。
+   有状态（aria-pressed）所以要能自己说出「现在是开着的」——
+   一次性动作和开关在同一排里，只有开关需要「按下」的外观。 */
+.focus-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--c-rule);
+  border-radius: var(--r-ui);
+  background: none;
+  color: var(--fg-2);
+  font: inherit;
+  font-size: var(--fs-meta);
+  cursor: pointer;
+  transition:
+    color var(--dur-2) var(--ease-out),
+    border-color var(--dur-2) var(--ease-out),
+    background var(--dur-2) var(--ease-out);
+}
+.focus-toggle:hover {
+  color: var(--fg);
+  border-color: color-mix(in srgb, var(--c-accent) 45%, transparent);
+}
+.focus-toggle:focus-visible {
+  outline: none;
+  border-color: color-mix(in srgb, var(--c-accent) 60%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--c-accent) 28%, transparent);
+}
+.focus-toggle[aria-pressed="true"] {
+  color: var(--c-accent);
+  border-color: color-mix(in srgb, var(--c-accent) 55%, transparent);
+  background: color-mix(in srgb, var(--c-accent) 12%, transparent);
+}
+.focus-toggle svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* 快捷键提示：常驻而不是只在悬停时出现 —— 提示自己就是这个功能的发现入口 */
+.focus-toggle kbd {
+  flex: none;
+  min-width: 13px;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--hover, rgba(120, 120, 130, 0.14));
+  color: var(--fg-3, var(--fg-2));
+  font: inherit;
+  font-size: 9.5px;
+  line-height: 1.5;
+  text-align: center;
+}
+.focus-toggle[aria-pressed="true"] kbd {
+  background: color-mix(in srgb, var(--c-accent) 22%, transparent);
+  color: var(--c-accent);
+}
+
 .wb-layout {
   flex: 1;
   min-height: 0;
@@ -1482,7 +1585,7 @@ const previewNote = computed(() => {
   transition: grid-template-columns var(--dur-2, 0.2s) var(--ease-out, ease);
 }
 
-/* ---------- 侧栏通用（折叠 = 40px 竖排标签） ---------- */
+/* ---------- 侧栏通用（折叠 = 一条窄轨，整条可点展开） ---------- */
 .wb-left,
 .wb-right {
   min-width: 0;
@@ -1502,52 +1605,15 @@ const previewNote = computed(() => {
   display: flex;
   flex-direction: column;
 }
-.rail-toggle {
-  flex: none;
-  width: 22px;
-  height: 22px;
-  margin-left: auto;
-  padding: 0;
-  border: 1px solid var(--c-rule);
-  border-radius: 5px;
-  background: none;
-  color: var(--fg-2);
-  font-size: 11px;
-  line-height: 1;
-  cursor: pointer;
-}
-.rail-toggle:hover {
-  color: var(--c-accent);
-  border-color: color-mix(in srgb, var(--c-accent) 45%, transparent);
-}
+/* 收起态：整栏是「一条窄轨」，轨道本身（RailStub）负责撑满高度。
+   两者都必须是 flex 容器 —— RailStub 用 flex:1 拿到剩余高度；
+   写 height:100% 会因为父高来自 grid 分配而退化成 min-height。 */
 .wb-left.collapsed,
 .wb-right.collapsed {
-  align-items: center;
-  padding-top: 2px;
-}
-.rail-mini {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  height: 100%;
-  padding-top: 2px;
-}
-.rail-mini .rail-toggle {
-  margin-left: 0;
-}
-.rail-mini-n {
-  font-size: var(--fs-body);
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  color: var(--fg);
-}
-.rail-mini-label {
-  writing-mode: vertical-rl;
-  font-size: 10.5px;
-  letter-spacing: 0.22em;
-  color: var(--fg-2);
-  white-space: nowrap;
+  align-items: stretch;
+  padding-top: 0;
 }
 
 /* ---------- 左栏 ---------- */
@@ -2496,16 +2562,27 @@ body.mat-plain .rail-action {
     flex: none;
     height: 62vh;
   }
-  .rail-mini {
+  /* 窄窗没有「剩余高度」可分：收起态改回一条横排小条（竖排标签在横条里读不出来） */
+  .rail-mini,
+  .wb-left.collapsed,
+  .wb-right.collapsed {
     flex-direction: row;
+    align-items: center;
     height: auto;
     gap: 8px;
     padding: 4px 0;
   }
-  .rail-mini .rail-toggle {
-    margin-left: 0;
+  .wb-left.collapsed :deep(.rail-stub),
+  .wb-right.collapsed :deep(.rail-stub) {
+    flex: none;
+    flex-direction: row;
+    width: auto;
+    height: 30px;
+    padding: 0 12px;
+    gap: 7px;
   }
-  .rail-mini-label {
+  .wb-left.collapsed :deep(.stub-label),
+  .wb-right.collapsed :deep(.stub-label) {
     writing-mode: horizontal-tb;
     letter-spacing: 0.08em;
   }

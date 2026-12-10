@@ -65,6 +65,7 @@ import {
   type WorkbenchScalar,
 } from "../utils/workbenchMemory";
 import { targetItems } from "../utils/workbenchScope";
+import { loadRailLayout, saveRailLayout } from "../utils/railLayout";
 
 /* ==================================================================
  * 记忆接入：常量与纯辅助（都在 store 外面，一眼可辨哪些是管道）
@@ -387,9 +388,18 @@ interface WbState {
   /* ---------------- 工作区视图（FEAT-180） ---------------- */
   /** 中栏视图：单张三段对比 / 选片网格 */
   viewMode: "loupe" | "grid";
-  /** 左右栏折叠（LR 式收纳，只留一条竖排标签） */
+  /** 左右栏折叠（LR 式收纳，只留一条窄轨）*/
   leftRailCollapsed: boolean;
   rightRailCollapsed: boolean;
+  /**
+   * 专注模式：两侧栏**临时**一起收起，画布吃满整宽（对应 LR 的 Tab 隐藏面板）。
+   *
+   * 为什么是第三个字段而不是「把左右两个都置 true」：
+   *   - 退出专注要能**还原用户原来的收纳形状** —— 用户可能本来就收着右栏，
+   *     专注结束时不该把它展开；
+   *   - 它是一次性的临时动作，**不落盘**（见 utils/railLayout.ts 的说明）。
+   */
+  focusMode: boolean;
 }
 
 export const useWorkbenchStore = defineStore("workbench", {
@@ -397,6 +407,9 @@ export const useWorkbenchStore = defineStore("workbench", {
     /* 强度 / 步数从记忆里读：刷新页面后仍是上次调好的值，而不是回默认（滑条在视图里
        直接 v-model 绑这两项，所以初始化必须在这里做，视图只绑值）。 */
     const ai = loadToolParams("workbench_ai", AI_PARAMS_DEFAULTS, { clamp: AI_PARAMS_CLAMP });
+    /* 两侧栏的折叠状态跨会话记住：习惯全屏看对比图的用户不必每次进来先收一遍。
+       与滑条同一口径 —— 读失败一律回展开（记忆是增强，不该挡住出片）。 */
+    const rails = loadRailLayout();
     /* 初始链条与「从配方起步」同源：基线是配方原值，展示的链叠上用户上次的改动 */
     const chainInitial = chainFromRecipe("film");
     return {
@@ -426,8 +439,9 @@ export const useWorkbenchStore = defineStore("workbench", {
       tuneOff: {},
       tuneRecipeId: "",
       viewMode: "loupe",
-      leftRailCollapsed: false,
-      rightRailCollapsed: false,
+      leftRailCollapsed: rails.workbenchLeft,
+      rightRailCollapsed: rails.workbenchRight,
+      focusMode: false,
     };
   },
 
@@ -466,6 +480,14 @@ export const useWorkbenchStore = defineStore("workbench", {
     /** 至少还有一步参与出片（后端 validate_plan 拒绝空计划） */
     tuneRunnable: (s) =>
       buildTunePlan(s.tuneSteps, s.tuneOff, recipeById(s.recipeId)?.label ?? "").steps.length > 0,
+    /**
+     * 渲染口径的「这一栏现在是否收起」= 用户自己收的 **或** 正在专注模式。
+     *
+     * 视图只该读这两个 getter，不该自己去 OR：一旦某处漏了 focusMode，
+     * 就会在专注模式下露出一条本该消失的侧栏（而这在任何截图里都像「布局坏了」）。
+     */
+    leftHidden: (s) => s.focusMode || s.leftRailCollapsed,
+    rightHidden: (s) => s.focusMode || s.rightRailCollapsed,
   },
 
   actions: {
@@ -686,9 +708,47 @@ export const useWorkbenchStore = defineStore("workbench", {
     setViewMode(mode: "loupe" | "grid"): void {
       this.viewMode = mode;
     },
+    /**
+     * 收起 / 展开某一侧栏，并记住这次收纳。
+     *
+     * 落盘是**读-改-写**（见 utils/railLayout.ts）：左右两栏各写各的键，
+     * 整份覆盖会让后写的那次把另一次抹回默认。
+     */
     toggleRail(side: "left" | "right"): void {
-      if (side === "left") this.leftRailCollapsed = !this.leftRailCollapsed;
-      else this.rightRailCollapsed = !this.rightRailCollapsed;
+      if (side === "left") {
+        this.leftRailCollapsed = !this.leftRailCollapsed;
+        saveRailLayout({ workbenchLeft: this.leftRailCollapsed });
+        return;
+      }
+      this.rightRailCollapsed = !this.rightRailCollapsed;
+      saveRailLayout({ workbenchRight: this.rightRailCollapsed });
+    },
+    /**
+     * 专注模式：两侧栏临时一起收起 / 还原。
+     *
+     * 还原的是**进入专注之前**的收纳形状，而不是「都展开」——
+     * 用户可能本来就收着右栏，专注结束时不该替他把右栏打开。
+     * 正因如此它不能靠「把两个 collapsed 都置 true」实现：那样原状态就丢了。
+     */
+    toggleFocusMode(): void {
+      this.focusMode = !this.focusMode;
+    },
+    /**
+     * 从窄轨展开某一侧栏。
+     *
+     * 专注模式下点窄轨 = 「我要看这一栏」：先退出专注，再把这个方向打开。
+     * 不这么做的话，点了窄轨也看不见内容（因为专注模式仍然让两侧都是隐藏的），
+     * 是典型的「点了没反应」。
+     */
+    expandRail(side: "left" | "right"): void {
+      this.focusMode = false;
+      if (side === "left") {
+        this.leftRailCollapsed = false;
+        saveRailLayout({ workbenchLeft: false });
+        return;
+      }
+      this.rightRailCollapsed = false;
+      saveRailLayout({ workbenchRight: false });
     },
     /** 结束样片流程（应用完成或用户放弃），回到主路径；微调参数保留给下一次 */
     endSample(): void {

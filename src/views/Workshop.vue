@@ -58,6 +58,8 @@ import {
 } from "../utils/toolCatalog";
 import { isWorkshopTool, type WorkshopToolId } from "../stores/workshopUi";
 import { useWorkshopUiStore } from "../stores/workshopUi";
+import { WORKSHOP_NAV_WIDTHS } from "../utils/railLayout";
+import RailChevron from "../components/ui/RailChevron.vue";
 import { useCompressTaskStore } from "../stores/compressTask";
 import { useAiStudioStore } from "../stores/aiStudio";
 import { dedupePhotoPaths, splitPhotoPaths, workbenchRouteTarget } from "../utils/workshopHandoff";
@@ -112,6 +114,16 @@ const TOOL_COMPONENTS: Record<string, unknown> = {
 const primary = primaryTool();
 const grouped = singleToolsByGroup();
 const singleOpen = ref(false);
+
+/**
+ * 收起态图标轨的工具顺序：把所有分组摊平，按原有 order 排。
+ *
+ * 摊平而不是保留分组 —— 40px 宽的轨里放不下分组头，而收起态的目的是
+ * 「快速换工具」，需要的是**一列可直接点的图标**，不是再来一层折叠。
+ * 顺序沿用分组顺序（grouped 已按 catalog 的 groups 顺序与 order 排好），
+ * 所以展开 / 收起两次看到的相对次序一致，不会让人觉得「换了地方」。
+ */
+const railTools = computed<CatalogToolDef[]>(() => grouped.flatMap((g) => g.items));
 
 /* ---------------- 单步工具：分组手风琴 + 搜索（BUG-2026-1122-009） ---------------- */
 
@@ -183,6 +195,21 @@ const tray = computed<string[]>({
 });
 /** AI 模型设置弹窗 */
 const settingsOpen = ref(false);
+
+/**
+ * 左栏栅格宽度：收起时只剩图标轨。
+ *
+ * **用 CSS 变量下发，不直接写 inline `grid-template-columns`**：inline 样式会
+ * 压过样式表里的一切，包括 900px 窄窗那条「折成单栏」的媒体查询 ——
+ * 结果是窄窗下仍然被强行分成两栏。只下发一个宽度变量，让媒体查询照常
+ * 整条替换 `grid-template-columns`。
+ * 数值取自 `WORKSHOP_NAV_WIDTHS`（唯一真相点）。
+ */
+const navCols = computed(() => ({
+  "--ws-nav-w": `${
+    ui.navCollapsed ? WORKSHOP_NAV_WIDTHS.collapsed : WORKSHOP_NAV_WIDTHS.expanded
+  }px`,
+}));
 
 /* 左侧运行中圆点：catalog id 与 Python 作业名同域，不再需要映射表 */
 const compressTask = useCompressTaskStore();
@@ -276,10 +303,69 @@ function selectTool(t: CatalogToolDef) {
   <div class="ws-page">
     <AppHeader title="创意工坊" icon="🎨" :meta="headerMeta" />
 
-    <div class="ws-layout">
-      <!-- 左栏：三层 IA。分区是展示口径，工具集合仍是一张 catalog 表 -->
-      <aside class="ws-side" aria-label="功能">
-        <div class="side-group">
+    <div class="ws-layout" :style="navCols">
+      <!--
+        左栏：三层 IA。分区是展示口径，工具集合仍是一张 catalog 表。
+        收起 = 只剩图标轨（图标仍可点，换工具不必先展开）；栅格宽度由 navCols 下发。
+      -->
+      <aside class="ws-side" :class="{ 'nav-collapsed': ui.navCollapsed }" aria-label="功能">
+        <button
+          class="side-collapse"
+          type="button"
+          :title="ui.navCollapsed ? '展开导航' : '收起导航，把宽度还给工作区'"
+          :aria-expanded="!ui.navCollapsed"
+          @click="ui.toggleNav()"
+        >
+          <RailChevron :dir="ui.navCollapsed ? 'right' : 'left'" />
+        </button>
+
+        <!--
+          收起态：只留图标轨。**图标仍可点** —— 收起是为了把宽度还给工作区，
+          不是禁用导航；要先展开才能换工具的话，收起就变成了惩罚。
+          名称与说明收进 title（悬停可达），选中态仍用下划线，和展开态同一套语言。
+        -->
+        <div v-if="ui.navCollapsed" class="side-rail">
+          <button
+            class="rail-item"
+            :class="{ on: active === primary.id }"
+            type="button"
+            :title="`${primary.label} · ${primary.desc}`"
+            :aria-label="primary.label"
+            @click="selectTool(primary)"
+          >
+            <ToolIcon :name="primary.icon" :size="17" />
+            <span v-if="toolBusy(primary.id)" class="side-dot" aria-hidden="true" />
+          </button>
+          <button
+            class="rail-item"
+            type="button"
+            title="工作台模式：带入当前素材，逐图对比、批量出片"
+            aria-label="工作台"
+            @click="goWorkbench"
+          >
+            <ToolIcon name="workbench" :size="17" />
+            <span class="rail-arrow" aria-hidden="true">↗</span>
+          </button>
+
+          <span class="rail-sep" aria-hidden="true" />
+
+          <button
+            v-for="t in railTools"
+            :key="t.id"
+            class="rail-item"
+            :class="{ on: active === t.id, planned: !t.ready }"
+            type="button"
+            :title="t.ready ? `${t.label} · ${t.desc}` : `${t.label}（规划中）`"
+            :aria-label="t.label"
+            @click="selectTool(t)"
+          >
+            <ToolIcon :name="t.icon" :size="17" />
+            <span v-if="toolBusy(t.id)" class="side-dot" aria-hidden="true" />
+            <span v-else-if="!t.ready" class="rail-plan" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div class="side-group" v-if="!ui.navCollapsed">
           <h3 class="side-h">快速出图</h3>
           <button
             class="side-item"
@@ -305,7 +391,7 @@ function selectTool(t: CatalogToolDef) {
           </button>
         </div>
 
-        <div class="side-group">
+        <div class="side-group" v-if="!ui.navCollapsed">
           <button class="side-toggle" type="button" :aria-expanded="singleOpen" @click="singleOpen = !singleOpen">
             <h3 class="side-h">单步工具</h3>
             <span class="side-chevron" :class="{ open: singleOpen }" aria-hidden="true">›</span>
@@ -463,10 +549,13 @@ function selectTool(t: CatalogToolDef) {
 
 .ws-layout {
   display: grid;
-  grid-template-columns: 176px minmax(0, 1fr);
+  /* 左栏宽度由页面按「展开 168 / 收起 40」下发（--ws-nav-w），
+     媒体查询里整条替换成单栏时不受影响。 */
+  grid-template-columns: var(--ws-nav-w, 168px) minmax(0, 1fr);
   gap: 30px;
   padding: 16px var(--gutter) 0;
   align-items: start;
+  transition: grid-template-columns var(--dur-2) var(--ease-out);
 }
 
 /* 左栏吸顶：工具切换始终可点，不用先滚回顶部（与相册页筛选栏同一取值的理由） */
@@ -478,6 +567,120 @@ function selectTool(t: CatalogToolDef) {
 
 .side-group + .side-group {
   margin-top: 18px;
+}
+
+/* ---------- 左栏收纳（折叠 / 图标轨） ---------- */
+
+/* 收起/展开按钮：展开态压在栏顶右侧（不占一行高度，避免栏顶多出一条空行）；
+   收起态居中 —— 它此时是整条轨唯一的「宽」控件。 */
+.side-collapse {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin: 0 0 6px auto;
+  padding: 0;
+  border: 1px solid var(--c-rule);
+  border-radius: 5px;
+  background: none;
+  color: var(--fg-2);
+  cursor: pointer;
+  transition:
+    color var(--dur-2) var(--ease-out),
+    border-color var(--dur-2) var(--ease-out);
+}
+.side-collapse:hover {
+  color: var(--c-accent);
+  border-color: color-mix(in srgb, var(--c-accent) 45%, transparent);
+}
+.side-collapse:focus-visible {
+  outline: none;
+  border-color: color-mix(in srgb, var(--c-accent) 60%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--c-accent) 28%, transparent);
+}
+.nav-collapsed .side-collapse {
+  margin: 2px auto 10px;
+}
+
+/* 收起态图标轨：一列可直接点的图标。
+   40px 宽下每项 30px 见方，图标 17px —— 命中区比展开态的行高（27px）还大一点，
+   收起不是「变得更难点」，而是「少看了字、少了可点面积上的歧义」。
+   图标轨比展开态高（16 项 × 33px ≈ 528px），矮窗口（本项目最小 600px 高）会溢出
+   视口 —— 所以它自己滚，而不是把页面撑长（.ws-side 是 sticky，撑长后底部永远够不着）。 */
+.side-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  max-height: calc(100vh - 130px);
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.side-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.rail-item {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-cover);
+  background: none;
+  color: var(--fg-2);
+  cursor: pointer;
+  transition:
+    color var(--dur-2) var(--ease-out),
+    background var(--dur-2) var(--ease-out);
+}
+.rail-item:hover {
+  color: var(--fg);
+  background: var(--hover);
+}
+/* 选中态与展开态同一套语言：提亮 + 底部 1.5px 强调下划线（不用左侧竖条） */
+.rail-item.on {
+  color: var(--fg);
+  background: var(--hover);
+}
+.rail-item.on::after {
+  content: "";
+  position: absolute;
+  left: 7px;
+  right: 7px;
+  bottom: 2px;
+  height: 1.5px;
+  border-radius: 2px;
+  background: var(--c-accent);
+}
+.rail-item.planned {
+  opacity: 0.62;
+}
+.rail-arrow {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  font-size: 8.5px;
+  line-height: 1;
+  color: var(--fg-3, var(--fg-2));
+}
+/* 规划中小点：与展开态的「规划」文字同一语义，只是压成一个点 */
+.rail-plan {
+  position: absolute;
+  right: 5px;
+  top: 5px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--fg-3, var(--fg-2));
+}
+.rail-sep {
+  width: 18px;
+  height: 1px;
+  margin: 6px 0;
+  background: var(--c-rule);
 }
 
 /* ③ 单步工具默认折叠：一个折叠开关，不是再加一层分组壳。
@@ -1016,6 +1219,19 @@ body.theme-on-image .colophon + .colophon {
   }
   .side-name {
     flex: 0 0 auto;
+  }
+  /* 收起态图标轨在窄窗里改横排：竖排一列 30px 图标会把整页压成一条缝，
+     横排则与展开态的「横向工具条」是同一个形态，收起/展开不再跳变。 */
+  .side-rail {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .side-collapse {
+    margin: 0;
+  }
+  .rail-sep {
+    display: none;
   }
   .main-sub {
     display: none;
