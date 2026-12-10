@@ -1,14 +1,31 @@
 <script setup lang="ts">
-import { ref, watch, onMounted } from "vue";
+import { computed, ref, watch, onMounted } from "vue";
 import { useRouter } from "vue-router";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
 import { useAlbumStore } from "../stores/album";
 import type { Album } from "../types/album";
 import type { AlbumPersonBinding } from "../types/album";
-import { formatSize } from "../types/album";
 import { trace } from "../utils/trace";
 import { useNotify } from "../composables/useNotify";
+import AlbumCoverPicker from "./AlbumCoverPicker.vue";
+
+/**
+ * AlbumMeta —— 相册身份横带（FEAT-243 重排版）
+ *
+ * ══════════════════════════════════════════════════════════════════════════
+ * 版式：封面（完整显示，不裁切）+ 身份信息 + 右侧深色规格铭牌
+ * ──────────────────────────────────────────────────────────────────────────
+ * 与旧版的差别不只是排版：
+ *   1. 封面用 object-fit: contain —— 旧版 200×150 的 cover 会把竖构图与超宽构图
+ *      都裁掉两头，用户看不出这张照片到底长什么样。封面此刻是「这是哪本相册」
+ *      的唯一视觉证据，宁可留边也不能裁。
+ *   2. 点封面 = 用**软件内**大图查看器看原图（emit view-cover），不再是"点哪都
+ *      去换封面"。换封面降级为一个明确的按钮，两个意图不再抢同一次点击。
+ *   3. 地点 / 人物 / 标签从「一排灰块统计条」收成标题旁的可点标签 —— 它们属于
+ *      相册身份，不是统计读数；读数交给下方读数带（唯一事实来源，不重复展示）。
+ *
+ * 编辑能力全部保留：名称、说明、地点（含自动识别）、绑定人物、标签。
+ * ══════════════════════════════════════════════════════════════════════════ */
 
 const props = defineProps<{ album: Album; settingCover: boolean }>();
 const emit = defineEmits<{
@@ -23,6 +40,31 @@ function fileUrl(path: string | null): string {
   return path ? convertFileSrc(path) : "";
 }
 
+/** 封面点击：直接进「相册预览」挑封面 —— 挑封面是「在这本相册里挑一张」，
+ *  不是「在磁盘上找一个文件」，所以不再弹系统文件选择器（FEAT-244）。 */
+function openCoverPicker() {
+  coverPickerOpen.value = true;
+}
+
+const coverPickerOpen = ref(false);
+
+/** 选中的照片 → 写封面 */
+const applyCover = trace("applyCover", async (path: string) => {
+  if (props.settingCover) return;
+  try {
+    const updated = await invoke<Album>("set_cover", {
+      id: props.album.id,
+      imagePath: path,
+    });
+    emit("update:album", updated);
+    await store.fetchAlbums();
+    coverPickerOpen.value = false;
+    notify.success("封面设置成功");
+  } catch (e) {
+    notify.error("设置封面失败", String(e));
+  }
+});
+
 /** 在系统文件管理器中打开相册文件夹 */
 const openAlbumPath = trace("openAlbumPath", async (path: string) => {
   try {
@@ -32,37 +74,34 @@ const openAlbumPath = trace("openAlbumPath", async (path: string) => {
   }
 });
 
-/** 选择封面图片 */
-const chooseCover = trace("chooseCover", async () => {
-  if (props.settingCover) return;
-  try {
-    const selected = await open({
-      directory: false,
-      multiple: false,
-      title: "选择封面图片",
-      defaultPath: props.album.path ?? undefined,
-      filters: [{ name: "图片", extensions: ["jpg", "jpeg", "png", "webp", "heic", "heif"] }],
-    });
-    if (typeof selected === "string") {
-      const updated = await invoke<Album>("set_cover", {
-        id: props.album.id,
-        imagePath: selected,
-      });
-      emit("update:album", updated);
-      await store.fetchAlbums();
-      notify.success("封面设置成功");
-    }
-  } catch (e) {
-    notify.error("设置封面失败", String(e));
-  }
-});
-
-/** 跳转到所属父相册 */
+/** 封面尺寸（FEAT-244）：176px 宽、等高拉伸。图用 object-fit: contain 完整显示，
+ *  宁可留边也不裁两头 —— 封面此刻是「这是哪本相册」的唯一视觉证据。 */
 function jumpToParentFolder() {
   const fid = props.album.folder_id;
   if (fid == null) return;
   router.push({ path: "/albums", query: { sort: "manual", folder: String(fid) } });
 }
+
+/* ---- 规格铭牌：只读参数，且不重复左侧读数带已经给出的数字 ---- */
+function dirName(p: string): string {
+  const parts = p.split(/[\\/]/).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : p;
+}
+function fmtDate(ts: number | null | undefined): string {
+  if (!ts) return "—";
+  return new Date(ts * 1000).toLocaleDateString();
+}
+const specRows = computed(() => {
+  const a = props.album;
+  const scanned = a.scanned_photo_count > 0;
+  return [
+    { k: "目录", v: dirName(a.path || ""), cls: "" },
+    { k: "首拍", v: a.shoot_time || "未知", cls: "" },
+    { k: "创建", v: fmtDate(a.created_at), cls: "" },
+    { k: "更新", v: fmtDate(a.updated_at), cls: "" },
+    { k: "状态", v: scanned ? "已入库" : "未入库", cls: scanned ? "is-lime" : "" },
+  ];
+});
 
 // ---- 名称编辑 ----
 const editingName = ref(false);
@@ -77,8 +116,14 @@ function startEditName() {
 const saveName = trace("saveName", async () => {
   if (savingName.value) return;
   const name = nameInput.value.trim();
-  if (!name) { notify.warning("相册名称不能为空"); return; }
-  if (name.length > 100) { notify.warning("相册名称不能超过 100 个字符"); return; }
+  if (!name) {
+    notify.warning("相册名称不能为空");
+    return;
+  }
+  if (name.length > 100) {
+    notify.warning("相册名称不能超过 100 个字符");
+    return;
+  }
   savingName.value = true;
   try {
     await store.renameAlbum(props.album.id, name, true);
@@ -127,7 +172,7 @@ const autoDetectLocation = trace("autoDetectLocation", async () => {
   try {
     const r = await invoke<{ location: string; changed: boolean; lat: number; lon: number }>(
       "auto_detect_album_location",
-      { albumId: props.album.id, force: false }
+      { albumId: props.album.id, force: false },
     );
     if (r.changed) {
       const updated = { ...props.album, location: r.location };
@@ -136,8 +181,8 @@ const autoDetectLocation = trace("autoDetectLocation", async () => {
     notify.success("自动识别地点成功", `${r.location}（${r.lat.toFixed(4)}, ${r.lon.toFixed(4)}）`);
   } catch (e) {
     const msg = String(e);
-    // 「相册内照片无 GPS 坐标」是预期结果而非故障：降级为警告（4s 自动消失），
-    // 避免逐相册识别时红色「失败」toast 一条条摞住不消失（BUG-2026-1121-004）
+    // 「相册内照片无 GPS 坐标」是预期结果而非故障：降级为警告，避免逐相册识别时
+    // 红色「失败」toast 一条条摞住不消失（BUG-2026-1121-004）
     if (msg.includes("无 GPS")) {
       notify.warning("未能识别地点", "相册内照片没有 GPS 坐标，可手动填写地点标签");
     } else {
@@ -193,14 +238,14 @@ const savePerson = trace("savePerson", async () => {
   savingPerson.value = true;
   try {
     const name = personInput.value.trim();
-    bindingPerson.value = await invoke<AlbumPersonBinding>(
-      "bind_album_person_by_name_cmd",
-      { albumId: props.album.id, personName: name || null }
-    );
+    bindingPerson.value = await invoke<AlbumPersonBinding>("bind_album_person_by_name_cmd", {
+      albumId: props.album.id,
+      personName: name || null,
+    });
     editingPerson.value = false;
     notify.success(
       name ? "人物绑定成功" : "已解除绑定",
-      name ? `本相册照片将归入人物「${bindingPerson.value?.person_name ?? name}」` : undefined
+      name ? `本相册照片将归入人物「${bindingPerson.value?.person_name ?? name}」` : undefined,
     );
   } catch (e) {
     notify.error("绑定人物失败", String(e));
@@ -228,7 +273,10 @@ function startEditTags() {
 function addTag() {
   const t = tagInput.value.trim();
   if (!t) return;
-  if (editTags.value.length >= 5) { notify.warning("最多只能添加 5 个标签"); return; }
+  if (editTags.value.length >= 5) {
+    notify.warning("最多只能添加 5 个标签");
+    return;
+  }
   if (!editTags.value.includes(t)) editTags.value.push(t);
   tagInput.value = "";
 }
@@ -255,548 +303,499 @@ const saveTags = trace("saveTags", async () => {
 </script>
 
 <template>
-  <div class="detail-header">
-    <div class="cover-large cover-clickable" @click="chooseCover">
-      <img v-if="album.cover_path" :src="fileUrl(album.cover_path)" alt="封面" />
-      <div v-else class="cover-placeholder">📷</div>
-      <div class="cover-overlay">{{ settingCover ? "设置中…" : "点击更换封面" }}</div>
-    </div>
-    <div class="detail-info">
-      <!-- 名称 -->
-      <div v-if="!editingName" class="detail-name-wrap" @click="startEditName" title="点击编辑名称">
-        <h1 class="detail-name">{{ album.name }}</h1>
-        <span class="name-edit-hint">✏️</span>
+  <section class="am m-surface">
+    <!-- 封面：完整显示（contain，不裁切），点击 = 软件内看原图 -->
+    <button
+      class="am-cover"
+      type="button"
+      :title="album.cover_path ? '查看封面原图' : '点击选择封面'"
+      @click="openCoverPicker"
+    >
+      <img
+        v-if="album.cover_path"
+        class="am-cover-img"
+        :src="fileUrl(album.cover_path)"
+        alt="相册封面"
+      />
+      <span v-else class="am-cover-empty">📷<i>暂无封面</i></span>
+      <span class="am-cover-hint">
+        {{ settingCover ? "设置中…" : album.cover_path ? "查看原图" : "选择封面" }}
+      </span>
+    </button>
+
+    <div class="am-info">
+      <!-- 标题行：名称 + 地点 / 人物 / 标签（都是身份，不是统计） -->
+      <div v-if="!editingName" class="am-title-row">
+        <h1 class="am-title" title="点击编辑名称" @click="startEditName">
+          {{ album.name }}<span class="am-pencil" aria-hidden="true">✏️</span>
+        </h1>
+        <button class="tag tag-btn" type="button" title="点击设置地点" @click="startEditLocation">
+          📍 {{ album.location || "设置地点" }}
+        </button>
+        <button
+          class="tag tag-btn"
+          type="button"
+          title="点击设置绑定人物：本相册全部照片将归入该人物"
+          @click="startEditPerson"
+        >
+          👤 {{ bindingPerson?.person_name || "未绑定人物" }}
+        </button>
+        <span v-for="t in album.tags" :key="t" class="tag">🏷 {{ t }}</span>
+        <button class="pbtn pbtn-sm pbtn-ghost" type="button" @click="startEditTags">
+          {{ album.tags.length ? "编辑标签" : "添加标签" }}
+        </button>
       </div>
-      <div v-else class="name-edit">
+
+      <!-- 名称编辑 -->
+      <div v-else class="am-edit-line">
         <input
           v-model="nameInput"
-          class="name-input"
+          class="input-sm am-name-input"
           maxlength="100"
           placeholder="相册名称"
           @keydown.enter="saveName"
           @keydown.esc="editingName = false"
         />
-        <div class="name-edit-actions">
-          <button class="btn btn-sm btn-primary" :disabled="savingName" @click="saveName">
-            {{ savingName ? "保存中…" : "保存" }}
-          </button>
-          <button class="btn btn-sm" @click="editingName = false">取消</button>
-        </div>
+        <button class="pbtn pbtn-sm pbtn-primary" :disabled="savingName" @click="saveName">
+          {{ savingName ? "保存中…" : "保存" }}
+        </button>
+        <button class="pbtn pbtn-sm pbtn-ghost" @click="editingName = false">取消</button>
       </div>
-      <p class="detail-path">
-        <span class="path-link" title="在文件资源管理器中打开" @click="openAlbumPath(album.path)">
-          📁 {{ album.path }}
-        </span>
-      </p>
+
+      <!-- 路径：点 = 在资源管理器中打开（图标说明它是文件夹，不是图片） -->
+      <button class="am-path" type="button" title="在文件资源管理器中打开" @click="openAlbumPath(album.path)">
+        📁 {{ album.path }}
+      </button>
 
       <!-- 说明 -->
-      <div v-if="!editingDesc" class="detail-desc-wrap" @click="startEditDesc" title="点击编辑说明">
-        <p class="detail-desc">{{ album.description || "暂无说明" }}</p>
-        <span class="desc-edit-hint">✏️ 点击编辑</span>
+      <div v-if="!editingDesc" class="am-desc-wrap" title="点击编辑说明" @click="startEditDesc">
+        <p class="am-desc">{{ album.description || "暂无说明 · 点击补充这本相册的内容" }}</p>
       </div>
-      <div v-else class="desc-edit">
+      <div v-else class="am-desc-edit">
         <textarea
           v-model="descInput"
-          class="desc-textarea"
+          class="am-textarea"
           rows="3"
           maxlength="500"
           placeholder="介绍一下这个相册的内容…"
-        ></textarea>
-        <div class="desc-edit-actions">
-          <button class="btn btn-sm btn-primary" :disabled="savingDesc" @click="saveDesc">
+        />
+        <div class="am-edit-line">
+          <button class="pbtn pbtn-sm pbtn-primary" :disabled="savingDesc" @click="saveDesc">
             {{ savingDesc ? "保存中…" : "保存" }}
           </button>
-          <button class="btn btn-sm" @click="editingDesc = false">取消</button>
+          <button class="pbtn pbtn-sm pbtn-ghost" @click="editingDesc = false">取消</button>
         </div>
       </div>
 
-      <!-- 父相册归属 -->
-      <p v-if="album.folder_id != null" class="detail-parent">
-        <span class="parent-label">所属相册：</span>
-        <span class="parent-path" :title="`跳转到父相册 ${album.folder_path}`" @click="jumpToParentFolder">
-          📁 {{ album.folder_path || "父相册" }}
-        </span>
-      </p>
+      <!-- 操作 -->
+      <div class="am-actions">
+        <button class="pbtn pbtn-sm pbtn-secondary m-pill" :disabled="settingCover" @click="openCoverPicker">
+          {{ settingCover ? "设置中…" : "更换封面" }}
+        </button>
+        <button class="pbtn pbtn-sm pbtn-ghost m-pill" @click="openAlbumPath(album.path)">
+          打开文件夹
+        </button>
+        <button
+          v-if="album.folder_id != null"
+          class="am-parent"
+          type="button"
+          :title="`跳转到父相册 ${album.folder_path}`"
+          @click="jumpToParentFolder"
+        >
+          ↰ 所属相册：{{ album.folder_path || "父相册" }}
+        </button>
+      </div>
 
-      <!-- 统计属性 -->
-      <div class="detail-stats">
-        <div v-if="!editingLocation" class="stat-block stat-clickable" @click="startEditLocation" title="点击设置地点">
-          <span class="stat-label">地点 📍</span>
-          <span class="stat-value">{{ album.location || "点击设置" }}</span>
-          <button class="btn btn-sm btn-ghost loc-auto-btn" :disabled="detectingLocation" @click.stop="autoDetectLocation">
+      <!-- 地点 / 人物 / 标签的编辑器（点对应标签后在这里展开，不撑开标题行） -->
+      <div v-if="editingLocation || editingPerson || editingTags" class="am-editors">
+        <div v-if="editingLocation" class="am-edit-line">
+          <span class="am-edit-label">地点</span>
+          <input
+            v-model="locationInput"
+            class="input-sm"
+            placeholder="如：北京 / 巴黎"
+            maxlength="50"
+            @keydown.enter="saveLocation"
+          />
+          <button class="pbtn pbtn-sm pbtn-primary" :disabled="savingLocation" @click="saveLocation">
+            保存
+          </button>
+          <button class="pbtn pbtn-sm pbtn-ghost" :disabled="detectingLocation" @click="autoDetectLocation">
             {{ detectingLocation ? "识别中…" : "自动识别" }}
           </button>
+          <button class="pbtn pbtn-sm pbtn-ghost" @click="editingLocation = false">取消</button>
         </div>
-        <div v-else class="stat-block stat-edit">
-          <span class="stat-label">地点</span>
-          <div class="loc-edit-row">
-            <input v-model="locationInput" class="input-sm" placeholder="如：北京 / 巴黎" maxlength="50" />
-            <button class="btn btn-sm btn-primary" :disabled="savingLocation" @click="saveLocation">保存</button>
-            <button class="btn btn-sm" @click="editingLocation = false">取消</button>
-          </div>
-        </div>
-        <div class="stat-block">
-          <span class="stat-label">照片数量</span>
-          <span class="stat-value">{{ album.photo_count }} 张</span>
-        </div>
-        <!-- FEAT-118：绑定人物（规则高于人脸识别） -->
-        <div v-if="!editingPerson" class="stat-block stat-clickable" @click="startEditPerson"
-             title="点击设置绑定人物：本相册全部照片将归入该人物，即使人脸识别未认出">
-          <span class="stat-label">绑定人物 👤</span>
-          <span class="stat-value">{{ bindingPerson?.person_name || "点击设置" }}</span>
-        </div>
-        <div v-else class="stat-block stat-edit">
-          <span class="stat-label">绑定人物</span>
-          <div class="loc-edit-row">
-            <input v-model="personInput" class="input-sm"
-                   placeholder="人物名称（留空解除绑定）" maxlength="50"
-                   @keyup.enter="savePerson" />
-            <button class="btn btn-sm btn-primary" :disabled="savingPerson" @click="savePerson">保存</button>
-            <button class="btn btn-sm" @click="editingPerson = false">取消</button>
-          </div>
-        </div>
-        <div class="stat-block">
-          <span class="stat-label">相册大小</span>
-          <span class="stat-value">{{ formatSize(album.size_bytes) }}</span>
-        </div>
-        <div class="stat-block">
-          <span class="stat-label">拍摄时间</span>
-          <span class="stat-value">{{ album.shoot_time || "未知" }}</span>
-        </div>
-        <div class="stat-block">
-          <span class="stat-label">创建时间</span>
-          <span class="stat-value">{{ new Date(album.created_at * 1000).toLocaleDateString() }}</span>
-        </div>
-        <div class="stat-block">
-          <span class="stat-label">更新时间</span>
-          <span class="stat-value">{{ new Date(album.updated_at * 1000).toLocaleDateString() }}</span>
-        </div>
-      </div>
 
-      <!-- 相册标签 -->
-      <div class="album-tags">
-        <div class="album-tags-head">
-          <span class="album-tags-label">相册标签</span>
-          <button v-if="!editingTags" class="btn btn-sm" @click="startEditTags">
-            {{ album.tags.length > 0 ? "编辑标签" : "添加标签" }}
+        <div v-if="editingPerson" class="am-edit-line">
+          <span class="am-edit-label">绑定人物</span>
+          <input
+            v-model="personInput"
+            class="input-sm"
+            placeholder="人物名称（留空解除绑定）"
+            maxlength="50"
+            @keyup.enter="savePerson"
+          />
+          <button class="pbtn pbtn-sm pbtn-primary" :disabled="savingPerson" @click="savePerson">
+            保存
           </button>
+          <button class="pbtn pbtn-sm pbtn-ghost" @click="editingPerson = false">取消</button>
         </div>
-        <div v-if="!editingTags" class="album-tags-display">
-          <span v-for="t in album.tags" :key="t" class="tag-chip">{{ t }}</span>
-          <span v-if="album.tags.length === 0" class="tag-empty">暂无标签</span>
-        </div>
-        <div v-else class="album-tags-edit">
-          <div class="tag-edit-row">
-            <input v-model="tagInput" class="input-sm" placeholder="输入标签后回车/点添加" maxlength="20"
-                   @keyup.enter="addTag" />
-            <button class="btn btn-sm" @click="addTag">添加</button>
+
+        <div v-if="editingTags" class="am-tag-editor">
+          <div class="am-edit-line">
+            <span class="am-edit-label">相册标签</span>
+            <input
+              v-model="tagInput"
+              class="input-sm"
+              placeholder="输入标签后回车 / 点添加（最多 5 个）"
+              maxlength="20"
+              @keyup.enter="addTag"
+            />
+            <button class="pbtn pbtn-sm pbtn-ghost" @click="addTag">添加</button>
+            <button class="pbtn pbtn-sm pbtn-primary" :disabled="savingTags" @click="saveTags">
+              保存
+            </button>
+            <button class="pbtn pbtn-sm pbtn-ghost" @click="editingTags = false">取消</button>
           </div>
-          <div class="tag-list">
-            <span v-for="(t, i) in editTags" :key="i" class="tag-chip editable">
-              {{ t }} <button class="tag-del" @click="removeEditTag(i)">×</button>
+          <div class="am-tag-list">
+            <span v-for="(t, i) in editTags" :key="i" class="tag tag-chip">
+              {{ t }}<button class="tag-del" :title="`移除标签 ${t}`" @click="removeEditTag(i)">×</button>
             </span>
-            <span v-if="editTags.length === 0" class="tag-empty">暂无标签</span>
-          </div>
-          <div class="tag-actions">
-            <button class="btn btn-sm btn-primary" :disabled="savingTags" @click="saveTags">保存</button>
-            <button class="btn btn-sm" @click="editingTags = false">取消</button>
+            <span v-if="!editTags.length" class="am-tag-empty">暂无标签</span>
           </div>
         </div>
       </div>
     </div>
-  </div>
+
+    <!-- 规格铭牌：只读参数，不与左侧读数带重复同一个数 -->
+    <dl class="spec-plate am-spec">
+      <span class="spec-title">SPEC</span>
+      <div v-for="r in specRows" :key="r.k" class="spec-row">
+        <dt>{{ r.k }}</dt>
+        <dd :class="r.cls">{{ r.v }}</dd>
+      </div>
+    </dl>
+  </section>
+
+  <!-- FEAT-244：挑封面 = 在这本相册的照片网格里挑（复用与人像预览同一套网格语言） -->
+  <AlbumCoverPicker
+    v-if="coverPickerOpen"
+    :album-id="album.id"
+    :current-cover="album.cover_path"
+    @close="coverPickerOpen = false"
+    @pick="applyCover"
+  />
 </template>
 
 <style scoped>
-.detail-header {
-  display: flex;
-  gap: 20px;
-  margin-bottom: 24px;
+/* 身份横带：封面 / 信息 / 铭牌三列。横带而非左栏 —— 256px 左栏会把照片网格
+   从 6 列压到 4 列（FEAT-242 的结论，理由未变）。 */
+.am {
+  display: grid;
+  grid-template-columns: 176px minmax(0, 1fr) auto;
+  gap: 16px;
+  align-items: start;
+  padding: 14px 18px;
+  border-radius: var(--r-lg);
+  color: var(--ink);
 }
 
-.cover-large {
-  flex-shrink: 0;
-  width: 200px;
-  height: 150px;
-  border-radius: 8px;
-  overflow: hidden;
+/* ---- 封面：完整显示，不裁切 ---- */
+.am-cover {
   position: relative;
-  background: var(--color-surface-2);
+  width: 176px;
+  align-self: stretch;
+  min-height: 96px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  overflow: hidden;
+  background: var(--groove-bg);
+  box-shadow: var(--e2), inset 0 0 0 1px var(--glass-line);
+  cursor: pointer;
+  transition: box-shadow var(--dur-2) var(--ease-out);
 }
-
-.cover-large img {
+.am-cover:hover {
+  box-shadow: var(--e3), inset 0 0 0 1px var(--glass-line-soft);
+}
+.am-cover:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+/* contain：竖构图 / 超宽构图都留边显示完整，绝不裁掉两头。
+   留边露出 --groove-bg 的槽底，读成「照片放在托盘上」，不是「图片缺失」。 */
+.am-cover-img {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   display: block;
 }
-
-.cover-placeholder {
-  width: 100%;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 40px;
-}
-
-.cover-clickable {
-  cursor: pointer;
-}
-
-.cover-overlay {
+.am-cover-empty {
   position: absolute;
   inset: 0;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  background: rgba(0,0,0,0.45);
-  color: #fff;
-  font-size: 14px;
-  opacity: 0;
-  transition: opacity var(--dur-2);
+  gap: 4px;
+  font-size: 20px;
+  color: var(--ink-faint);
 }
-
-.cover-clickable:hover .cover-overlay {
+.am-cover-empty i {
+  font-size: 9.5px;
+  font-style: normal;
+}
+.am-cover-hint {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 5px 0 6px;
+  font-size: 9.5px;
+  color: var(--plate-ink);
+  background: linear-gradient(transparent, var(--plate-bg) 45%);
+  opacity: 0;
+  transition: opacity var(--dur-2) var(--ease-out);
+}
+.am-cover:hover .am-cover-hint,
+.am-cover:focus-visible .am-cover-hint {
   opacity: 1;
 }
 
-.cover-actions {
-  margin-top: 10px;
-  display: flex;
-  gap: 8px;
-}
-
-.detail-info {
-  flex: 1;
+/* ---- 信息列 ---- */
+.am-info {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 6px;
 }
-
-.detail-name-wrap {
+.am-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.am-title {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  margin: 0;
+  font-size: 22px;
+  font-weight: 740;
+  line-height: 1.16;
+  letter-spacing: -0.028em;
+  color: var(--ink);
   cursor: pointer;
 }
-
-.detail-name {
-  font-size: 24px;
-  font-weight: 700;
-  margin: 0;
-  /* 相册信息头直接落在页面背景上：on-bg 对比色（BUG-2026-0919-004） */
-  color: var(--color-on-bg, var(--color-text));
-}
-
-.name-edit-hint {
-  font-size: 16px;
+.am-pencil {
+  font-size: 11px;
   opacity: 0;
-  transition: opacity var(--dur-2);
+  transition: opacity var(--dur-2) var(--ease-out);
+}
+.am-title:hover .am-pencil {
+  opacity: 0.7;
 }
 
-.detail-name-wrap:hover .name-edit-hint {
-  opacity: 0.6;
-}
-
-.name-edit {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.name-input {
-  font-size: 16px;
-  padding: 8px 12px;
-  border: 1px solid var(--color-primary);
-  border-radius: 6px;
-  outline: none;
-  max-width: 400px;
-}
-
-.name-edit-actions {
-  display: flex;
-  gap: 6px;
-}
-
-.detail-path {
-  font-size: 12px;
-  color: var(--color-on-bg-2, var(--color-text-2));
-  margin: 0;
-}
-
-.path-link {
+.tag-btn {
+  border: 0;
+  font: inherit;
   cursor: pointer;
-  text-decoration: underline dotted;
+  transition: background var(--dur-2) var(--ease-out), color var(--dur-2) var(--ease-out);
+}
+.tag-btn:hover {
+  color: var(--ink);
+  background: var(--hover-bg);
+}
+.tag-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }
 
-.path-link:hover {
-  color: var(--color-primary-text);
-}
-
-.detail-desc-wrap {
-  cursor: pointer;
-  position: relative;
-}
-
-.detail-desc {
-  margin: 0;
-  font-size: 13px;
-  color: var(--color-on-bg-2, var(--color-text-2));
-  line-height: 1.5;
-}
-
-.desc-edit-hint {
-  font-size: 11px;
-  color: var(--color-primary-text);
-  opacity: 0;
-  transition: opacity var(--dur-2);
-}
-
-.detail-desc-wrap:hover .desc-edit-hint {
-  opacity: 1;
-}
-
-.desc-edit {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.desc-textarea {
-  font-size: 13px;
-  padding: 8px 12px;
-  border: 1px solid var(--color-primary);
-  border-radius: 6px;
-  outline: none;
-  resize: vertical;
-  max-width: 500px;
-}
-
-.desc-edit-actions {
-  display: flex;
-  gap: 6px;
-}
-
-.detail-parent {
-  font-size: 12px;
-  color: var(--color-on-bg-2, var(--color-text-2));
-  margin: 0;
-}
-
-.parent-label {
-  color: var(--color-on-bg-2, var(--color-text-2));
-}
-
-.parent-path {
-  cursor: pointer;
-  text-decoration: underline dotted;
-}
-
-.parent-path:hover {
-  color: var(--color-primary-text);
-}
-
-.detail-stats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.stat-block {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  background: rgba(120, 130, 150, 0.08);
-  border-radius: 6px;
-  font-size: 12px;
-}
-
-.stat-label {
-  color: var(--color-on-bg-2, var(--color-text-2));
-  font-weight: 500;
-}
-
-.stat-value {
-  color: var(--color-on-bg, var(--color-text));
-  font-weight: 600;
-}
-
-.stat-clickable {
-  cursor: pointer;
-  transition: background var(--dur-1);
-}
-
-.stat-clickable:hover {
-  background: var(--color-soft-accent, #eef3fb);
-}
-
-.stat-edit {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  padding: 4px 8px;
-}
-
-.loc-edit-row {
-  display: flex;
-  gap: 4px;
-  align-items: center;
-}
-
-.loc-auto-btn {
-  margin-left: 4px;
-  font-size: 11px;
-}
-
-.input-sm {
-  padding: 4px 8px;
-  border: 1px solid var(--color-border);
-  border-radius: 4px;
-  font-size: 12px;
-  outline: none;
-  max-width: 160px;
-  background: var(--color-surface);
-  color: var(--color-text);
-}
-
-.input-sm:focus {
-  border-color: var(--color-primary);
-}
-
-/* 标签 */
-.album-tags {
-  margin-top: 4px;
-}
-
-.album-tags-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 6px;
-}
-
-.album-tags-label {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--color-on-bg-2, var(--color-text-2));
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.album-tags-display {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.tag-chip {
-  display: inline-block;
-  padding: 2px 8px;
-  border-radius: 4px;
-  background: var(--color-soft-accent, #eef3fb);
-  color: var(--color-link, var(--color-primary));
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.tag-chip.editable {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.tag-del {
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  font-size: 14px;
-  color: var(--color-text-2);
+/* 路径：等宽字 + 虚线下划线，读成「地址」而不是可点按钮 */
+.am-path {
+  align-self: flex-start;
+  max-width: 100%;
   padding: 0;
-  line-height: 1;
+  border: 0;
+  background: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-soft);
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.am-path:hover {
+  color: var(--ink-muted);
 }
 
-.tag-del:hover {
-  color: var(--color-danger);
+.am-desc-wrap {
+  cursor: pointer;
+}
+.am-desc {
+  margin: 0;
+  max-width: 680px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink-muted);
+}
+.am-desc-wrap:hover .am-desc {
+  color: var(--ink);
 }
 
-.tag-empty {
-  font-size: 12px;
-  color: var(--color-on-bg-2, var(--color-text-2));
-}
-
-.album-tags-edit {
+.am-desc-edit {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  max-width: 680px;
+}
+.am-textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-xs);
+  background: var(--input-bg);
+  box-shadow: var(--edge);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.55;
+  resize: vertical;
+  outline: none;
+}
+.am-textarea:focus {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+  border-color: transparent;
 }
 
-.tag-edit-row {
+.am-actions {
   display: flex;
-  gap: 4px;
   align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+.am-parent {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: none;
+  font: inherit;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  cursor: pointer;
+  transition: color var(--dur-2) var(--ease-out), border-color var(--dur-2) var(--ease-out);
+}
+.am-parent:hover {
+  color: var(--ink);
+  border-color: var(--brand-line);
 }
 
-.tag-list {
+/* ---- 编辑器（放在信息列内，不撑开标题行） ---- */
+.am-editors {
   display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 4px;
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+}
+.am-edit-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   flex-wrap: wrap;
+}
+.am-edit-label {
+  font-size: 11px;
+  font-weight: 620;
+  color: var(--ink-soft);
+  min-width: 56px;
+}
+.am-name-input {
+  min-width: 260px;
+}
+.input-sm {
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-xs);
+  background: var(--input-bg);
+  box-shadow: var(--edge);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+}
+.input-sm:focus {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+  border-color: transparent;
+}
+.am-tag-list {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  padding-left: 62px;
+}
+.tag-chip {
   gap: 4px;
 }
-
-.tag-actions {
-  display: flex;
-  gap: 6px;
-}
-
-/* 按钮复用 */
-.btn {
-  padding: 8px 16px;
-  border-radius: 8px;
-  border: 1px solid var(--color-border);
-  background: var(--color-surface);
-  cursor: pointer;
-  font-size: 14px;
-  transition: all var(--dur-2);
-  color: var(--color-text);
-}
-
-.btn:hover {
-  border-color: var(--color-primary);
-  color: var(--color-primary-text);
-}
-
-.btn-sm {
-  padding: 4px 10px;
+.tag-del {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
   font-size: 12px;
-  border-radius: 6px;
-}
-
-.btn-primary {
-  background: var(--color-primary);
-  color: var(--color-on-primary);
-  border-color: var(--color-primary);
-}
-
-.btn-primary:hover {
-  background: var(--color-primary-hover);
-  color: #fff;
-}
-
-.btn-ghost {
-  background: transparent;
-  color: var(--color-primary-text);
-  border-color: var(--color-primary);
-}
-
-.btn-ghost:hover {
-  background: color-mix(in srgb, var(--color-primary) 8%, transparent);
-  color: var(--color-primary-hover);
-}
-
-.btn:disabled {
+  line-height: 1;
+  cursor: pointer;
   opacity: 0.6;
-  cursor: not-allowed;
+}
+.tag-del:hover {
+  opacity: 1;
+  color: var(--red-text);
+}
+.am-tag-empty {
+  font-size: 11.5px;
+  color: var(--ink-faint);
+}
+
+/* ---- 规格铭牌 ---- */
+.am-spec {
+  align-self: start;
+  min-width: 208px;
+  margin: 0;
+}
+.am-spec .spec-title {
+  display: block;
+  margin-bottom: 5px;
+}
+
+/* ---- 窄屏：铭牌让位，封面缩到 120px ---- */
+@media (max-width: 1100px) {
+  .am {
+    grid-template-columns: 120px minmax(0, 1fr);
+  }
+  .am-cover {
+    width: 120px;
+  }
+  .am-spec {
+    display: none;
+  }
+  .am-title {
+    font-size: 19px;
+  }
 }
 </style>

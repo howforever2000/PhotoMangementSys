@@ -7,11 +7,16 @@ import { categoryLabel } from "../utils/categoryLabel";
 import ConfirmDialog from "./ConfirmDialog.vue";
 import PerfSettingsDialog from "./settings/PerfSettingsDialog.vue";
 import ModelMissingDialog from "./settings/ModelMissingDialog.vue";
+import PhotoLightbox from "./PhotoLightbox.vue";
 import { SCAN_MODE_TITLE, SCAN_MODE_TIP } from "../utils/scanModeTip";
 import { PERF_TIMEOUT, withTimeout } from "../utils/withTimeout";
 import { useNotify } from "../composables/useNotify";
 
-const props = defineProps<{ albumId: number }>();
+const props = defineProps<{
+  albumId: number;
+  /** FEAT-243：嵌入式模式 —— 外框 / 内距由父级工作窗提供（避免双容器） */
+  flat?: boolean;
+}>();
 const contentStore = useContentStore();
 const notify = useNotify();
 
@@ -169,18 +174,29 @@ const readAlbumContent = trace("readAlbumContent", async () => {
   }
 });
 
-const openImage = trace("openImage", async (path: string) => {
-  try {
-    await openPath(path);
-  } catch (e) {
-    notify.error("无法打开图片", `${path}\n${e}`);
+/** FEAT-243：点文件名 = 用**软件内**大图查看器看原图。
+ *  旧实现 openPath 会拉起系统看图器 —— 那条路上看不到 EXIF / 分类 / 影调，
+ *  也没法左右翻页逐张对比，而这正是扫描结果表要核对的四样东西。
+ *  照片列表取全部扫描结果（不只当前页），左右翻页可跨页。
+ *  路径不在结果里时（理论不该发生）退回系统打开，不当成失败。 */
+const lightboxIndex = ref(-1);
+const lightboxPhotos = computed(() =>
+  comboRows.value.map((r) => ({ path: r.path, albumId: props.albumId })),
+);
+
+const openImage = trace("openImage", (path: string) => {
+  const i = comboRows.value.findIndex((r) => r.path === path);
+  if (i < 0) {
+    void openPath(path).catch((e) => notify.error("无法打开图片", `${path}\n${e}`));
+    return;
   }
+  lightboxIndex.value = i;
 });
 </script>
 
 <template>
   <!-- ============ 组合扫描（FEAT-026，统一 EXIF / 影调 / AI 入口，可折叠） ============ -->
-  <section class="scan-area combo-area glass-surface">
+  <section class="scan-area combo-area glass-surface" :class="{ 'is-flat': flat }">
     <div class="scan-toolbar">
       <div class="combo-title-wrap">
         <p class="scan-sub">勾选扫描类型（可多选，至少一项即可），一次完成 EXIF / 影调 / 人物·文档识别；结果同时写入内容库，可用于智能搜索与语义分类。扫描在后台执行，退出相册页不中断，可随时点击「停止」结束</p>
@@ -281,6 +297,14 @@ const openImage = trace("openImage", async (path: string) => {
     </div>
   </section>
 
+  <!-- FEAT-243：文件名 → 软件内大图查看器（可左右翻页浏览全部扫描结果） -->
+  <PhotoLightbox
+    v-if="lightboxIndex >= 0"
+    :photos="lightboxPhotos"
+    :index="lightboxIndex"
+    @close="lightboxIndex = -1"
+  />
+
   <!-- FEAT-SEM：扫描方式确认（覆盖 / 增量 / 取消） -->
   <ConfirmDialog
     :visible="modeDialogVisible"
@@ -316,6 +340,17 @@ const openImage = trace("openImage", async (path: string) => {
   border-radius: var(--radius-card);
   margin-bottom: 20px;
   background: var(--color-surface);
+}
+
+/* FEAT-243：嵌入左栏工作窗后不再自带边框 / 底色 / 玻璃模糊 */
+.scan-area.is-flat {
+  border: 0;
+  border-radius: 0;
+  margin-bottom: 0;
+  background: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .scan-toolbar {

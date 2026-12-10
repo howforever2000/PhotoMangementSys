@@ -44,6 +44,8 @@ const props = defineProps<{ albumId: number; /** FEAT-034-B：需要滚动定位
   focusPath?: string;
   /** FEAT-095：相册类型（归档 / 隐藏虚拟相册）；决定右键菜单显示「归档」还是「取消归档」 */
   albumKind?: string;
+  /** FEAT-243：嵌入式模式 —— 容器与内距由父级工作窗负责，本组件不再自带外距 */
+  flat?: boolean;
 }>();
 const emit = defineEmits<{
   (e: "count", n: number): void;
@@ -935,7 +937,7 @@ function onKey(e: KeyboardEvent) {
 </script>
 
 <template>
-  <section class="photo-grid-panel">
+  <section class="photo-grid-panel" :class="{ 'is-flat': flat }">
     <header class="pg-header">
       <h3 class="pg-title">照片浏览</h3>
       <span v-if="!loading" class="pg-count">{{ visiblePhotos.length }} / {{ photos.length }} 张</span>
@@ -1252,16 +1254,21 @@ function onKey(e: KeyboardEvent) {
   position: relative;
 }
 
+/* FEAT-243：作为左栏工作窗的内容时，外距由父级负责 */
+.photo-grid-panel.is-flat {
+  margin-top: 0;
+}
+
 /* 子框内滚动：高度自适应视口，照片多时整页不再被拖长 */
 .pg-scroll {
   position: relative;
   max-height: calc(100vh - 300px);
   min-height: 240px;
   overflow-y: auto;
-  border: 1px solid #eceef2;
+  border: 1px solid var(--line-strong, #eceef2);
   border-radius: 10px;
   padding: 12px;
-  background: #fafbfc;
+  background: var(--surface-solid, #fafbfc);
   scrollbar-width: thin;
 }
 

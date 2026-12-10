@@ -9925,7 +9925,109 @@
       ],
       "created_at": "2026-12-08T13:15:00+08:00",
       "updated_at": "2026-12-08T13:15:00+08:00"
+    },
+    {
+      "id": "FEAT-242",
+      "name": "相册详情页 · 珍珠玻璃改版视觉稿（未落地）",
+      "module": "design/preview/proposal/album-detail",
+      "status": "in_progress",
+      "purpose": "现有 AlbumDetail 详情页把封面、元信息、标签、地点、人物、统计、搜索、扫描、照片网格全部平铺在同一列，信息层级塌陷、首屏读不到照片。本条目登记的是「只出效果图、不改业务代码」阶段的视觉稿，用于在动手改 src 之前先对齐版式与密度。",
+      "implementation": "1) 版式采用封面横带式（方案 D）：相册身份横带（封面缩略 104px + 名称 + 路径 + 描述 + 操作胶囊 +右侧深色规格铭牌）→ 4 列读数带 → 两条默认收起的折叠条（照片搜索 / 组合扫描）→ 全宽照片面板（分段视图 + 面板内筛选 + 6 列网格 + 分页脚）。选横带不选 256px 左栏，是因为左栏会把照片网格从 6 列压到 4 列。2) 视觉稿是自包含 HTML（design/preview/proposal/album-detail/mock-album-detail.html），直接 <link> 引用 src/assets/pearl-glass.css，内联 <style> 只写排版、不新增任何色值（已用正则扫描确认 0 处裸 hex / rgb）。3) 深浅色各出一张 PNG：playwright chromium.launch({channel:'msedge'}) 免下载浏览器，viewport 1440x1000、deviceScaleFactor 2、fullPage，用 ?theme=light|dark 切换。4) 缩略图素材由 .visual/gen_album_assets.py 生成：多来源（palette_test/orig 原片 + covers 封面图）按 3x3 非重叠切块 + 来源轮转交错，再用 32px 缩略图标准差做细节度过滤（阈值 26）淘汰纯天空/纯墙面块，避免网格读成占位图。",
+      "highlights": "· 一屏只 1 个 metric-m（照片总数），其余降 metric-s，符合 06-instruments 的仪器化纪律；右侧 spec-plate 只放左侧不重复的参数（目录/首拍/末拍/格式/扫描时间）。· 选中态用青柠（--lime 2px 环 + --lime-soft 外环 + 勾选角标），蓝色 --blue 只留给唯一主操作；FEAT-034-B 的定位高亮用蓝色 2px 环 + 「已定位」胶囊，与选中态在色相上可区分。· 位置信息只由面包屑承担，页头不放英文眉标、不放 01/02 编号（12-acceptance §2）。· 玻璃强度取「克制」：只用 m-surface 面板级玻璃 + 静态环境光，不做 feDisplacementMap 折射/色散。· 深色下靠 --line/--glass-line 令牌自动反相，未按 mode.isDark 硬二分。",
+      "tests": "视觉稿自查：裸色值扫描 0 处；m-pill 3 处（≤3）；m-surface 5 处；m-groove 1 处；metric-m 1 处；pbtn-primary 0 处（本页无唯一主操作，不硬凑）。截图 css 高度 1605px，控制台 0 报错。未运行 vue-tsc / cargo check（本轮不动 src）。",
+      "related_files": [
+        "design/preview/proposal/album-detail/mock-album-detail.html",
+        "design/preview/proposal/album-detail/mock-album-detail-light.png",
+        "design/preview/proposal/album-detail/mock-album-detail-dark.png",
+        "design/preview/proposal/album-detail/assets/",
+        ".visual/gen_album_assets.py",
+        ".visual/shoot_album_detail.cjs",
+        "src/assets/pearl-glass.css",
+        "src/views/AlbumDetail.vue"
+      ],
+      "keywords": [
+        "相册详情",
+        "视觉稿",
+        "效果图",
+        "珍珠玻璃",
+        "pearl-glass",
+        "封面横带",
+        "规格铭牌",
+        "仪器化读数",
+        "折叠条",
+        "mockup",
+        "feat242"
+      ],
+      "created_at": "2026-12-10T15:54:12+08:00",
+      "updated_at": "2026-12-10T15:54:12+08:00"
+    },
+    {
+      "id": "FEAT-243",
+      "name": "相册详情 · 左栏切换版落地（珍珠玻璃）",
+      "module": "src/views/AlbumDetail.vue、src/components/AlbumMeta.vue、pearl-glass.css 接入",
+      "status": "done",
+      "purpose": "FEAT-242 视觉稿的落地：把「照片搜索 / 组合扫描 / 缩略图浏览」三条 CollapseSection 折叠条改成左栏三项常驻切换，让照片网格不再被工具面板顶出首屏；封面改为完整显示（不裁切），点封面用软件内大图查看器看原图。",
+      "implementation": "1) AlbumDetail 重写为珍珠玻璃整页画布（.pg + --canvas + 两处 ambient 光，深浅随 theme.isDark 走 data-theme）；四段结构 = 身份横带(AlbumMeta) + 读数带(不套容器，发丝线分隔) + 216px 左栏 + 工作窗。2) 左栏三项 photos/search/scan，选中项 = m-pill 配方 + 左缘 2px 青柠；当前面板存 localStorage(pm-album-detail-panel)，路由 ?panel= 可显式覆盖；三面板 v-show 而非 v-if —— 扫描进度与缩略图缓存必须跨切换保留（与 CollapseSection 的既有结论一致）。3) 读数带全部由相册字段推导（photo_count / scanned_photo_count / size_bytes / video_count / animated_count），不新增请求；待扫描占比条用 --hatch 斜线表示「待办占比」。4) 三个子组件新增 flat 嵌入模式：PhotoGrid 去掉 margin-top、ContentSearch 去掉边框/底色/内距、ScanPanel 去掉 glass-surface 边框与模糊，避免「双层容器」。5) 封面 object-fit: contain 完整显示（旧版 200×150 的 cover 会把竖构图与超宽构图裁掉两头）；点封面 emit view-cover → 父视图打开 PhotoLightbox，用软件内大图查看器看原图；「更换封面」降级为独立按钮，两个意图不再抢同一次点击。6) AlbumMeta 重排为横带：116px 封面（拉伸等高）+ 标题/地点/人物/标签可点标签 + 路径 + 说明 + 操作 + 右侧深色规格铭牌（目录/首拍/创建/更新/状态）；不重复读数带已有的数字。编辑能力全部保留（名称/说明/地点含自动识别/绑定人物/标签），编辑器收在信息列内，不撑开标题行。7) pearl-glass.css 首次接入 main.ts —— 全部规则作用域化在 .pg 之下，未加 .pg 的页面零影响。8) 扫描结果表与内容搜索结果里的**文件名**点击：从 openPath（拉系统看图器）改为软件内 PhotoLightbox，浏览序列取该组全部结果（不只当前页），可左右翻页跨页对比 EXIF/分类/影调；关键词命中与条件过滤是两组独立列表，各自传自己的序列；路径不在序列里时退回系统打开。",
+      "highlights": "判断依据不是「哪种好看」，而是操作的循环形态：工具是常驻切换 → 左栏；目的地是进入再退出 → 列表。折叠条每次切换要「展开 A → 收起 A → 展开 B」且展开后把网格顶出屏外，左栏是一次点击、零位移。虚拟相册（归档/隐藏）只保留浏览项，带 ?panel=scan 进来会回落到 photos。PhotoGrid 的 .pg-scroll 两处裸色值（#eceef2 / #fafbfc）改为 var(--line-strong) / var(--surface-solid) 并留原值为兜底 —— 深色画布下不再出现白块。AppHeader 左右内距在本页与内容同轴（:deep(.mh) 覆盖 --sp-8 的 52px 为 28px）。",
+      "tests": "npx vue-tsc --noEmit 通过（0 error，两次：结构重排后 + 文件名改 Lightbox 后）；npx vite build 通过（7.85s / 8.00s）。未做浏览器实拍：本会话 Managed Processes 被禁用（PROCESS_FEATURE_DISABLED），无法起 vite dev server 给 Playwright 截图 —— 视觉验证依据是同一份令牌渲染的视觉稿 mock-v2-*.png。",
+      "related_files": [
+        "src/views/AlbumDetail.vue",
+        "src/components/AlbumMeta.vue",
+        "src/components/PhotoGrid.vue",
+        "src/components/ContentSearch.vue",
+        "src/components/ScanPanel.vue",
+        "src/main.ts",
+        "src/assets/pearl-glass.css",
+        "design/preview/proposal/album-detail/mock-album-detail-v2.html",
+        ".visual/shoot_album_detail_v2.cjs"
+      ],
+      "keywords": [
+        "相册详情",
+        "左栏切换",
+        "侧边栏",
+        "照片搜索",
+        "组合扫描",
+        "照片浏览",
+        "珍珠玻璃",
+        "pearl-glass",
+        "封面不裁切",
+        "PhotoLightbox",
+        "原图查看",
+        "feat243"
+      ],
+      "created_at": "2026-12-10T18:20:00+08:00",
+      "updated_at": "2026-12-10T18:20:00+08:00"
+    },
+    {
+      "id": "FEAT-244",
+      "name": "相册详情体验三修：搜索结果改图片网格 / 封面挑选用相册预览 / 回到页眉浮钮",
+      "module": "src/components/ContentSearch.vue、src/components/AlbumCoverPicker.vue（新增）、src/components/AlbumMeta.vue、src/views/AlbumDetail.vue",
+      "status": "done",
+      "purpose": "用户实拍反馈三条：① 内容搜索结果是一行行“路径 + 几枚浅底芯片”，搜图却要先点开才知道对不对；② 封面太小且留边，点“更换封面”弹的是系统文件选择器 —— 挑封面应该在这本相册里挑；③ 页面变长后向下滑要回页头只能一路滚。",
+      "implementation": "1) ContentSearch 两处结果区（关键词命中 / 条件过滤）从 content-hit-list 文本行改为 cs-grid 缩略图网格：256px 指纹缓存缩略图（albumStore.getPhotoThumbs，分批 60 张、只取当前页），左上分类徽标 / 右上影调徽标，悬停才出等宽文件名图注；点击仍进 PhotoLightbox（浏览序列取该组全部结果）。删掉只为文本行服务的 highlight / contentHitName / contentHitNameHighlighted 三个函数。2) 新增 AlbumCoverPicker.vue：弹层 + 照片网格（与人像预览同一套语言），list_album_photos 取列表、缩略图分批 48 张、滚到距底 240px 自动追加（每批 120 张可见），点一格 emit pick(path) → AlbumMeta 调 set_cover 写库并刷新相册列表；当前封面用青柠环 + 「当前封面」角标。不 Teleport：必须落在 .pg 令牌作用域里，position: fixed 同样能盖满视口。3) AlbumMeta 删掉 @tauri-apps/plugin-dialog 的 open() 系统文件选择器（连同 chooseCover），封面点击与「更换封面」统一进选封面弹层；封面宽 116 → 176px（等高拉伸），仍 object-fit: contain 完整显示。4) AlbumDetail 加回到页眉浮钮：window scroll + rAF 节流（每帧最多算一次），>320px 淡入，固定右下 26px/40px 的 m-pill 圆钮，平滑 scrollTo top；onBeforeUnmount 摘监听。同时移除为“封面看原图”服务的 coverLb 状态与 PhotoLightbox（职责已交给挑封面弹层）。",
+      "highlights": "搜索的价值是“看到图”，不是“看到文件名”，所以主信息从文本行换成缩略图，文件名降级为悬停图注（保留等宽字与路径 title）。挑封面是“在相册里挑一张”而不是“在磁盘上找一个文件”，所以用相册自己的照片网格；缩略图复用后端指纹缓存，不新增接口。回到页眉用 rAF 节流而不是裸 scroll 回调，避免长列表下每帧重排；<prefers-reduced-motion> 下动画走降级时长。弹层刻意不 Teleport，否则 .pg 的 --ink/--line/--surface-solid 全部丢失。",
+      "tests": "npx vue-tsc --noEmit 通过（0 error，含 noUnusedLocals：toneLabelMap 已由右上影调徽标消费）；npx vite build 通过（7.49s）。未做浏览器实拍（Managed Processes 被禁用，无法起 dev server）。",
+      "related_files": [
+        "src/components/ContentSearch.vue",
+        "src/components/AlbumCoverPicker.vue",
+        "src/components/AlbumMeta.vue",
+        "src/views/AlbumDetail.vue"
+      ],
+      "keywords": [
+        "相册详情",
+        "搜索结果图片网格",
+        "缩略图网格",
+        "封面挑选",
+        "AlbumCoverPicker",
+        "回到顶部",
+        "回到页眉",
+        "back to top",
+        "rAF 节流",
+        "feat244"
+      ],
+      "created_at": "2026-12-10T19:05:00+08:00",
+      "updated_at": "2026-12-10T19:05:00+08:00"
     }
   ],
-  "updated": "2026-12-08T05:15:00.000+00:00"
+  "updated": "2026-12-10T11:05:00.000Z"
 }

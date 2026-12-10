@@ -1,12 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useAlbumStore } from "../stores/album";
 import { useThemeStore } from "../stores/theme";
 import { trace } from "../utils/trace";
 import ConfirmDialog from "../components/ConfirmDialog.vue";
 import AlbumMeta from "../components/AlbumMeta.vue";
-import CollapseSection from "../components/CollapseSection.vue";
 import ContentSearch from "../components/ContentSearch.vue";
 import BreadcrumbNav from "../components/BreadcrumbNav.vue";
 import ScanPanel from "../components/ScanPanel.vue";
@@ -14,6 +13,30 @@ import PhotoGrid from "../components/PhotoGrid.vue";
 import { useNotify } from "../composables/useNotify";
 import { useVaultStore } from "../stores/vault";
 import AppHeader from "../components/ui/AppHeader.vue";
+import { formatSize } from "../types/album";
+
+/**
+ * 相册详情（FEAT-243 · 左栏切换版）
+ *
+ * ══════════════════════════════════════════════════════════════════════════
+ * 为什么把「照片搜索 / 组合扫描 / 照片浏览」从三条折叠条改成左栏三项
+ * ──────────────────────────────────────────────────────────────────────────
+ * 折叠条承载的是**同一张照片列表的三个工具**，而工具是「常驻切换」的循环形态：
+ * 折叠条要求用户「展开 A → 收起 A → 展开 B」，每次切换多两个动作，且展开后把
+ * 照片网格顶到屏外；左栏是「点一下换工具」，切换零位移，照片区始终在原地。
+ * 判断依据不是哪种好看，而是操作的循环形态（FEAT-105 同一条结论）。
+ *
+ * 结构（四段，与珍珠玻璃外壳语法一致）：
+ *   ① 身份横带 AlbumMeta（封面 / 名称 / 路径 / 说明 / 操作 + 右列规格铭牌）
+ *   ② 读数带（不套容器，只用发丝线分隔）：总数 / 已扫描 / 待扫描 / 体积
+ *   ③ 左栏（216px，选中项 = 槽里被举起的那块玻璃）
+ *   ④ 工作窗（三层子组件按 flat 模式嵌入，各自保留内部工具条）
+ *
+ * 状态纪律：
+ *   · 三个面板用 v-show 而不是 v-if —— 扫描进度、缩略图缓存必须跨切换保留
+ *     （与 CollapseSection 的 v-show 结论一致）。
+ *   · 当前面板存 localStorage（刷新后停在原面板），路由 ?panel= 可显式指定。
+ * ══════════════════════════════════════════════════════════════════════════ */
 
 const route = useRoute();
 const router = useRouter();
@@ -23,26 +46,13 @@ const notify = useNotify();
 /** FEAT-095：隐藏相册解锁态（未解锁时禁止直达详情页） */
 const vault = useVaultStore();
 
-/** 页面级主题变量：本页按钮/文本直接落在页面背景上 ——
- *  颜色跟随实际背景的对比度（theme.onBg*），按钮底/边框按 onBgDark 二分；
- *  旧写法按 mode.isDark 二分，浅色预设下白字融进浅背景。 */
-const detailVars = computed(() => {
-  const onDark = theme.onBgDark; // true = 浅背景配深字
-  return {
-    "--detail-text": theme.onBgColor,
-    "--detail-muted": theme.onBgSubColor,
-    "--detail-btn-bg": onDark ? "rgba(0,0,0,.05)" : "rgba(255,255,255,.06)",
-    "--detail-btn-border": onDark ? "rgba(0,0,0,.16)" : "rgba(255,255,255,.18)",
-    "--detail-btn-hover": onDark ? "rgba(0,0,0,.1)" : "rgba(255,255,255,.13)",
-  };
-});
-
 const albumId = Number(route.params.id);
 
-/** FEAT-034-B：来自路由 query.focus 的需要高亮定位的照片路径。
- *  - Timeline 右下角按钮跳转携带该 query。
- *  - 路径含特殊字符时由 encodeURIComponent/decodeURIComponent 处理。
- *  - reactive：路由 query 变化（如同页中切换）也会响应。 */
+/** 页面级主题：珍珠玻璃的画布跟随应用深浅（浅色 → 纸面，深色 → 墨面）。
+ *  判据用 theme.isDark（与 body.theme-dark 同源），不另建一套开关。 */
+const pgTheme = computed(() => (theme.isDark ? "dark" : "light"));
+
+/** FEAT-034-B：来自路由 query.focus 的需要高亮定位的照片路径。 */
 const focusPath = computed(() => {
   const v = route.query.focus;
   if (typeof v !== "string" || !v) return undefined;
@@ -52,6 +62,7 @@ const focusPath = computed(() => {
     return v;
   }
 });
+
 const loadError = ref(false);
 const settingCover = ref(false);
 const deleting = ref(false);
@@ -62,18 +73,19 @@ const load = trace("load", async () => {
   try {
     console.log("[DETAIL] load: albumId=", albumId);
     await store.fetchAlbum(albumId);
-    console.log("[DETAIL] load result: folder_id=", store.currentAlbum?.folder_id, "folder_path=", store.currentAlbum?.folder_path);
+    console.log(
+      "[DETAIL] load result: folder_id=",
+      store.currentAlbum?.folder_id,
+      "folder_path=",
+      store.currentAlbum?.folder_path,
+    );
     loadError.value = false;
   } catch {
     loadError.value = true;
   }
 });
 
-/** FEAT-E：返回上一级
- *  - 优先 router.back()（从 Memores/Timeline 跳转过来时回到上一页）
- *  - 若无历史（直接进入），回退到相册列表
- *  - 主页按钮始终可用（提供"随时回到主页"的兜底）
- */
+/** FEAT-E：返回上一级（优先历史返回，直接进入则回相册列表） */
 function goBack() {
   if (window.history.length > 1) {
     router.back();
@@ -86,7 +98,6 @@ function goBack() {
 const breadcrumbs = computed((): { label: string; to?: string }[] => {
   const crumbs: { label: string; to?: string }[] = [{ label: "相册列表", to: "/albums" }];
   if (store.currentAlbum) {
-    // 有父分组时显示父分组
     if (store.currentAlbum.folder_path) {
       const parts = store.currentAlbum.folder_path.split("/").filter(Boolean);
       for (const part of parts) {
@@ -102,7 +113,10 @@ const deleteAlbum = trace("deleteAlbum", async () => {
   if (deleting.value) return;
   // FEAT-095：归档 / 隐藏是系统内置虚拟相册，删掉会导致标记数据无处安放
   if (isVirtual.value) {
-    notify.warning("系统内置相册不可删除", "「归档」与「隐藏」相册由系统维护，请通过照片的归档 / 隐藏操作来管理内容。");
+    notify.warning(
+      "系统内置相册不可删除",
+      "「归档」与「隐藏」相册由系统维护，请通过照片的归档 / 隐藏操作来管理内容。",
+    );
     return;
   }
   const name = store.currentAlbum?.name ?? "";
@@ -130,103 +144,342 @@ function handleAlbumUpdate(updated: any) {
   store.currentAlbum = updated;
 }
 
-onMounted(load);
+/* ══════════════════════════════════════════════════════════════════════════
+   左栏面板
+   ══════════════════════════════════════════════════════════════════════════ */
+type PanelKey = "photos" | "search" | "scan";
+const PANEL_KEY = "pm-album-detail-panel";
+const PANEL_KEYS: PanelKey[] = ["photos", "search", "scan"];
+
+function isPanelKey(v: unknown): v is PanelKey {
+  return typeof v === "string" && (PANEL_KEYS as string[]).includes(v);
+}
+
+/** 初始面板：路由 ?panel= 优先 → 上次选择 → 照片浏览。
+ *  路由参数优先是为了让「在浏览中定位」这类跳转能明确指定落到哪一栏。 */
+function initialPanel(): PanelKey {
+  const fromQuery = route.query.panel;
+  if (isPanelKey(fromQuery)) return fromQuery;
+  try {
+    const saved = localStorage.getItem(PANEL_KEY);
+    if (isPanelKey(saved)) return saved;
+  } catch {
+    /* localStorage 不可用时按默认值 */
+  }
+  return "photos";
+}
+
+const panel = ref<PanelKey>(initialPanel());
+watch(panel, (v) => {
+  try {
+    localStorage.setItem(PANEL_KEY, v);
+  } catch {
+    /* 忽略：不持久化也不影响功能 */
+  }
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+   读数（唯一事实：全部从相册字段推导，不额外请求）
+   ══════════════════════════════════════════════════════════════════════════ */
+const totalCount = computed(() => store.currentAlbum?.photo_count ?? 0);
+const scannedCount = computed(() => store.currentAlbum?.scanned_photo_count ?? 0);
+const pendingCount = computed(() => Math.max(0, totalCount.value - scannedCount.value));
+const scannedPct = computed(() =>
+  totalCount.value > 0 ? Math.min(100, (scannedCount.value / totalCount.value) * 100) : 0,
+);
+const pendingPct = computed(() => Math.max(0, 100 - scannedPct.value));
+const avgSize = computed(() =>
+  totalCount.value > 0 ? (store.currentAlbum?.size_bytes ?? 0) / totalCount.value : 0,
+);
+const mediaSub = computed(() => {
+  const a = store.currentAlbum;
+  if (!a) return "";
+  const bits: string[] = [];
+  if (a.video_count > 0) bits.push(`${a.video_count} 个视频`);
+  if (a.animated_count > 0) bits.push(`${a.animated_count} 张动图`);
+  return bits.length ? `含 ${bits.join(" · ")}` : "仅静态照片";
+});
 
 /* ---- FEAT-095：虚拟相册（归档 / 隐藏）差异化处理 ---- */
-
-/** 当前相册是否虚拟（归档 / 隐藏） */
 const isVirtual = computed(() => {
   const k = store.currentAlbum?.kind;
   return k === "archived" || k === "hidden";
 });
 
+const railItems = computed(() => {
+  const items: {
+    key: PanelKey;
+    icon: string;
+    title: string;
+    meta: string;
+    num: string;
+  }[] = [
+    {
+      key: "photos",
+      icon: "🖼️",
+      title: "照片浏览",
+      meta: "按拍摄时间倒序",
+      num: totalCount.value.toLocaleString(),
+    },
+  ];
+  // 虚拟相册（归档 / 隐藏）没有可搜索 / 可扫描的相册上下文，只保留浏览
+  if (!isVirtual.value) {
+    items.push(
+      {
+        key: "search",
+        icon: "🔍",
+        title: "照片搜索",
+        meta: "关键词 · EXIF · 影调",
+        num: "",
+      },
+      {
+        key: "scan",
+        icon: "🧩",
+        title: "组合扫描",
+        meta: pendingCount.value > 0 ? `${pendingCount.value} 张待扫描` : "已全部扫描",
+        num: pendingCount.value > 0 ? `${Math.round(scannedPct.value)}%` : "✓",
+      },
+    );
+  }
+  return items;
+});
+
+/** 虚拟相册没有搜索 / 扫描面板；直接带着 ?panel=scan 进来时回落到浏览 */
+watch(
+  [isVirtual, panel],
+  () => {
+    if (isVirtual.value && panel.value !== "photos") panel.value = "photos";
+  },
+  { immediate: true },
+);
+
 /**
  * 隐藏相册在未解锁时不允许直达详情页（绕过相册管理的密码门禁）
- *
- * 直接访问 `/album/:id` 也拦一道：隐藏相册的门禁不能只做在列表过滤上，
- * 否则把 id 写进地址栏就等于绕过密码。
  */
 const vaultDenied = computed(
   () => store.currentAlbum?.kind === "hidden" && !vault.hiddenUnlocked,
 );
+
+/* ══════════════════════════════════════════════════════════════════════════
+   回到页眉（FEAT-244）
+   ──────────────────────────────────────────────────────────────────────────
+   本页现在是「横带 + 读数 + 一张很高的网格」，向下浏览后要回到页头只能一路滚 ——
+   给一个只在滚动超过 320px 才出现的浮钮。滚动监听用 rAF 节流（每帧最多算一次），
+   离开页面必须摘掉，否则在其它页面会白算一遍 window 滚动。
+   ══════════════════════════════════════════════════════════════════════════ */
+const showBackTop = ref(false);
+let scrollTicking = false;
+
+function onWindowScroll() {
+  if (scrollTicking) return;
+  scrollTicking = true;
+  requestAnimationFrame(() => {
+    showBackTop.value = window.scrollY > 320;
+    scrollTicking = false;
+  });
+}
+
+function backToTop() {
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+onMounted(() => {
+  load();
+  window.addEventListener("scroll", onWindowScroll, { passive: true });
+  onWindowScroll();
+});
+onBeforeUnmount(() => {
+  window.removeEventListener("scroll", onWindowScroll);
+});
 </script>
 
 <template>
-  <div class="detail-page" :style="detailVars">
-    <!-- FEAT-105：相册详情属于相册管理模块。模块页头 + 面包屑（三级）：
-         相册管理 › 当前相册。面包屑就是这一级的导航，不再另加 tab。 -->
+  <div class="pg ad-page" :data-theme="pgTheme">
+    <!-- FEAT-105：相册详情属于相册管理模块。页头只说明「你在哪」，不含一级导航 -->
     <AppHeader title="相册管理" icon="📁" :meta="store.currentAlbum?.name || ''" />
-    <!-- 顶部导航栏 -->
-    <nav class="detail-nav">
-      <div class="nav-left">
-        <!-- P1 面包屑导航 -->
+
+    <div class="ad-body">
+      <!-- 位置信息只由面包屑承担；危险操作贴同一行右端 -->
+      <nav class="ad-crumbs">
         <BreadcrumbNav :crumbs="breadcrumbs" />
-      </div>
-      <div class="nav-actions">
-        <!-- FEAT-095：虚拟相册不提供「删除相册」入口（系统内置，不可删） -->
-        <button v-if="!isVirtual" class="btn btn-danger" :disabled="deleting" @click="deleteAlbum">
+        <span class="ad-sp" />
+        <button
+          v-if="!isVirtual"
+          class="pbtn pbtn-sm pbtn-text is-danger"
+          :disabled="deleting"
+          @click="deleteAlbum"
+        >
           {{ deleting ? "删除中…" : "删除相册" }}
         </button>
-      </div>
-    </nav>
+      </nav>
 
-    <!-- 加载失败提示 -->
-    <div v-if="loadError" class="not-found">
-      <p>相册不存在或已删除</p>
-      <button class="btn btn-primary" @click="goBack">返回列表</button>
-    </div>
-
-    <!-- FEAT-095：隐藏相册未解锁（地址栏直达时的兜底拦截） -->
-    <div v-else-if="vaultDenied" class="not-found">
-      <p>🔒 该相册已隐藏，需在「个人信息」中输入密码解锁后才能查看。</p>
-      <button class="btn btn-primary" @click="goBack">返回列表</button>
-    </div>
-
-    <template v-else-if="store.currentAlbum">
-      <!-- FEAT-095：虚拟相册横幅（说明这是归档 / 隐藏聚合视图，且不可删除相册本身） -->
-      <div v-if="isVirtual" class="virtual-banner">
-        <span v-if="store.currentAlbum.kind === 'archived'">📦</span>
-        <span v-else>🔒</span>
-        <b>{{ store.currentAlbum.name }}</b>
-        <span class="virtual-desc">{{ store.currentAlbum.description }}</span>
-        <span class="virtual-tip">照片仍在原位置，可在此批量打分 / 标签 / 归档 / 删除，或取回原相册。</span>
+      <!-- 加载失败 -->
+      <div v-if="loadError" class="ad-empty">
+        <p>相册不存在或已删除</p>
+        <button class="pbtn pbtn-sm pbtn-secondary" @click="goBack">返回列表</button>
       </div>
 
-      <!-- 相册信息头（虚拟相册无封面 / 简介可编辑能力，跳过） -->
-      <AlbumMeta
-        v-if="!isVirtual"
-        :album="store.currentAlbum"
-        :setting-cover="settingCover"
-        @update:album="handleAlbumUpdate"
-        @delete="deleteAlbum"
-      />
+      <!-- FEAT-095：隐藏相册未解锁（地址栏直达时的兜底拦截） -->
+      <div v-else-if="vaultDenied" class="ad-empty">
+        <p>🔒 该相册已隐藏，需在「个人信息」中输入密码解锁后才能查看。</p>
+        <button class="pbtn pbtn-sm pbtn-secondary" @click="goBack">返回列表</button>
+      </div>
 
-      <!-- 三个功能区统一用 CollapseSection 折叠：搜索 / 扫描在前，缩略图浏览在最后 -->
-      <CollapseSection v-if="!isVirtual" title="🔍 照片搜索" storage-key="detail-search">
-        <ContentSearch :album-id="albumId" />
-      </CollapseSection>
+      <template v-else-if="store.currentAlbum">
+        <!-- FEAT-095：虚拟相册横幅（系统维护，不可删相册本身） -->
+        <div v-if="isVirtual" class="virtual-banner">
+          <span>{{ store.currentAlbum.kind === "archived" ? "📦" : "🔒" }}</span>
+          <b>{{ store.currentAlbum.name }}</b>
+          <span class="vb-desc">{{ store.currentAlbum.description }}</span>
+          <span class="vb-tip">
+            照片仍在原位置，可在此批量打分 / 标签 / 归档 / 删除，或取回原相册。
+          </span>
+        </div>
 
-      <!-- 扫描面板：组合扫描（EXIF/影调/AI 统一入口，后台执行）。人物注册表已移至智慧相册 -->
-      <CollapseSection
-        v-if="!isVirtual"
-        title="🧩 组合扫描"
-        subtitle="EXIF / 影调 / AI 统一入口 · 后台执行 · 退出页面不中断"
-        storage-key="detail-scan"
-      >
-        <ScanPanel :album-id="albumId" />
-      </CollapseSection>
-
-      <!-- 照片网格浏览：相册内照片一览 + 大图查看（放在最后，作为浏览区） -->
-      <CollapseSection title="🖼️ 缩略图浏览" storage-key="detail-photos">
-        <!-- FEAT-034-B：接收路由 query.focus（时间线跳转定位目标照片路径）
-             FEAT-095：albumKind 传给 PhotoGrid，决定右键菜单是「归档」还是「取消归档」 -->
-        <PhotoGrid
-          :album-id="albumId"
-          :focus-path="focusPath"
-          :album-kind="store.currentAlbum.kind"
+        <!-- ① 身份横带（封面 / 名称 / 路径 / 说明 / 操作 + 规格铭牌） -->
+        <AlbumMeta
+          v-if="!isVirtual"
+          :album="store.currentAlbum"
+          :setting-cover="settingCover"
+          @update:album="handleAlbumUpdate"
+          @delete="deleteAlbum"
         />
-      </CollapseSection>
-    </template>
+
+        <!-- ② 读数带：一屏只有一个最大读数（照片总数），其余降一档 -->
+        <section class="ad-reads" aria-label="相册读数">
+          <div class="ad-read">
+            <div class="metric metric-m">
+              <span class="metric-label">照片总数</span>
+              <span class="metric-figure tnum">
+                {{ totalCount.toLocaleString() }}<sup class="metric-unit">张</sup>
+              </span>
+            </div>
+            <div class="ad-read-sub">{{ mediaSub }}</div>
+          </div>
+
+          <div class="ad-read">
+            <div class="metric metric-s">
+              <span class="metric-label">已扫描内容</span>
+              <span class="metric-figure tnum">
+                {{ scannedCount.toLocaleString() }}<sup class="metric-unit">张</sup>
+              </span>
+            </div>
+            <div class="ad-read-sub">
+              <span class="meter"><i :style="{ width: scannedPct + '%' }" /></span>
+              <span class="mono">{{ scannedPct.toFixed(1) }}%</span>
+            </div>
+          </div>
+
+          <div class="ad-read">
+            <div class="metric metric-s">
+              <span class="metric-label">待扫描</span>
+              <span class="metric-figure tnum">
+                {{ pendingCount.toLocaleString() }}<sup class="metric-unit">张</sup>
+              </span>
+            </div>
+            <div class="ad-read-sub">
+              <span class="ratio is-hatch"><i :style="{ width: pendingPct + '%' }" /></span>
+              <span class="mono">{{ pendingPct.toFixed(1) }}%</span>
+            </div>
+          </div>
+
+          <div class="ad-read">
+            <div class="metric metric-s">
+              <span class="metric-label">占用体积</span>
+              <span class="metric-figure tnum">
+                {{ formatSize(store.currentAlbum.size_bytes) }}
+              </span>
+            </div>
+            <div class="ad-read-sub">
+              {{ totalCount > 0 ? `平均 ${formatSize(avgSize)} / 张` : "空相册" }}
+            </div>
+          </div>
+        </section>
+
+        <!-- ③ 左栏 + ④ 工作窗 -->
+        <div class="ad-split">
+          <aside class="ad-rail m-surface">
+            <div class="ad-rail-label">工具</div>
+
+            <button
+              v-for="it in railItems"
+              :key="it.key"
+              type="button"
+              class="ad-rail-item"
+              :class="{ on: panel === it.key }"
+              :aria-current="panel === it.key ? 'true' : undefined"
+              @click="panel = it.key"
+            >
+              <span class="ri-ico" aria-hidden="true">{{ it.icon }}</span>
+              <span class="ri-text">
+                <span class="ri-title">{{ it.title }}</span>
+                <span class="ri-meta">{{ it.meta }}</span>
+              </span>
+              <span v-if="it.num" class="ri-num">{{ it.num }}</span>
+            </button>
+
+            <div class="ad-rail-foot">
+              <b>切面板不离开本页</b>
+              扫描在后台继续运行，退出相册也不会中断。
+            </div>
+          </aside>
+
+          <div class="ad-panes">
+            <!-- 照片浏览：网格自带工具条（标题 / 缩放 / 选择 / 刷新 / 类型），
+                 所以本窗不再加一层窗头，避免两条标题叠在一起 -->
+            <section v-show="panel === 'photos'" class="ad-pane m-surface" aria-label="照片浏览">
+              <!-- FEAT-034-B：路由 query.focus 定位目标照片
+                   FEAT-095：albumKind 决定右键菜单是「归档」还是「取消归档」 -->
+              <PhotoGrid
+                :album-id="albumId"
+                :focus-path="focusPath"
+                :album-kind="store.currentAlbum.kind"
+                flat
+              />
+            </section>
+
+            <section v-show="panel === 'search'" class="ad-pane m-surface" aria-label="照片搜索">
+              <header class="ad-pane-head">
+                <h2 class="section-label">照片搜索</h2>
+                <span class="pgpanel-meta">在本相册内按内容 / 关键词 / EXIF 过滤</span>
+              </header>
+              <div class="ad-pane-body">
+                <ContentSearch :album-id="albumId" flat />
+              </div>
+            </section>
+
+            <section v-show="panel === 'scan'" class="ad-pane m-surface" aria-label="组合扫描">
+              <header class="ad-pane-head">
+                <h2 class="section-label">组合扫描</h2>
+                <span class="pgpanel-meta">
+                  EXIF / 影调 / AI 统一入口 · 后台执行，退出页面不中断
+                </span>
+              </header>
+              <div class="ad-pane-body">
+                <ScanPanel :album-id="albumId" flat />
+              </div>
+            </section>
+          </div>
+        </div>
+      </template>
+    </div>
+
+    <!-- 回到页眉：只在向下滚动超过 320px 时出现 -->
+    <transition name="ad-top-fade">
+      <button
+        v-if="showBackTop"
+        class="ad-top"
+        type="button"
+        title="回到页眉"
+        aria-label="回到页眉"
+        @click="backToTop"
+      >
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M12 19V6M6 12l6-6 6 6" stroke="currentColor" stroke-width="2.1"
+            stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </button>
+    </transition>
 
     <!-- 删除相册二次确认 -->
     <ConfirmDialog
@@ -240,117 +493,368 @@ const vaultDenied = computed(
 </template>
 
 <style scoped>
-/* FEAT-115：去 1200px 居中。
-   全站其余 8 页都是"全宽 + 左右 --gutter(52px)"，只有本页居中缩窄到 1200 ——
-   宽屏下顶栏贴着窗口、内容却内缩，两者对不齐（读起来像两个页面）。
-   现在同一左轴，宽度交给内容。 */
-.detail-page {
-  padding: 0 var(--gutter) 48px;
-  min-height: 100vh;
-  color: var(--detail-text);
+/* ══════════════════════════════════════════════════════════════════════════
+   页面外壳
+   ──────────────────────────────────────────────────────────────────────────
+   本页是珍珠玻璃的「整页画布」：底色取 .pg 的 --canvas（浅色纸面 / 深色墨面），
+   于是页面不再是「壁纸 + 一堆各自为政的卡片」，而是同一张台上的仪表板。
+   两处极淡的环境光只提供色温暗示，opacity 同样在 .18 以下。
+   ══════════════════════════════════════════════════════════════════════════ */
+.ad-page {
+  --ad-pad: 28px;
+  min-height: 100dvh;
+  box-sizing: border-box;
+  background:
+    radial-gradient(55% 40% at 92% 0%, var(--ambient-a), transparent 70%),
+    radial-gradient(45% 38% at 8% 100%, var(--ambient-b), transparent 70%),
+    var(--canvas);
+  color: var(--ink);
 }
 
-.detail-nav {
+/* 顶栏左右内距与页面同轴（AppHeader 默认 --sp-8=52px，本页内容 28px） */
+.ad-page :deep(.mh) {
+  padding: 0 var(--ad-pad);
+}
+
+.ad-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px var(--ad-pad) 26px;
+}
+
+.ad-crumbs {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  margin-bottom: 16px;
-  padding-top: 14px;
+  gap: 10px;
+  min-height: 24px;
 }
-.nav-left {
+.ad-sp {
+  flex: 1;
+}
+
+.ad-empty {
   display: flex;
-  gap: 8px;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 64px 16px;
+  color: var(--ink-muted);
+  font-size: 13px;
 }
-.btn-home {
-  /* 次按钮：幽灵/描边样式（每屏只留一个实心主按钮） */
+.ad-empty p {
+  margin: 0;
+}
+
+/* ── 读数带：不套容器，只靠发丝线分隔 ─────────────────────────────────── */
+.ad-reads {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding: 2px 0 4px;
+}
+.ad-read {
+  min-width: 0;
+  padding: 0 18px;
+}
+.ad-read:first-child {
+  padding-left: 2px; /* 与 crumb / 卡片同一条左轴 */
+}
+.ad-read + .ad-read {
+  border-left: 1px solid var(--line);
+}
+.ad-reads :deep(.metric-m .metric-figure) {
+  font-size: 22px;
+}
+.ad-reads :deep(.metric-s .metric-figure) {
+  font-size: 17px;
+}
+.ad-read-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 7px;
+  font-size: 11px;
+  color: var(--ink-faint);
+}
+.ad-read-sub .meter,
+.ad-read-sub .ratio {
+  flex: 1;
+}
+
+/* ── 主区栅格 ─────────────────────────────────────────────────────────── */
+.ad-split {
+  display: grid;
+  grid-template-columns: 216px minmax(0, 1fr);
+  gap: 12px;
+  flex: 1;
+  min-height: 460px;
+}
+
+/* ── 左栏：导航轨。选中项是槽里被举起的那块玻璃（m-pill 配方） ────────── */
+.ad-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px;
+  border-radius: var(--r-lg);
+  min-width: 0;
+}
+.ad-rail-label {
+  padding: 6px 8px 7px;
+  font-size: 10px;
+  font-weight: 640;
+  letter-spacing: 0.14em;
+  color: var(--ink-faint);
+}
+.ad-rail-item {
+  position: relative;
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  min-height: 52px;
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
   background: transparent;
-  color: var(--color-link);
-  border: 1px solid var(--color-border);
+  font: inherit;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-2) var(--ease-out), border-color var(--dur-2) var(--ease-out),
+    box-shadow var(--dur-2) var(--ease-out);
 }
-.btn-home:hover {
-  background: var(--color-soft-accent);
-  color: var(--color-primary-hover);
-  border-color: var(--color-link);
+.ad-rail-item:hover:not(.on) {
+  background: var(--hover-bg);
+}
+.ri-ico {
+  font-size: 14px;
+  filter: saturate(0.8);
+}
+.ri-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.ri-title {
+  font-size: 12.5px;
+  font-weight: 640;
+  color: var(--ink);
+}
+.ri-meta {
+  font-size: 10.5px;
+  color: var(--ink-soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ri-num {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+/* 选中态：抬起的玻璃 + 左缘 2px 青柠（青柠=就绪/选中，蓝只留给主操作） */
+.ad-rail-item.on {
+  background: var(--pill-bg);
+  border-color: var(--glass-line);
+  box-shadow: var(--e2), var(--edge-strong), var(--pill-inset);
+  backdrop-filter: blur(22px) saturate(1.18);
+  -webkit-backdrop-filter: blur(22px) saturate(1.18);
+}
+.ad-rail-item.on::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 12px;
+  bottom: 12px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--lime);
+}
+.ad-rail-item.on .ri-num {
+  color: var(--ink-muted);
+}
+.ad-rail-item:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.ad-rail-foot {
+  margin-top: auto;
+  padding: 12px 9px 4px;
+  border-top: 1px solid var(--line);
+  font-size: 10.5px;
+  line-height: 1.65;
+  color: var(--ink-faint);
+}
+.ad-rail-foot b {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--ink-soft);
+  font-weight: 620;
 }
 
-.nav-actions {
+/* ── 工作窗：一栏三面，v-show 切换（扫描进度 / 缩略图缓存跨切换保留） ─── */
+.ad-panes {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+.ad-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  border-radius: var(--r-lg);
+  overflow: hidden;
+}
+.ad-pane-head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-height: 58px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--line);
+}
+.ad-pane-body {
+  flex: 1;
+  min-height: 0;
+  padding: 14px 18px 18px;
+  overflow: auto;
 }
 
-.btn {
-  padding: 8px 16px;
-  border-radius: 8px;
-  border: 1px solid var(--detail-btn-border);
-  background: var(--detail-btn-bg);
-  color: var(--detail-text);
-  cursor: pointer;
-  font-size: 14px;
-  transition: all var(--dur-2);
+/* 照片窗：让 PhotoGrid 的滚动框吃掉剩余高度，整页不再跟着变长 */
+.ad-pane :deep(.photo-grid-panel) {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  padding: 0 18px 14px;
+}
+.ad-pane :deep(.pg-scroll) {
+  flex: 1;
+  min-height: 220px;
+  max-height: none;
 }
 
-/* 悬停态只作用于「普通按钮」：若直接写 `.btn:hover`，其选择符权重与
-   `.btn-home:hover` 相同、且位于其后，会覆盖主页按钮的紫色背景与白色文字。 */
-.btn:hover:not(.btn-home):not(.btn-primary):not(.btn-danger) {
-  border-color: var(--color-primary);
-  color: var(--color-primary-text);
-  background: var(--detail-btn-hover);
-}
-
-.btn-danger {
-  background: var(--color-danger);
-  color: #fff;
-  border-color: var(--color-danger);
-}
-
-.btn-danger:hover {
-  background: var(--color-danger-hover);
-  color: #fff;
-}
-
-.btn:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-.btn-primary {
-  background: var(--color-primary);
-  color: var(--color-on-primary);
-  border-color: var(--color-primary);
-}
-
-.btn-primary:hover {
-  background: var(--color-primary-hover);
-  color: #fff;
-}
-
-.not-found {
-  text-align: center;
-  padding: 60px 20px;
-  color: var(--detail-muted);
-}
-
-.not-found p {
-  font-size: 16px;
-  margin-bottom: 16px;
-}
-
-/* FEAT-095：归档 / 隐藏虚拟相册横幅 */
+/* ── FEAT-095：虚拟相册横幅 ───────────────────────────────────────────── */
 .virtual-banner {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
   padding: 12px 16px;
-  margin-bottom: 20px;
-  border-radius: 12px;
-  font-size: 13px;
-  border: 1px solid color-mix(in srgb, var(--color-primary) 32%, transparent);
-  background: color-mix(in srgb, var(--color-primary) 10%, transparent);
-  color: var(--detail-text);
+  border-radius: var(--r-md);
+  border: 1px solid var(--brand-line);
+  background: var(--brand-soft);
+  font-size: 12.5px;
+  color: var(--ink);
 }
-.virtual-banner b { font-size: 15px; }
-.virtual-desc { color: var(--detail-muted); }
-.virtual-tip { color: var(--detail-muted); font-size: 12px; }
+.virtual-banner b {
+  font-size: 14px;
+}
+.vb-desc {
+  color: var(--ink-muted);
+}
+.vb-tip {
+  color: var(--ink-soft);
+  font-size: 11.5px;
+}
+
+/* ── 回到页眉浮钮：m-pill 材质的圆形小颗 —— 只在滚动>320px 时出现 ───────── */
+.ad-top {
+  position: fixed;
+  right: 26px;
+  bottom: 26px;
+  z-index: var(--z-sticky, 20);
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--glass-line);
+  border-radius: 999px;
+  background: var(--pill-bg);
+  box-shadow: var(--e2), var(--edge-strong), var(--pill-inset);
+  backdrop-filter: blur(22px) saturate(1.18);
+  -webkit-backdrop-filter: blur(22px) saturate(1.18);
+  color: var(--ink-muted);
+  cursor: pointer;
+  transition: color var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out),
+    transform var(--dur-2) var(--ease-out);
+}
+.ad-top:hover {
+  color: var(--ink);
+  box-shadow: var(--e3), inset 0 0 0 1px var(--glass-line-soft);
+  transform: translateY(-2px);
+}
+.ad-top:active {
+  transform: scale(0.96);
+}
+.ad-top:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.ad-top-fade-enter-active,
+.ad-top-fade-leave-active {
+  transition: opacity var(--dur-2) var(--ease-out), transform var(--dur-2) var(--ease-out);
+}
+.ad-top-fade-enter-from,
+.ad-top-fade-leave-to {
+  opacity: 0;
+  transform: translateY(6px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ad-top,
+  .ad-top-fade-enter-active,
+  .ad-top-fade-leave-active {
+    transition-duration: 0.01ms;
+  }
+}
+
+/* ── 窄屏：左栏落到顶部横排，读数带两列 ────────────────────────────────── */
+@media (max-width: 1100px) {
+  .ad-page {
+    --ad-pad: 18px;
+  }
+  .ad-split {
+    grid-template-columns: 1fr;
+    min-height: 0;
+  }
+  .ad-rail {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .ad-rail-label,
+  .ad-rail-foot {
+    display: none;
+  }
+  .ad-rail-item {
+    flex: 1 1 160px;
+    min-height: 42px;
+  }
+  .ad-rail-item.on::before {
+    top: auto;
+    bottom: 0;
+    left: 12px;
+    right: 12px;
+    width: auto;
+    height: 2px;
+  }
+  .ad-reads {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 14px;
+  }
+  .ad-read:nth-child(3) {
+    border-left: 0;
+    padding-left: 2px;
+  }
+  .ad-pane :deep(.pg-scroll) {
+    min-height: 240px;
+  }
+}
 </style>

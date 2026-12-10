@@ -1,13 +1,21 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
+import { convertFileSrc } from "@tauri-apps/api/core";
 import { openPath } from "@tauri-apps/plugin-opener";
+import { useAlbumStore } from "../stores/album";
 import { useContentStore } from "../stores/content";
 import type { AlbumContentRow, ContentScanFilters, ContentSearchHit } from "../types/content";
 import { useNotify } from "../composables/useNotify";
 import { categoryLabel } from "../utils/categoryLabel";
+import PhotoLightbox from "./PhotoLightbox.vue";
 
-const props = defineProps<{ albumId: number }>();
+const props = defineProps<{
+  albumId: number;
+  /** FEAT-243：嵌入式模式 —— 外框 / 内距由父级工作窗提供（避免双容器） */
+  flat?: boolean;
+}>();
 const contentStore = useContentStore();
+const albumStore = useAlbumStore();
 const notify = useNotify();
 
 const contentKeyword = ref("");
@@ -80,19 +88,6 @@ function applySuggestion(s: string) {
 
 function hideSuggestionsDelayed() {
   globalThis.setTimeout(() => { showSuggestions.value = false; }, 150);
-}
-
-/** 高亮搜索关键词（在字符串中标记匹配部分） */
-function highlight(text: string, kw: string): string {
-  if (!kw || !text) return text;
-  const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return text.replace(new RegExp(`(${escaped})`, "gi"), "<mark>$1</mark>");
-}
-
-/** 结果项名称高亮 */
-function contentHitNameHighlighted(hit: ContentSearchHit, kw: string): string {
-  const name = contentHitName(hit);
-  return highlight(name, kw);
 }
 
 function clearContentSearch() {
@@ -210,20 +205,71 @@ function buildFilterParams(): ContentScanFilters {
   };
 }
 
-async function openContentHit(path: string) {
-  try {
-    await openPath(path);
-  } catch (e) {
-    notify.error("无法打开图片", `${path}\n${e}`);
+/** FEAT-243：点文件名 = 用**软件内**大图查看器看原图。
+ *  旧实现 openPath 会拉起系统看图器 —— 看不到 EXIF / 分类 / 影调，也没法左右翻页。
+ *  list 传入表示“以哪一组结果为浏览序列”：关键词命中与条件过滤是两组独立列表，
+ *  各自翻页；不传则默认用关键词命中集。
+ *  路径不在序列里时（理论不该发生）退回系统打开，不当成失败。 */
+const lbPhotos = ref<{ path: string; albumId: number }[]>([]);
+const lbIndex = ref(-1);
+
+function openContentHit(path: string, list?: { path: string }[]) {
+  const source = list ?? contentHits.value;
+  const i = source.findIndex((h) => h.path === path);
+  if (i < 0) {
+    void openPath(path).catch((e) => notify.error("无法打开图片", `${path}\n${e}`));
+    return;
+  }
+  lbPhotos.value = source.map((h) => ({ path: h.path, albumId: props.albumId }));
+  lbIndex.value = i;
+}
+
+/** 取文件名（跨盘符/正反斜杠），网格图注与扫描结果表用同一个名字 */
+function fileName(path: string): string {
+  const i = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return i >= 0 ? path.slice(i + 1) : path;
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+   FEAT-244：结果从「条目行」改成「图片网格」
+   ──────────────────────────────────────────────────────────────────────
+   搜索的目的是看照片，不是看文件名 —— 旧版每条结果只有一行路径 + 几枚
+   浅底芯片，用户得先点开才知道搜对没搜对。现在直接给 256px 缩略图网格，
+   指纹缓存（get_photo_thumbs）只在当前页范围内分批 60 张取，不压后端。
+   ══════════════════════════════════════════════════════════════════════ */
+const thumbMap = ref<Record<string, string>>({});
+const thumbPending = new Set<string>();
+
+function thumbSrc(path: string): string {
+  return convertFileSrc(thumbMap.value[path]);
+}
+
+async function ensureThumbs(list: { path: string }[]) {
+  const need = list
+    .map((h) => h.path)
+    .filter((p) => p && !thumbMap.value[p] && !thumbPending.has(p));
+  if (!need.length) return;
+  for (let i = 0; i < need.length; i += 60) {
+    const batch = need.slice(i, i + 60);
+    batch.forEach((p) => thumbPending.add(p));
+    try {
+      const pairs = await albumStore.getPhotoThumbs(props.albumId, batch);
+      for (const [path, thumb] of pairs) thumbMap.value[path] = thumb;
+    } catch {
+      /* 缩略图失败 → 占位图，不阻塞搜索 */
+    } finally {
+      batch.forEach((p) => thumbPending.delete(p));
+    }
   }
 }
 
-function contentHitName(hit: ContentSearchHit): string {
-  if (hit.label) return hit.label;
-  if (hit.category) return categoryLabel(hit.category);
-  const i = Math.max(hit.path.lastIndexOf("/"), hit.path.lastIndexOf("\\"));
-  return i >= 0 ? hit.path.slice(i + 1) : hit.path;
-}
+watch(
+  [() => pagedKeywordHits.value, () => pagedFilterHits.value],
+  ([kw, fl]) => {
+    void ensureThumbs([...kw, ...fl]);
+  },
+  { immediate: true },
+);
 
 /** 影调映射 */
 const toneLabelMap: Record<string, string> = {
@@ -237,7 +283,7 @@ const toneLabelMap: Record<string, string> = {
 </script>
 
 <template>
-  <div class="content-search-area">
+  <div class="content-search-area" :class="{ 'is-flat': flat }">
     <div class="search-header">
       <div class="content-search-input-wrap">
         <input
@@ -370,25 +416,25 @@ const toneLabelMap: Record<string, string> = {
       <div v-else-if="contentHits.length === 0" class="scan-empty">
         未在本相册中找到匹配的照片（可先点击上方「内容识别」写入内容库）
       </div>
-      <div v-else class="content-hit-list">
-        <div
+      <div v-else class="cs-grid">
+        <figure
           v-for="hit in pagedKeywordHits"
           :key="hit.id"
-          class="content-hit-item"
+          class="cs-tile"
           :title="hit.path"
-          @click="openContentHit(hit.path)"
+          @click="openContentHit(hit.path, contentHits)"
         >
-          <!-- P1 结果关键词高亮 -->
-          <span class="content-hit-name" v-html="contentHitNameHighlighted(hit, contentKeyword)"></span>
-          <span class="content-hit-tags">
-            <span v-if="hit.label" class="top3-chip">{{ hit.label }}</span>
-            <span v-for="pid in hit.person_ids" :key="pid" class="person-chip">{{ pid }}</span>
-            <span v-if="hit.location" class="top3-chip">{{ hit.location }}</span>
-            <span v-if="hit.shoot_time" class="top3-chip">{{ hit.shoot_time }}</span>
-            <span v-if="hit.iso" class="top3-chip">ISO {{ hit.iso }}</span>
-            <span v-if="hit.aperture" class="top3-chip">{{ hit.aperture }}</span>
-          </span>
-        </div>
+          <img
+            v-if="thumbMap[hit.path]"
+            class="cs-thumb"
+            :src="thumbSrc(hit.path)"
+            loading="lazy"
+            alt=""
+          />
+          <div v-else class="cs-thumb cs-thumb-empty" aria-hidden="true">🖼</div>
+          <span v-if="hit.label" class="cs-chip">{{ hit.label }}</span>
+          <figcaption class="cs-cap">{{ fileName(hit.path) }}</figcaption>
+        </figure>
       </div>
       <div v-if="contentHits.length > pageSize" class="content-pager">
         <label class="pager-size">每页<select v-model="pageSize"><option v-for="s in PAGE_SIZES" :key="s" :value="s">{{ s }}</option></select>条</label>
@@ -406,23 +452,28 @@ const toneLabelMap: Record<string, string> = {
       <div v-else-if="contentFilterHits.length === 0" class="scan-empty">
         未在当前相册中找到匹配过滤条件的照片
       </div>
-      <div v-else class="content-hit-list">
-        <div
+      <div v-else class="cs-grid">
+        <figure
           v-for="hit in pagedFilterHits"
           :key="hit.id"
-          class="content-hit-item"
+          class="cs-tile"
           :title="hit.path"
-          @click="openContentHit(hit.path)"
+          @click="openContentHit(hit.path, contentFilterHits)"
         >
-          <span class="content-hit-name">{{ hit.path.split('/').pop() || hit.path.split('\\').pop() }}</span>
-          <span class="content-hit-tags">
-            <span v-if="hit.label" class="top3-chip">{{ hit.label }}</span>
-            <span v-if="hit.category" class="top3-chip">{{ categoryLabel(hit.category) }}</span>
-            <span v-if="hit.tone_type" class="tone-badge tone-" :class="hit.tone_type">{{ toneLabelMap[hit.tone_type] || hit.tone_type }}</span>
-            <span v-if="hit.iso" class="top3-chip">ISO {{ hit.iso }}</span>
-            <span v-if="hit.shoot_time" class="top3-chip">{{ hit.shoot_time }}</span>
+          <img
+            v-if="thumbMap[hit.path]"
+            class="cs-thumb"
+            :src="thumbSrc(hit.path)"
+            loading="lazy"
+            alt=""
+          />
+          <div v-else class="cs-thumb cs-thumb-empty" aria-hidden="true">🖼</div>
+          <span v-if="hit.category" class="cs-chip">{{ categoryLabel(hit.category) }}</span>
+          <span v-if="hit.tone_type" class="cs-chip cs-chip-r">
+            {{ toneLabelMap[hit.tone_type] || hit.tone_type }}
           </span>
-        </div>
+          <figcaption class="cs-cap">{{ fileName(hit.path) }}</figcaption>
+        </figure>
       </div>
       <div v-if="contentFilterHits.length > pageSize" class="content-pager">
         <label class="pager-size">每页<select v-model="pageSize"><option v-for="s in PAGE_SIZES" :key="s" :value="s">{{ s }}</option></select>条</label>
@@ -434,6 +485,9 @@ const toneLabelMap: Record<string, string> = {
       </div>
     </div>
     </div>
+
+    <!-- FEAT-243：文件名 → 软件内大图查看器（保留 ★/标签/信息栏，可左右翻页） -->
+    <PhotoLightbox v-if="lbIndex >= 0" :photos="lbPhotos" :index="lbIndex" @close="lbIndex = -1" />
   </div>
 </template>
 
@@ -444,6 +498,14 @@ const toneLabelMap: Record<string, string> = {
   background: var(--color-surface, #fff);
   padding: 14px;
   color: var(--color-text);
+}
+
+/* FEAT-243：嵌入左栏工作窗后不再自带边框 / 底色 / 内距 */
+.content-search-area.is-flat {
+  border: 0;
+  border-radius: 0;
+  background: none;
+  padding: 0;
 }
 
 .search-header {
@@ -564,38 +626,84 @@ const toneLabelMap: Record<string, string> = {
   margin-top: 8px;
 }
 
-.content-hit-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+/* FEAT-244：搜索结果 = 图片网格。
+   旧版每条结果是「一行路径 + 几枚浅底芯片」—— 搜图的目的是看照片，
+   却要逐条点开才知道搜对没搜对，且芯片在白底/深底之间反复翻车。
+   现在直接给 256px 缩略图（后端的指纹缓存），文件名只作为悬停图注。 */
+.cs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  gap: 8px;
 }
-
-.content-hit-item {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 10px;
-  padding: 6px 10px;
-  border-radius: 4px;
+.cs-tile {
+  position: relative;
+  margin: 0;
+  aspect-ratio: 1 / 1;
+  border-radius: var(--r-xs, 8px);
+  overflow: hidden;
+  background: var(--groove-bg, rgba(120, 130, 150, 0.1));
+  box-shadow: var(--e1, 0 1px 2px rgba(0, 0, 0, 0.08)), inset 0 0 0 1px var(--line, rgba(0, 0, 0, 0.06));
   cursor: pointer;
-  transition: background var(--dur-1);
+  transition: box-shadow var(--dur-2) var(--ease-out), transform var(--dur-2) var(--ease-out);
 }
-
-.content-hit-item:hover {
-  background: var(--color-primary-soft, #f0f4ff);
+.cs-tile:hover {
+  box-shadow: var(--e2, 0 4px 14px rgba(0, 0, 0, 0.12)), inset 0 0 0 1px var(--line-strong, rgba(0, 0, 0, 0.1));
 }
-
-.content-hit-name {
-  font-weight: 500;
-  font-size: 13px;
-  min-width: 80px;
-  color: var(--color-text);
+.cs-tile:active {
+  transform: scale(0.985);
 }
-
-.content-hit-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
+.cs-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.cs-thumb-empty {
+  display: grid;
+  place-items: center;
+  font-size: 20px;
+  color: var(--ink-faint, #99a2a5);
+}
+.cs-chip {
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  height: 18px;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 640;
+  color: var(--ink, #101418);
+  background: var(--float-fill, rgba(255, 255, 255, 0.9));
+  border: 1px solid var(--line-strong, rgba(0, 0, 0, 0.1));
+  backdrop-filter: blur(8px);
+}
+/* 影调徽标贴右上角（分类在左上），两枚不打架 */
+.cs-chip-r {
+  left: auto;
+  right: 6px;
+}
+.cs-cap {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 16px 7px 5px;
+  font-family: var(--font-mono, ui-monospace, Consolas, monospace);
+  font-size: 9.5px;
+  color: var(--plate-ink, #fff);
+  background: linear-gradient(transparent, var(--plate-bg, rgba(0, 0, 0, 0.72)) 58%);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0;
+  transition: opacity var(--dur-2) var(--ease-out);
+}
+.cs-tile:hover .cs-cap,
+.cs-tile:focus-visible .cs-cap {
+  opacity: 1;
 }
 
 /* 过滤条 */
