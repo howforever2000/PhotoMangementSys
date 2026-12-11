@@ -224,6 +224,9 @@ pip-unpack-*/
 /_*.cjs
 /_*.py
 /_ab_out/
+# 图标对照表的中间产物（_icon_sheet.cjs 由 _extract_icons.py 的输出生成）
+/_icons.json
+/_icons_sheet.html
 
 # 根目录误建的 Windows 空设备文件（`> nul` 在 PowerShell 里被当成文件名）
 /nul
@@ -233,5 +236,5 @@ pip-unpack-*/
 # 截图脚本入库，逐板 PNG 与整页长图由 `node shot*.cjs` 可重现，不入库。
 /design/redesign-2026-12/out/
 /design/redesign-2026-12/*.png
-/design/redesign-2026-12/*/*/shots/
+/design/redesign-2026-12/**/shots/
 /design/smart-widgets-2026-12/shots/
