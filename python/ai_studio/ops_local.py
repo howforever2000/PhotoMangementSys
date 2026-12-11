@@ -296,6 +296,7 @@ def smooth_image(
     warn: Warn = None,
     stats: Optional[dict] = None,
     scratch: Optional[dict] = None,
+    res_scale: float = 1.0,
 ) -> Image.Image:
     """分区磨皮：SCRFD → BiSeNet → 只压皮肤高频 → 带 alpha 羽化贴回。
 
@@ -305,6 +306,9 @@ def smooth_image(
     `scratch` 给出时（配方链路）：把本次人脸分析写进去，紧随其后的肤色保真
     直接复用同一份掩码 —— 磨皮只改皮肤像素的纹理不改几何，掩码对磨皮输出
     依然对得上，肤色算子不必再跑一次检测+解析。
+
+    `res_scale`（缺省 1.0 = 不换算）：本次执行图相对原图的缩放比。预览降采样执行时
+    传 <1，让按脸宽取的半径换算回原图口径 —— 见 `renderopts.RunContext.res_scale`。
     """
     analysis = _analyze_faces(img, warn, "磨皮")
     if scratch is not None:
@@ -312,6 +316,7 @@ def smooth_image(
     if not analysis:
         return img
 
+    scale = float(res_scale) if res_scale and float(res_scale) > 0 else 1.0
     arr = np.asarray(img.convert("RGB"), dtype=np.uint8)
     result = arr
     touched = 0
@@ -319,9 +324,13 @@ def smooth_image(
         x1, y1, x2, y2 = face.box
         # 半径挂钩脸宽（不是图幅）：高分辨率原图不再被过度抹平
         face_w = face.bbox[2] - face.bbox[0]
-        r = skinretouch.radius_for_face(face_w)
+        # 两个 radius_for_face 都带**绝对像素夹取**（2~8px / 6~28px），直接拿降采样后的
+        # 脸宽算会改变相对力度（24MP 脸宽 720px：原图占比 1.1% → 1280 下 2.0%），预览会
+        # 比正式出片磨得更狠。先换算回原图脸宽取半径，再乘回缩放比。scale=1 时逐字等价。
+        face_w_src = face_w / scale
+        r = skinretouch.radius_for_face(face_w_src) * scale
         # 祛痘半径走自己的口径（6~28px），与磨皮半径解耦：两者判的是不同尺度的内容
-        br = blemish.blemish_radius_for_face(face_w)
+        br = blemish.blemish_radius_for_face(face_w_src) * scale
         patch = skinretouch.smooth_skin(
             arr[y1:y2, x1:x2],
             face.mask,
@@ -379,6 +388,8 @@ def op_skin_smooth(
         float(params.get("strength", 0.45)),
         float(params.get("texture", 0.55)),
         scratch=scratch,
+        # 预览降采样执行时按原图口径取半径（缺省 1.0 = 不换算，见 RunContext.res_scale）
+        res_scale=float(getattr(ctx, "res_scale", 1.0) or 1.0),
     )
 
 

@@ -27,6 +27,11 @@ _DEFAULT_DIRNAME = "lumaperch_preview_cache"
 DEFAULT_MAX_BYTES = 300 * 1024 * 1024
 DEFAULT_MAX_AGE_S = 7 * 24 * 3600
 
+# 渲染口径版本：键里带一份，**改了「同一份计划渲染出什么」就必须 +1** ——
+# 缓存按 LRU 活 7 天，不带版本的话升级后仍会把旧口径算出来的图当命中返回。
+# v2：含人脸算子的预览从「原分辨率执行后缩图」改为「按原图脸宽判定后降采样执行」。
+_RENDER_VERSION = 2
+
 
 def cache_dir() -> str:
     """缓存根目录（可用 LUMA_PREVIEW_CACHE_DIR 覆盖，便于测试）。不存在则创建。"""
@@ -58,6 +63,7 @@ def cache_key(
             "plan": plan,
             "e": int(max_edge),
             "q": int(quality),
+            "v": _RENDER_VERSION,
         },
         ensure_ascii=False,
         sort_keys=True,

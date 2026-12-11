@@ -27,7 +27,8 @@
     代价是单张 data URL 会到几 MB，因此**前端必须自己控制触发频率**——这个口径
     不是给滑杆拖动用的，服务层不替调用方做频率限制。
   两种口径只影响**对外输出缩放**；算子执行分辨率见 `render` 文档（无人脸闸门的计划
-  会先降采样到目标口径再执行），两者不是一回事。
+  会先降采样到目标口径再执行；含人脸算子的计划按**原图脸宽**判断降采样后是否仍过闸门，
+  过闸门就整条链降采样，不过才保持原分辨率），两者不是一回事。
 """
 from __future__ import annotations
 
@@ -39,8 +40,10 @@ from typing import Any, Dict, List, Tuple
 
 from PIL import Image
 
-from . import catalog, lutexport, pipeline, previewcache, recipecatalog, srccache
+from . import catalog, facewarp, landmark, localmodels, lutexport, ops_local, pipeline
+from . import previewcache, recipecatalog, srccache
 from .logutil import log
+from .renderopts import RunContext
 from .workflows.base import read_image
 
 # maxEdge 的夹取区间：太小看不清效果，太大则单帧 base64 过桥（IPC）就卡。
@@ -53,22 +56,78 @@ JPEG_QUALITY = 88
 _DISK_CACHE = os.environ.get("LUMA_PREVIEW_DISK_CACHE", "1") != "0"
 
 # 带「绝对像素」闸门的算子：闸门判的是脸宽/脸高像素（facewarp._MIN_PIXELS=120、
-# 磨皮 _MIN_FACE_PX=48），不是占图比例。这类计划**必须原分辨率执行**——先缩图会让
-# 原本合格的脸掉到闸门以下被静默跳过（表现为「形变/磨皮在预览里不起作用」）。
+# 磨皮 _MIN_FACE_PX=48），不是占图比例。无条件先缩图会让原本合格的脸掉到闸门以下被静默
+# 跳过（表现为「形变/磨皮在预览里不起作用」）—— 但也不是一律原分辨率：人脸类（FACE_OPS）
+# 按**原图脸宽 × 缩放系数**判定仍过闸门就整条链降采样（见 `_faces_survive_downscale`），
+# 只有真会掉出闸门才保持原分辨率。
 # 其余算子（点运算、按短边比例取半径的邻域运算如 local_clarity）可安全降采样后执行。
 ABS_PIXEL_OPS = frozenset(
     {"face_reshape", "skin_smooth", "skin_tone", "face_relight", "local_upscale", "upscale"}
 )
 
+# 其中「闸门按**脸宽**判」的人脸算子：它们的闸门可以按缩放比换算（脸宽 × 缩放系数
+# 仍达标就整条链降采样执行）。`local_upscale` / `upscale` 不在此列 —— 它们的绝对像素
+# 语义是「放大倍数」，降采样会直接改结果，必须原分辨率（预览里本来也被 `preview:false`
+# 摘掉，这里只是把口径写死，避免以后新增重算子时误判成可降采样）。
+FACE_OPS = frozenset({"face_reshape", "skin_smooth", "skin_tone", "face_relight"})
+
+# 人脸算子在**执行图**上要求的最小脸宽（px）：直接取算子层三个闸门里最严的那个，
+# 不在这里另抄一份数字（抄一份就会和算子层漂移）。
+#   ops_local._MIN_FACE_PX = 48   磨皮/肤色/打光的脸框过滤
+#   landmark.MIN_FACE_PX  = 40   68 点关键点
+#   facewarp._MIN_PIXELS = 120   液化（按 68 点下颌宽）
+FACE_GATE_PX = max(ops_local._MIN_FACE_PX, landmark.MIN_FACE_PX, facewarp._MIN_PIXELS)
+
+# 闸门余量：液化判的是 **68 点下颌宽**，比 SCRFD 脸框略窄（实测约 0.85~0.95 倍）；
+# 不留余量会出现「脸框刚好过线、下颌宽差一点 → 液化被静默跳过」。取 1.25 覆盖该比例
+# 并给关键点置信度（landmark.MIN_CONFIDENCE）留出降采样后的波动空间。
+FACE_GATE_MARGIN = 1.25
+
 
 def _requires_full_res(plan: Dict[str, Any], max_edge: int) -> bool:
-    """该计划是否必须在原分辨率执行。
+    """该计划是否必须在原分辨率执行（只看计划与口径，不看图）。
 
     原图口径（max_edge<=0）恒为原分辨率；否则仅当存在绝对像素闸门算子时才保持原分辨率。
     """
     if max_edge <= 0:
         return True
     return any(str(st.get("op") or "") in ABS_PIXEL_OPS for st in (plan.get("steps") or []))
+
+
+def _gates_are_face_only(plan: Dict[str, Any]) -> bool:
+    """计划里的绝对像素闸门是否**全部**是人脸算子（可按缩放比换算闸门）。
+
+    空集返回 False：那说明 `_requires_full_res` 本来就判 False，不需要再问图。
+    """
+    gates = {str(st.get("op") or "") for st in (plan.get("steps") or [])} & ABS_PIXEL_OPS
+    return bool(gates) and gates <= FACE_OPS
+
+
+def _faces_survive_downscale(src: Image.Image, max_edge: int) -> bool:
+    """在**原图**上检测一次人脸，判断缩到 `max_edge` 后每张脸是否仍过全部闸门。
+
+    为什么必须在原图上检测：SCRFD 自己有 `MIN_PIX=24` 的下限，缩到 1280 后才 10px 的脸
+    在预览图上根本检不出来 —— 那时「预览图上没脸」既可能是真的没脸，也可能是脸小到
+    检不出，而原图上它是合格的（≥48px）。两种情况处理方式相反，只有原图检测能区分。
+
+    返回值语义：
+      - True  → 降采样执行不会让任何一张脸掉出闸门（含「原图本来就没脸」：那种情况下
+                原分辨率执行也只是让算子早退，纯属白跑 24MP）；
+      - False → 必须原分辨率执行，或检测本身失败（保守回退，与既有「失败降级」纪律一致）。
+    """
+    try:
+        faces = localmodels.detect_faces(src)
+    except Exception:
+        return False
+    if not faces:
+        return True
+    scale = max_edge / float(max(src.size))
+    need = FACE_GATE_PX * FACE_GATE_MARGIN
+    for f in faces:
+        x1, y1, x2, y2 = f["bbox"]
+        if min(x2 - x1, y2 - y1) * scale < need:
+            return False
+    return True
 
 
 class PreviewError(ValueError):
@@ -236,14 +295,19 @@ def render(
     编排顺序（本层是唯一的编排点，供接口层直接调用）：
       选计划 → 摘非本机/重模型步 → 摘本机未就绪步 → 单图执行 → 缩边 → 内存 JPEG。
 
-    **执行分辨率按计划分两支（降采样优先）**：
+    **执行分辨率按计划分三支（降采样优先）**：
       - 无「绝对像素闸门」算子的计划（调色 / 胶片 / 层次 / 自然饱和度等点运算与
         按短边比例取半径的邻域运算）→ 先把图缩到目标口径（max_edge）再执行，省掉
         大图上多余的逐像素/邻域运算，结果与「全分辨率执行后再缩」观感一致。
-      - 含人脸/皮肤类算子的计划（`ABS_PIXEL_OPS`）→ **保持原分辨率执行**。这些算子的
-        闸门判的是脸宽像素（`facewarp._MIN_PIXELS=120`、磨皮 `_MIN_FACE_PX=48`），
-        先缩到 1280 会让原本合格的脸掉到闸门以下被静默跳过 → 「形变/磨皮不起作用」。
-    两支都只影响内部计算分辨率；对外的输出口径仍由 `max_edge` 决定。
+      - 含人脸/皮肤类算子的计划（`ABS_PIXEL_OPS` 里的 `FACE_OPS`）→ **先在原图上量一次
+        脸宽**：缩到目标口径后每张脸仍过闸门（`FACE_GATE_PX` × 余量）就整条链降采样执行，
+        否则保持原分辨率。这些算子的闸门判的是脸宽像素（`facewarp._MIN_PIXELS=120`、
+        磨皮 `_MIN_FACE_PX=48`），无条件先缩到 1280 会让原本合格的小脸掉到闸门以下被静默
+        跳过 → 「形变/磨皮不起作用」；而对大脸原图（24MP 脸宽 720px → 1280 下 154px）原分辨率
+        执行纯属浪费，实测修脸配方 16.5s → 1.2s。
+      - 含非人脸的绝对像素闸门算子（`local_upscale` / `upscale`）→ 恒原分辨率。
+    三支都只影响内部计算分辨率；对外的输出口径仍由 `max_edge` 决定。
+    降采样执行时 `ctx.res_scale` 会下传给算子，让按脸宽取的半径换算回原图口径。
 
     两种分辨率口径（`max_edge` 只决定**输出缩放**，与上面的执行分辨率无关）：
       - `None` / 缺省 / 非法 → `MAX_EDGE_DEFAULT`(1280)：滑杆级交互口径，快、data URL 小。
@@ -304,17 +368,35 @@ def render(
                 "cached": True,
             }
 
-    # 降采样优先：无人脸/绝对像素闸门算子时先缩到目标口径再执行（省大图逐像素/邻域开销），
-    # 有人脸类算子则保持原分辨率（见 _requires_full_res 与 ABS_PIXEL_OPS 的说明）。
+    # 降采样优先：无人脸/绝对像素闸门算子时先缩到目标口径再执行（省大图逐像素/邻域开销）；
+    # 有人脸类算子时**先在原图上量一次脸宽**再决定 —— 脸宽 × 缩放系数仍过闸门就整条链
+    # 降采样执行（实测 24MP 人像：修脸配方 16.5s → 1.2s），否则保持原分辨率
+    # （见 `_requires_full_res` / `_gates_are_face_only` / `_faces_survive_downscale`）。
     #
     # 解码 / 缩放结果按「源文件指纹 + 长边」缓存（srccache）：同一张图反复拖滑杆时，
     # 每次重解码 24MP 原图（~0.5s）与 LANCZOS 缩图（~0.33s）是纯重复劳动。
     # 缓存命中后 1280 预览单帧可从 ~1.8s 降到 ~0.4s（算子链与查表本身不变）。
+    def _load() -> Image.Image:
+        return _load_source(src_path)
+
     full_res = _requires_full_res(ready_plan, edge)
+    src_full: Image.Image | None = None
+    # edge<=0（原图口径）本来就该原分辨率执行，不必为了问一句「能不能降采样」白跑一次 24MP 检测
+    if full_res and edge > 0 and _gates_are_face_only(ready_plan):
+        src_full = srccache.decoded(src_path, _load)
+        if _faces_survive_downscale(src_full, edge):
+            full_res = False
+
+    res_scale = 1.0
     if full_res:
-        exec_src = srccache.decoded(src_path, lambda: _load_source(src_path))
+        exec_src = src_full if src_full is not None else srccache.decoded(src_path, _load)
     else:
-        exec_src = srccache.fitted(src_path, edge, lambda: _load_source(src_path), _fit_long_edge)
+        # 已解码过原图时把它交给 fitted 当 loader，省掉一次重复解码（fitted 仍按
+        # 「源文件指纹 + 长边」落缓存，下一帧直接命中）。
+        loader = (lambda: src_full) if src_full is not None else _load
+        exec_src = srccache.fitted(src_path, edge, loader, _fit_long_edge)
+        if src_full is not None:
+            res_scale = max(exec_src.size) / float(max(src_full.size))
 
     # GPU 3D-LUT 口径：计划全是点运算（auto_grade / local_vibrance）时，把点运算烘焙成一张
     # N³ LUT，返回「未施加点运算的基线图 + LUT」，由前端 WebGL2 一次纹理采样施加 —— 滑杆
@@ -343,7 +425,10 @@ def render(
     events: List[Dict[str, Any]] = []
     # providers=None：本机算子不读它；万一漏进云端步，会立刻抛「未配置 provider」而不是真的计费。
     # log_tag=None：拖滑杆的同步预览，每步打日志就是日志洪水，显式关掉。
-    out = pipeline.execute_plan(exec_src, ready_plan, None, on_step=events.append, log_tag=None)
+    # ctx.res_scale：降采样执行时告诉人脸算子「当前图是原图的几分之几」，让按脸宽取的
+    # 半径换算回原图口径（否则预览的磨皮/祛痘相对力度会比正式出片强，见 ops_local.smooth_image）。
+    ctx = RunContext(res_scale=res_scale) if res_scale != 1.0 else None
+    out = pipeline.execute_plan(exec_src, ready_plan, None, on_step=events.append, ctx=ctx, log_tag=None)
     warnings = warnings + _step_warnings(events)
 
     # 降采样分支下 exec_src 已是目标口径，输出就是最终尺寸，无需再缩一次。
