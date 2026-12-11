@@ -5,6 +5,14 @@ import Login from "../views/Login.vue";
 import Register from "../views/Register.vue";
 import ForgotPassword from "../views/ForgotPassword.vue";
 import { useAuthStore } from "../stores/auth";
+import { notify } from "../composables/useNotify";
+import {
+  CHUNK_LOAD_MESSAGE,
+  isChunkLoadError,
+  savePendingNav,
+  shouldAutoReload,
+  takePendingNav,
+} from "../utils/routeLoadError";
 
 /**
  * 路由配置 —— 对应需求 §5.1 页面层级
@@ -122,6 +130,51 @@ const router = createRouter({
       component: () => import("../views/AiWorkbench.vue"),
     },
   ],
+});
+
+/**
+ * 懒加载路由取不到 chunk 时的兜底（BUG：扫描分组工具点不进去）
+ *
+ * `/scan/test`（扫描分组工具）是独立的按需 chunk，而其余扫描分区都在 ScanHub
+ * 同一份 chunk 里。dev server 重启 / 前端资源更新后，旧页面手上的 chunk 名已失效，
+ * 点它只会 reject —— 而调用处本来就用 `.catch(() => {})` 吞掉错误，
+ * 表现为「能 hover、点了完全没反应」。
+ *
+ * 这里把这类错误从「静默失败」变成「可执行」：
+ *   · 首次失败 → 记下目标路径并整页重载，重载后由 `router.afterEach` 前的守卫
+ *     把用户送回原目标（只重载不补跳等于「闪一下还是打不开」）；
+ *   · 60s 内再次失败 → 不再重载（防死循环），给常驻提示。
+ */
+router.onError((err, to) => {
+  if (!isChunkLoadError(err)) {
+    console.error("[router] 导航失败", err, to?.fullPath);
+    return;
+  }
+  console.error("[router] 页面组件加载失败", err, to?.fullPath);
+  if (shouldAutoReload()) {
+    savePendingNav(to?.fullPath ?? "");
+    window.location.reload();
+    return;
+  }
+  try {
+    notify.error("页面没能加载", CHUNK_LOAD_MESSAGE, 12000);
+  } catch {
+    /* Pinia 尚未就绪（极早期错误）：console 已记录，不再二次抛错 */
+  }
+});
+
+/**
+ * 重载后的补跳：上次没打开的目标，这一次替用户打开
+ *
+ * 挂在登录守卫**之前**的初始导航上（`router.isReady()` 之后执行一次），
+ * 避免与首屏渲染抢路由；失败只记日志 —— 补跳是补偿，不是主流程。
+ */
+router.isReady().then(() => {
+  const target = takePendingNav(router.currentRoute.value.fullPath);
+  if (!target) return;
+  router.replace(target).catch((e) => {
+    console.warn("[router] 补跳失败", target, e);
+  });
 });
 
 /** 登录守卫：未登录访问受保护页面 → 跳转登录页；已登录访问登录页 → 跳转主页 */
