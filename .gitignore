@@ -215,3 +215,23 @@ pip-unpack-*/
 # FEAT-219 调色实验产物（lab/ 下的对比图、metrics 等评测输出，体积大可重建，不入库）
 /lab/
 .pi-isolation/
+
+# ---- 智能体调试产物（根目录下划线前缀，2026-12 起统一口径）----
+# 与既有 `/_*.txt`、`/_*.mjs` 同一条规则族：截图、验证脚本、探针脚本都是
+# 「可重现、零构建引用、零运行时引用」的本地产物，不入库。
+# 已有明确用途的 `_*.cjs`（_verify_*.cjs 等）留在工作区供复用，只是不提交。
+/_*.png
+/_*.cjs
+/_*.py
+/_ab_out/
+
+# 根目录误建的 Windows 空设备文件（`> nul` 在 PowerShell 里被当成文件名）
+/nul
+
+# ---- 设计稿目录：源码入库、截图不入库（2026-12）----
+# 沿用 design/preview/ 的既有口径（见上方 208 行）：HTML/CSS/JS 与
+# 截图脚本入库，逐板 PNG 与整页长图由 `node shot*.cjs` 可重现，不入库。
+/design/redesign-2026-12/out/
+/design/redesign-2026-12/*.png
+/design/redesign-2026-12/*/*/shots/
+/design/smart-widgets-2026-12/shots/
