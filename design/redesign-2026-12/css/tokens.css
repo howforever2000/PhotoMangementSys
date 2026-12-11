@@ -1,0 +1,207 @@
+/* ============================================================
+   栖影 LUMA PERCH · 珍珠玻璃（Pearl Glass）设计令牌
+   照搬参考站 scaffold-master 的令牌结构，只替换主强调色与品牌标记。
+   全站颜色 / 圆角 / 阴影 / 字色的唯一来源：页面与组件只引用令牌，不手写取值。
+   ============================================================ */
+
+:root {
+  font-family: "SF Pro Display", "SF Pro Text", "PingFang SC", -apple-system, BlinkMacSystemFont, "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  font-synthesis: none;
+  color-scheme: light;
+
+  /* ── 品牌：栖影琥珀金 ──────────────────────────────────────────
+     参考站的主色是蓝，这里整条换掉：--blue* 保留变量名（组件零改动），
+     值全部指向 --brand*。青柠 --lime 收窄为「正常 / 已完成」状态专用。 */
+  --brand: #c8912f;
+  --brand-hover: #b17f24;
+  --brand-soft: rgba(200, 145, 47, .13);
+  --brand-line: rgba(200, 145, 47, .42);
+  --on-brand: #211805;          /* 琥珀底上的字：深墨，比白字对比更高 */
+
+  --blue: var(--brand);
+  --blue-hover: var(--brand-hover);
+  --blue-soft: var(--brand-soft);
+
+  /* ── 字色：五档 ─────────────────────────────────────────────── */
+  --ink: #101418;
+  --ink-muted: #596368;
+  --ink-soft: #7e888c;
+  --ink-faint: #99a2a5;
+  --leaf-text: #58a021;         /* 承载文字的青柠（仅状态） */
+
+  /* ── 语义色：琥珀 = 主操作 / 选择，青柠 = 正常与完成，红 = 警示 ── */
+  --lime: #82dd2d;
+  --lime-soft: rgba(130, 221, 45, .14);
+  --red: #ff5a50;
+  --red-text: #e0443b;
+  --red-soft: rgba(255, 90, 80, .11);
+  --focus: rgba(200, 145, 47, .85);
+
+  /* ── 圆角：4px 一档的 5 级（例外：胶囊 999px、照片 10px） ────── */
+  --r-xs: 8px;
+  --r-sm: 12px;
+  --r-md: 16px;
+  --r-lg: 20px;
+  --r-xl: 24px;
+  --r-photo: 10px;
+
+  /* ── 描边 ────────────────────────────────────────────────────── */
+  --shade: 46, 58, 62;
+  --line: rgba(var(--shade), .085);
+  --line-strong: rgba(var(--shade), .11);
+  --glass-line: rgba(255, 255, 255, .88);
+  --glass-line-soft: rgba(255, 255, 255, .7);
+
+  /* ── 材质高度：接触阴影 + 环境阴影 ─────────────────────────── */
+  --e1: 0 1px 2px rgba(var(--shade), .05), 0 5px 14px rgba(var(--shade), .04);
+  --e2: 0 1px 3px rgba(var(--shade), .06), 0 12px 30px rgba(var(--shade), .055);
+  --e3: 0 2px 6px rgba(var(--shade), .07), 0 22px 50px rgba(var(--shade), .08);
+  --e-accent: 0 1px 2px rgba(96, 62, 8, .26), 0 8px 18px rgba(200, 145, 47, .26);
+  --e-accent-hover: 0 1px 2px rgba(96, 62, 8, .3), 0 12px 24px rgba(200, 145, 47, .32);
+  --e-danger: 0 1px 2px rgba(150, 40, 34, .26), 0 8px 18px rgba(255, 90, 80, .24);
+  --edge: inset 0 1px 0 rgba(255, 255, 255, .92);
+  --edge-strong: inset 0 1px 0 rgba(255, 255, 255, .98);
+
+  /* ── 场景面：舞台、外框、画布与四种玻璃配方的底色 ─────────── */
+  --stage: #dfe3e2;
+  --frame: #17191d;
+  --canvas: #f6f8f7;
+  --rail-bg: rgba(250, 251, 250, .92);
+  --pill-bg: linear-gradient(145deg, rgba(255, 255, 255, .93), rgba(251, 249, 244, .62));
+  --pill-inset: inset 0 -1px 0 rgba(105, 122, 128, .08);
+  --float-bg: rgba(246, 248, 247, .86);
+  --float-inset: inset 0 0 0 1px rgba(120, 132, 135, .13), inset 0 1px 0 rgba(255, 255, 255, .72);
+  --surface: linear-gradient(145deg, rgba(255, 255, 255, .97), rgba(250, 252, 251, .93));
+  --surface-solid: #fbfcfc;
+  --groove-bg: rgba(225, 231, 229, .5);
+  --groove-inset: inset 0 1px 0 rgba(255, 255, 255, .46);
+  --input-bg: rgba(255, 255, 255, .78);
+  --hover-bg: rgba(var(--shade), .045);
+  --press-bg: rgba(var(--shade), .075);
+  --overlay: rgba(16, 20, 24, .26);
+  --dark-surface: #131619;
+
+  /* ── 仪器化排版：等宽眉标与显示级数字 ─────────────────────────── */
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  --fs-display-xl: 56px;
+  --fs-display-l: 40px;
+  --fs-display-m: 28px;
+  --track-eyebrow: .14em;
+
+  /* 斜线填充：表示区间、目标、当前柱（只承载「范围」语义） */
+  --hatch-ink: rgba(var(--shade), .16);
+  --hatch: repeating-linear-gradient(135deg, var(--hatch-ink) 0 1.5px, transparent 1.5px 6px);
+
+  /* 刻度、读数板（深色铭牌在浅 / 深两态都是深色面） */
+  --tick: rgba(var(--shade), .22);
+  --tick-strong: rgba(var(--shade), .5);
+  --plate-bg: rgba(21, 24, 26, .9);
+  --plate-line: rgba(255, 255, 255, .1);
+  --plate-ink: #f2f5f4;
+  --plate-soft: rgba(255, 255, 255, .56);
+
+  /* ── 分类色：只区分类别（相册分组、图例），不承载状态含义 ────── */
+  --cat-1-bg: #f6e7c4; --cat-1-ink: #7a5a16;   /* 沙 */
+  --cat-2-bg: #d7e7fb; --cat-2-ink: #275a96;   /* 天 */
+  --cat-3-bg: #e4dcf7; --cat-3-ink: #5b4597;   /* 丁香 */
+  --cat-4-bg: #f7dce1; --cat-4-ink: #94384c;   /* 玫瑰 */
+  --cat-5-bg: #d8f0dc; --cat-5-ink: #2d7140;   /* 薄荷 */
+
+  /* 环境光：画布上两团极淡的静态漫射光 */
+  --ambient-a: rgba(200, 145, 47, .07);
+  --ambient-b: rgba(35, 109, 233, .05);
+
+  /* ── 缓动 ────────────────────────────────────────────────────── */
+  --ease-premium: cubic-bezier(.16, 1, .3, 1);
+
+  /* ── 布局尺寸 ────────────────────────────────────────────────── */
+  --rail-w: 232px;
+  --topbar-h: 64px;
+  --b-top-h: 60px;
+  --b-sub-w: 92px;
+  --page-pad: 26px 28px 40px;
+  --layer-overlay: 200;
+  --layer-toast: 400;
+  --control-h: 36px;
+  --control-h-sm: 30px;
+
+  /* ── 表格密度（由外观设置切换） ─────────────────────────────── */
+  --row-h: 48px;
+  --cell-px: 16px;
+}
+
+:root[data-density="comfy"]   { --row-h: 56px; --cell-px: 18px; }
+:root[data-density="compact"] { --row-h: 40px; --cell-px: 14px; }
+
+/* ── 深色外观：同一套语义，换成深色材质 ───────────────────────── */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --brand: #e0b25e;
+  --brand-hover: #ecc27a;
+  --brand-soft: rgba(224, 178, 94, .17);
+  --brand-line: rgba(224, 178, 94, .45);
+  --on-brand: #1a1206;
+
+  --ink: #eef2f1;
+  --ink-muted: #b0babd;
+  --ink-soft: #8d979a;
+  --ink-faint: #6c7679;
+  --leaf-text: #9be35a;
+
+  --lime-soft: rgba(130, 221, 45, .16);
+  --red-text: #ff7a71;
+  --red-soft: rgba(255, 90, 80, .16);
+  --focus: rgba(224, 178, 94, .9);
+
+  --shade: 0, 0, 0;
+  --line: rgba(255, 255, 255, .07);
+  --line-strong: rgba(255, 255, 255, .1);
+  --glass-line: rgba(255, 255, 255, .1);
+  --glass-line-soft: rgba(255, 255, 255, .07);
+
+  --e1: 0 1px 2px rgba(0, 0, 0, .3), 0 5px 14px rgba(0, 0, 0, .2);
+  --e2: 0 1px 3px rgba(0, 0, 0, .32), 0 12px 30px rgba(0, 0, 0, .28);
+  --e3: 0 2px 6px rgba(0, 0, 0, .36), 0 22px 50px rgba(0, 0, 0, .42);
+  --e-accent: 0 1px 2px rgba(0, 0, 0, .4), 0 8px 18px rgba(224, 178, 94, .24);
+  --e-accent-hover: 0 1px 2px rgba(0, 0, 0, .4), 0 12px 24px rgba(224, 178, 94, .32);
+  --e-danger: 0 1px 2px rgba(0, 0, 0, .4), 0 8px 18px rgba(255, 90, 80, .26);
+  --edge: inset 0 1px 0 rgba(255, 255, 255, .06);
+  --edge-strong: inset 0 1px 0 rgba(255, 255, 255, .09);
+
+  --stage: #090b0c;
+  --frame: #000;
+  --canvas: #121517;
+  --rail-bg: rgba(22, 26, 28, .94);
+  --pill-bg: linear-gradient(145deg, rgba(255, 255, 255, .11), rgba(255, 255, 255, .05));
+  --pill-inset: inset 0 -1px 0 rgba(0, 0, 0, .2);
+  --float-bg: rgba(30, 34, 37, .9);
+  --float-inset: inset 0 0 0 1px rgba(255, 255, 255, .04), inset 0 1px 0 rgba(255, 255, 255, .06);
+  --surface: linear-gradient(145deg, rgba(29, 33, 36, .98), rgba(25, 29, 31, .96));
+  --surface-solid: #1b1f21;
+  --groove-bg: rgba(0, 0, 0, .22);
+  --groove-inset: inset 0 1px 2px rgba(0, 0, 0, .28);
+  --input-bg: rgba(255, 255, 255, .04);
+  --hover-bg: rgba(255, 255, 255, .05);
+  --press-bg: rgba(255, 255, 255, .08);
+  --overlay: rgba(0, 0, 0, .5);
+
+  --hatch-ink: rgba(255, 255, 255, .12);
+  --tick: rgba(255, 255, 255, .16);
+  --tick-strong: rgba(255, 255, 255, .42);
+  --plate-bg: rgba(8, 10, 11, .78);
+
+  --cat-1-bg: rgba(232, 190, 96, .16);  --cat-1-ink: #ecc779;
+  --cat-2-bg: rgba(100, 160, 240, .16); --cat-2-ink: #92bdf5;
+  --cat-3-bg: rgba(160, 132, 236, .17); --cat-3-ink: #bfaaf4;
+  --cat-4-bg: rgba(236, 120, 140, .16); --cat-4-ink: #f2a3b1;
+  --cat-5-bg: rgba(110, 200, 130, .15); --cat-5-ink: #94dca6;
+
+  --ambient-a: rgba(224, 178, 94, .06);
+  --ambient-b: rgba(76, 141, 255, .06);
+}
+
+/* 需要被连续补间的自定义属性必须注册。
+   注意 inherits 必须是 true：进度条把 --fill 写在轨道上、宽度写在子元素 <i> 上，
+   inherits:false 会让子元素读不到这个值，进度条直接宽度为 0。 */
+@property --fill { syntax: "<percentage>"; inherits: true; initial-value: 0%; }

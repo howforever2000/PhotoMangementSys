@@ -1,0 +1,1967 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>栖影 · 扫描工具 · 高保真效果图</title>
+<!--
+  ============================================================================
+  栖影 LUMA PERCH · 扫描工具（扫描入库）高保真效果图
+  纯静态单文件：内联 CSS / 内联 SVG 图标 / 内联缩略图（base64），双击即开。
+  零构建、零依赖、不引用任何外部文件。
+
+  设计口径（与 design/design-system.md、design/redesign-2026-12 同源）：
+  · 顶部全局导航只有四个业务模块，没有「主页」、没有二级 tabs、没有多余入口。
+  · 页内保留三组筛选：排序 / 入库 / 年份；筛选只收窄「扫描源」与「最近扫描结果」，
+    不碰正在跑的任务（换筛选不会让运行中任务消失）。
+  · 页面只讲扫描组件本身：扫描源（设备）、扫描任务与进度、最近扫描结果、开始/停止。
+  · 单一强调色（琥珀 #c8912f）：主操作 / 选中 / 进度；青柠只给「已完成」；
+    红只给「失败」。卡片无阴影、靠发丝线与留白分层；玻璃只做顶栏浮层。
+  ============================================================================
+-->
+<style>
+/* ── 令牌 ─────────────────────────────────────────────────────── */
+:root{
+  color-scheme: light;
+  --brand:#c8912f; --brand-hover:#b17f24;
+  --brand-soft:rgba(200,145,47,.13); --brand-line:rgba(200,145,47,.42);
+  --on-brand:#211805;
+  /* 琥珀当「墨」用时要暗一档：#c8912f 压在白底上只有 2.75:1。
+     --brand 继续用于面（主按钮、进度、选中底线），文字一律用 --brand-ink。 */
+  --brand-ink:#8a5f16;
+
+  --ink:#101418; --ink-muted:#4e585c; --ink-soft:#5c666a; --ink-faint:#626c70;
+  /* 发丝线、小圆点、装饰图标才用这个；它不承载文字，不需要 4.5:1 */
+  --ink-deco:#99a2a5;
+  --lime:#82dd2d; --lime-soft:rgba(130,221,45,.15); --leaf-text:#3f7114;
+  --red:#ff5a50; --red-text:#c53421; --red-soft:rgba(255,90,80,.11);
+
+  --shade:46,58,62;
+  --line:rgba(46,58,62,.085); --line-strong:rgba(46,58,62,.115);
+  --glass-line:rgba(255,255,255,.88);
+
+  --stage:#dfe3e2; --canvas:#f6f8f7;
+  --pill-bg:linear-gradient(145deg,rgba(255,255,255,.93),rgba(251,249,244,.62));
+  --pill-inset:inset 0 -1px 0 rgba(105,122,128,.08);
+  --float-bg:rgba(247,249,248,.88);
+  --float-inset:inset 0 0 0 1px rgba(120,132,135,.13), inset 0 1px 0 rgba(255,255,255,.72);
+  --surface:linear-gradient(145deg,rgba(255,255,255,.97),rgba(250,252,251,.93));
+  --input-bg:rgba(255,255,255,.78);
+  --hover-bg:rgba(46,58,62,.045);
+  --groove-bg:rgba(225,231,229,.5);
+  --tick:rgba(46,58,62,.20);
+  --hatch-ink:rgba(46,58,62,.14);
+
+  --e1:0 1px 2px rgba(var(--shade),.05), 0 5px 14px rgba(var(--shade),.04);
+  --e2:0 1px 3px rgba(var(--shade),.06), 0 12px 30px rgba(var(--shade),.055);
+  --e3:0 2px 6px rgba(var(--shade),.07), 0 22px 50px rgba(var(--shade),.08);
+  --e-accent:0 1px 2px rgba(96,62,8,.26), 0 8px 18px rgba(200,145,47,.26);
+  --e-accent-hover:0 1px 2px rgba(96,62,8,.30), 0 12px 24px rgba(200,145,47,.32);
+  --edge:inset 0 1px 0 rgba(255,255,255,.92);
+  --edge-strong:inset 0 1px 0 rgba(255,255,255,.98);
+
+  --ambient-a:rgba(200,145,47,.075); --ambient-b:rgba(35,109,233,.05);
+
+  --r-xs:8px; --r-sm:12px; --r-md:16px; --r-lg:20px; --r-xl:24px;
+  --font:"SF Pro Display","SF Pro Text","PingFang SC","HarmonyOS Sans SC","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+  --font-mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,monospace;
+  --top-h:60px;
+}
+
+:root[data-theme="dark"]{
+  color-scheme: dark;
+  --brand:#e0b25e; --brand-hover:#ecc27a;
+  --brand-soft:rgba(224,178,94,.17); --brand-line:rgba(224,178,94,.45);
+  --on-brand:#1a1206;
+  --brand-ink:#e0b25e;
+
+  --ink:#eef2f1; --ink-muted:#b0babd; --ink-soft:#9aa4a7; --ink-faint:#8f999c;
+  --ink-deco:#6c7679;
+  --lime:#9be35a; --lime-soft:rgba(130,221,45,.16); --leaf-text:#9be35a;
+  --red:#ff5a50; --red-text:#ff7a71; --red-soft:rgba(255,90,80,.16);
+
+  --shade:0,0,0;
+  --line:rgba(255,255,255,.07); --line-strong:rgba(255,255,255,.10);
+  --glass-line:rgba(255,255,255,.10);
+
+  --stage:#090b0c; --canvas:#121517;
+  --pill-bg:linear-gradient(145deg,rgba(255,255,255,.11),rgba(255,255,255,.05));
+  --pill-inset:inset 0 -1px 0 rgba(0,0,0,.2);
+  --float-bg:rgba(30,34,37,.90);
+  --float-inset:inset 0 0 0 1px rgba(255,255,255,.04), inset 0 1px 0 rgba(255,255,255,.06);
+  --surface:linear-gradient(145deg,rgba(29,33,36,.98),rgba(25,29,31,.96));
+  --input-bg:rgba(255,255,255,.04);
+  --hover-bg:rgba(255,255,255,.05);
+  --groove-bg:rgba(0,0,0,.22);
+  --tick:rgba(255,255,255,.16);
+  --hatch-ink:rgba(255,255,255,.12);
+
+  --e1:0 1px 2px rgba(0,0,0,.3), 0 5px 14px rgba(0,0,0,.2);
+  --e2:0 1px 3px rgba(0,0,0,.32), 0 12px 30px rgba(0,0,0,.28);
+  --e3:0 2px 6px rgba(0,0,0,.36), 0 22px 50px rgba(0,0,0,.42);
+  --e-accent:0 1px 2px rgba(0,0,0,.4), 0 8px 18px rgba(224,178,94,.24);
+  --e-accent-hover:0 1px 2px rgba(0,0,0,.4), 0 12px 24px rgba(224,178,94,.32);
+  --edge:inset 0 1px 0 rgba(255,255,255,.06);
+  --edge-strong:inset 0 1px 0 rgba(255,255,255,.09);
+
+  --ambient-a:rgba(224,178,94,.06); --ambient-b:rgba(76,141,255,.06);
+}
+
+/* ── 基础 ─────────────────────────────────────────────────────── */
+*,*::before,*::after{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{
+  font-family:var(--font); font-size:13px; line-height:1.5;
+  color:var(--ink); background:var(--stage);
+  -webkit-font-smoothing:antialiased; -moz-osx-font-smoothing:grayscale;
+  text-rendering:optimizeLegibility; overflow:hidden;
+}
+button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:pointer}
+a{color:inherit;text-decoration:none}
+h1,h2,p,ol,ul,dl,dd,dt{margin:0;padding:0}
+ol,ul{list-style:none}
+img,svg{display:block}
+::selection{background:var(--brand-soft)}
+*{scrollbar-width:thin;scrollbar-color:rgba(var(--shade),.18) transparent}
+:root[data-theme="dark"] *{scrollbar-color:rgba(255,255,255,.14) transparent}
+.tnum{font-variant-numeric:tabular-nums}
+.mono{font-family:var(--font-mono);font-variant-numeric:tabular-nums}
+.spacer{flex:1}
+
+/* ── 图标 ─────────────────────────────────────────────────────── */
+.sprite{position:absolute;width:0;height:0;overflow:hidden}
+.ico{
+  width:16px;height:16px;flex:none;
+  fill:none;stroke:currentColor;stroke-width:1.6;
+  stroke-linecap:round;stroke-linejoin:round;
+}
+.ico.is-12{width:12px;height:12px;stroke-width:1.8}
+.ico.is-14{width:14px;height:14px}
+.ico.is-18{width:18px;height:18px}
+/* 小尺寸单用：路由 tab 的 › 箭头（12px，比 is-12 更细一档的用法） */
+.ico.is-2xs{width:12px;height:12px;stroke-width:1.8}
+
+/* 舞台 + 组件面板 ───────────────────────────────────────────────
+   这一版**没有顶栏**：效果图就是「嵌进现有页面的一块大组件」。
+   .host 只代表宿主页面的底色与一圈留白；组件自己是一整块面板，
+   上下边界由面板自己的 border + border-radius 收边，不靠外层裁切。
+   —— 这样一来，把 .panel 原样拷进任何路由都还读得懂它是什么。
+
+   ⚠ 外层不能用 .stage：本页的阶段尺节点就叫 .stage（步进尺），
+     同名会把外层骨架变成一条 flex:1 的步进节点，整页内容直接溢出 490px（实测）。 */
+.host{
+  height:100dvh;
+  padding:18px 20px 20px;
+  background:
+    radial-gradient(70% 50% at 50% -8%,var(--ambient-a),transparent 62%),
+    radial-gradient(52% 46% at 97% 102%,var(--ambient-b),transparent 70%),
+    var(--canvas);
+}
+
+.panel{
+  height:100%;min-height:0;
+  display:flex;flex-direction:column;
+  border-radius:var(--r-xl);
+  border:1px solid var(--line-strong);
+  background:var(--surface);
+  box-shadow:var(--e2),var(--edge);
+  overflow:hidden;
+}
+
+/* 组件页头：身份（图标 + 组件名 + 状态 + 一句说明）→ 动作。
+   为什么它必须存在：面板被嵌进任意页面后，外层只会给它一块位置，
+   不会替它说明「这是什么组件、现在在干什么、能对它做什么」。 */
+.panel-head{
+  flex:none;display:flex;align-items:center;gap:16px;
+  padding:12px 18px;
+  border-bottom:1px solid var(--line-strong);
+  background:linear-gradient(180deg,rgba(255,255,255,.55),rgba(255,255,255,0));
+}
+:root[data-theme="dark"] .panel-head{
+  background:linear-gradient(180deg,rgba(255,255,255,.035),rgba(255,255,255,0));
+}
+.cm-mark{
+  width:34px;height:34px;border-radius:11px;flex:none;
+  display:inline-flex;align-items:center;justify-content:center;
+  color:var(--brand);background:var(--brand-soft);
+  box-shadow:inset 0 0 0 1px var(--brand-line);
+}
+.cm-mark .ico{width:18px;height:18px}
+.cm-identity{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}
+.cm-line{display:flex;align-items:center;gap:9px;min-width:0}
+.cm-title{
+  font-size:16.5px;font-weight:700;letter-spacing:-.022em;line-height:1.3;white-space:nowrap;
+}
+.cm-sub{
+  font-family:var(--font-mono);font-size:10.5px;font-variant-numeric:tabular-nums;
+  color:var(--ink-faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;
+}
+.cm-desc{
+  font-size:11.5px;line-height:1.5;color:var(--ink-soft);
+  max-width:760px;
+  overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
+}
+.cm-actions{display:flex;align-items:center;gap:8px;flex:none}
+/* 页头不再挂动作（暂停 / 停止 / 添加扫描源 / 性能设置已下沉到各自所属的卡）。
+   去掉右侧那排按钮后，.cm-identity 的 max-width 不能还开着：
+   身份块自己撑到右边界会让标题与读数串成一条长行。
+   这里的做法：身份块仍 flex:1，但说明行限宽到 760px；
+   右端用一条“当前在做什么”的极简状态尾巴收尾（不是动作）。 */
+.cm-tail{
+  display:flex;align-items:center;gap:6px;flex:none;
+  font-size:11px;color:var(--ink-faint);white-space:nowrap;
+}
+.cm-tail .mono{font-size:10.5px;color:var(--ink-soft)}
+
+/* ── 组件内部子功能导航（tab 条）──────────────────────────────
+   它是组件内部的**第一层结构**：页头（我是谁 + 能做什么）
+   → 子功能（这一块里有哪些事）→ 内容。
+   为什么必须有：删掉外层顶栏后，一个面板里塞四五件不同的事，
+   用户没有任何线索判断「我现在在哪一块、还能去哪一块」——
+   真机上表现就是「左边一堆行 + 右边一片空白」。
+
+   样式口径与产品里的 .mh-nav / .a-subtabs 一致：一条横带 + 发丝线，
+   选中态用琥珀。但**不用“整块琥珀实底 + 白字”**：那套在浅色下只有
+   2.75:1（不达标），深色下又会让 tab 条比主操作按钮还抢眼。
+   这里改成「琥珀指示条 + 琥珀墨文字 + 极淡琥珀底」，三件都达标。 */
+.subnav{
+  flex:none;display:flex;align-items:center;gap:2px;
+  padding:0 18px;
+  border-bottom:1px solid var(--line-strong);
+  overflow-x:auto;scrollbar-width:none;
+}
+.subnav::-webkit-scrollbar{display:none}
+.subnav-item{
+  position:relative;display:inline-flex;align-items:center;gap:7px;
+  height:38px;padding:0 11px;
+  font-size:12.5px;font-weight:600;color:var(--ink-soft);
+  white-space:nowrap;flex:none;
+  border-radius:var(--r-xs) var(--r-xs) 0 0;
+  transition:color .18s ease,background .18s ease;
+}
+.subnav-item .ico{color:var(--ink-faint);transition:color .18s ease}
+.subnav-item:hover{color:var(--ink);background:var(--hover-bg)}
+.subnav-item.is-active{color:var(--brand-ink);font-weight:660;background:var(--brand-soft)}
+.subnav-item.is-active .ico{color:var(--brand)}
+/* 指示条压在分隔线上：底部 -1px 才与那条发丝线重合，否则会差半像素 */
+.subnav-item.is-active::after{
+  content:"";position:absolute;left:8px;right:8px;bottom:-1px;height:2px;
+  border-radius:2px 2px 0 0;background:var(--brand);
+}
+/* 计数角标：与产品里 .mh-nav-n / .seg-count 同一档字号，不抢标题 */
+.sn-count{
+  font-family:var(--font-mono);font-size:10px;font-weight:650;
+  font-variant-numeric:tabular-nums;
+  min-width:16px;height:16px;padding:0 4px;border-radius:5px;
+  display:inline-flex;align-items:center;justify-content:center;
+  color:var(--ink-muted);background:rgba(var(--shade),.07);
+}
+:root[data-theme="dark"] .sn-count{background:rgba(255,255,255,.08);color:var(--ink-muted)}
+/* 选中 tab 上的计数角标：**不能**用“淡琥珀底 + 琥珀字”。
+   两层都把亮度往中间拉，实测 4.21:1（浅）/ 3.88:1（深），都不达标。
+   改成实底深墨胶囊 + 琥珀字：底与字的亮度差拉开了，同时角标看起来
+   像“深色小牌子”而不是“被选中态染成一片浅黄”—— 反而更像仪器读数。 */
+.subnav-item.is-active .sn-count{
+  color:#f6e6c4;background:#8a5f16;
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.14);
+}
+:root[data-theme="dark"] .subnav-item.is-active .sn-count{
+  color:#1a1206;background:var(--brand);
+}
+/* 运行中小圆点：与页头那颗同源，表示“这一块里有东西在跑” */
+.sn-dot{width:6px;height:6px;border-radius:999px;background:var(--brand);
+        box-shadow:0 0 0 3px var(--brand-soft);flex:none}
+/* 路由型 tab（扫描分组工具）不是切分区，而是去另一个页面：
+   用跳转箭头区分，不靠颜色（颜色已归选中态所有）。 */
+.subnav-item.is-route .sn-jump{color:var(--ink-faint)}
+.subnav-divider{width:1px;height:14px;margin:0 5px;background:var(--line-strong);flex:none}
+
+/* 面板正文：读数条 + （左筛选 | 右主区），高度链从这里往下传。
+   tab 条插在页头与正文之间后，正文高度自动少 39px（38 + 1px 分隔线），
+   省下的是最近结果表的内滚空间，不是主角的位置。 */
+.panel-body{
+  flex:1;min-height:0;
+  display:flex;flex-direction:column;gap:12px;
+  padding:12px 18px 16px;
+}
+
+.dot{width:6px;height:6px;border-radius:999px;background:var(--lime);flex:none;
+     box-shadow:0 0 0 3px var(--lime-soft)}
+.dot.is-brand{background:var(--brand);box-shadow:0 0 0 3px var(--brand-soft)}
+.dot.is-faint{background:var(--ink-deco);box-shadow:none}
+.dot.is-red{background:var(--red);box-shadow:0 0 0 3px var(--red-soft)}
+
+.iconbtn{
+  display:inline-flex;align-items:center;justify-content:center;
+  width:32px;height:32px;border-radius:var(--r-xs);color:var(--ink-soft);flex:none;
+  transition:color .2s ease,background .2s ease,box-shadow .2s ease;
+}
+.iconbtn:hover{color:var(--ink);background:var(--hover-bg)}
+.iconbtn.is-bordered{
+  border:1px solid var(--line-strong);background:var(--input-bg);box-shadow:var(--edge);
+}
+.iconbtn.is-sm{width:26px;height:26px;border-radius:var(--r-xs)}
+
+.userchip-removed{display:none}
+
+/* ── 组件正文（面板内） ────────────────────────────────────────── */
+
+/* 按钮 */
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:7px;
+  height:36px;padding:0 15px;border-radius:var(--r-sm);
+  font-size:13px;font-weight:620;letter-spacing:.005em;white-space:nowrap;flex:none;
+  transition:color .2s ease,background .2s ease,border-color .2s ease,box-shadow .2s ease;
+}
+.btn.is-sm{height:30px;padding:0 12px;font-size:12.5px;border-radius:var(--r-xs);gap:5px}
+.btn-primary{color:var(--on-brand);background:var(--brand);box-shadow:var(--e-accent);font-weight:660}
+.btn-primary:hover{background:var(--brand-hover);box-shadow:var(--e-accent-hover)}
+.btn-secondary{color:var(--ink)}
+.btn-secondary.is-pill{
+  border:1px solid var(--glass-line);background:var(--pill-bg);
+  box-shadow:var(--e2),var(--edge-strong),var(--pill-inset);
+  backdrop-filter:blur(22px) saturate(1.18);-webkit-backdrop-filter:blur(22px) saturate(1.18);
+}
+.btn-ghost{color:var(--ink-muted)}
+.btn-ghost:hover{color:var(--ink);background:var(--hover-bg)}
+.btn-outline{
+  color:var(--red-text);border:1px solid var(--red-soft);
+  background:var(--red-soft);font-weight:660;
+}
+.btn-outline:hover{background:rgba(255,90,80,.18);border-color:rgba(255,90,80,.34)}
+:root[data-theme="dark"] .btn-outline{color:#ff8a82}
+.btn-text{
+  display:inline-flex;align-items:center;gap:5px;
+  color:var(--brand-ink);height:auto;padding:4px 6px;border-radius:var(--r-xs);
+  font-weight:600;font-size:12.5px;white-space:nowrap;flex:none;
+}
+.btn-text:hover{background:var(--brand-soft)}
+.btn-block{width:100%}
+
+/* 标签 */
+.tag{
+  display:inline-flex;align-items:center;gap:5px;height:21px;padding:0 8px;
+  border-radius:999px;font-size:11.5px;font-weight:600;white-space:nowrap;
+  color:var(--ink-muted);background:rgba(var(--shade),.065);
+}
+:root[data-theme="dark"] .tag{background:rgba(255,255,255,.07)}
+.tag-dot{width:5.5px;height:5.5px;border-radius:999px;background:currentColor;flex:none}
+.tag.tone-ok{color:var(--leaf-text);background:var(--lime-soft)}
+.tag.tone-ok .tag-dot{background:var(--lime);box-shadow:0 0 0 3px var(--lime-soft)}
+.tag.tone-info{color:var(--brand-ink);background:var(--brand-soft)}
+.tag.tone-danger{color:var(--red-text);background:var(--red-soft)}
+.tag.tone-neutral .tag-dot{background:var(--ink-faint)}
+.tag.is-quiet{background:transparent;padding:0;color:var(--ink-faint);font-weight:600}
+
+/* ── 读数条：发丝线分栏，不做卡片 ─────────────────────────────── */
+.readout{
+  display:grid;grid-template-columns:repeat(5,minmax(0,1fr));
+  flex:none;margin-bottom:12px;
+  border-top:1px solid var(--line-strong);border-bottom:1px solid var(--line-strong);
+}
+.ro{padding:8px 18px 9px;min-width:0}
+.ro:first-child{padding-left:2px}
+.ro + .ro{border-left:1px solid var(--line)}
+.ro-label{
+  display:flex;align-items:center;gap:6px;
+  font-size:11px;font-weight:600;color:var(--ink-faint);letter-spacing:.02em;
+}
+.ro-value{
+  display:flex;align-items:baseline;gap:5px;margin-top:2px;
+  font-size:22px;font-weight:720;letter-spacing:-.035em;line-height:1.24;
+  font-variant-numeric:tabular-nums;
+}
+.ro-value small{font-size:11.5px;font-weight:600;letter-spacing:0;color:var(--ink-soft)}
+/* 读数位放不下大字时（如“上一次全仓查重”的时间），降字号但仍是读数口径：
+   变字号只能用类，不能用内联 —— 数字仍是 tabular-nums。 */
+.ro-value.is-text{font-size:15px;font-weight:660;letter-spacing:-.01em}
+.ro-foot{margin-top:2px;font-size:11px;color:var(--ink-faint);display:flex;align-items:center;gap:5px;white-space:nowrap;overflow:hidden}
+.ro.is-alert .ro-value{color:var(--brand-ink)}
+.ro.is-danger .ro-value{color:var(--red-text)}
+.ro-foot b{font-weight:660;color:var(--ink-muted);font-variant-numeric:tabular-nums}
+
+/* ── 内容区：单一整宽列 ──────────────────────────────────────
+   删掉左侧 232px 筛选栏后，这里不再是双列 grid：扫描工具只干「扫描入库」
+   一件事，把「排序 / 入库 / 年份」摆在左边，等于在扫描组件里再放一个
+   相册浏览器的筛选器 —— 它既不改扫描目标，也不改扫描行为，只是占 232px。
+
+   但删完有个副作用：主区宽度从 872 涨到 1118，上排两张卡也会跟着变宽，
+   于是「扫描源与设备」里一行只有四段内容的表格会被拉到 480px 宽，
+   单行文字右边空一大块。所以宽度重新分配（见下面的 topgrid / recent）：
+     · 上排按 1.35 : 1 分，目标宽度 ≈ 620 / 460，而不是原来的 698 / 406
+     · 最近扫描结果不跟着无限拉宽，靠列宽表吸收多出来的宽度（来源列 flex:1）
+   这样两边都不出现「大片空白」，也不出现「卡片拉得过宽」。 */
+.content-col{
+  flex:1;min-height:0;
+  display:flex;flex-direction:column;gap:12px;
+  min-width:0;
+}
+
+/* 主区：上排（任务 + 扫描源）高度由内容定，下排（最近结果）吃剩余高度。
+   反过来（上排 flex:1）会让两张卡片被拉到 384px，而内容只到 284/325，
+   卡底各留 100/59px 空白（实测）；把伸缩让给结果表更合理，
+   因为结果行本来就是“有多少条就排多少行”的。 */
+.maincol{min-width:0;min-height:0;display:flex;flex-direction:column;gap:12px}
+/* 上排两张卡片等高：grid 默认 stretch，两张都是 flex 列，
+   内部再用 margin-top:auto 把「尾部块」沉到底 —— 任务卡的队列、
+   扫描源卡的一脚。否则两卡高度不同，矮的那张下面会空出一条断口。
+
+   1.6 : 1 而不是原来的 1.72 : 1 —— 但真正的原因不是比例，
+   而是「删了左栏后主区从 872 涨到 1362」：两张卡都变宽 56%，
+   任务卡到 776px（环与文字之间开始空）、源卡到 574px（行尾只剩一个
+   “在线”两字，中间一大块空）。所以做两件事：
+     ① 比例降到 1.6 : 1；
+     ② 源卡的行拆成五段（勾选 / 图标 / 名称+路径 / 张数 / 状态），
+        把张数从路径里拆出来做右对齐读数，行尾不再是空的。 */
+.topgrid{
+  display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:12px;
+  flex:none;align-items:stretch;
+}
+.scan-hero,.sources{display:flex;flex-direction:column;min-height:0}
+.scan-hero > .queue{margin-top:auto}
+.sources > .src-foot{margin-top:auto}
+
+.card{
+  position:relative;min-width:0;padding:13px 16px;
+  border-radius:var(--r-lg);border:1px solid var(--line-strong);
+  background:var(--surface);box-shadow:var(--edge),var(--e1);
+}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
+/* 卡片自带的三段纵向链：头 / 内容 / 一脚。问题清单、预览这类“占满”卡用它 */
+.card.is-grow{flex:1;min-height:0;display:flex;flex-direction:column}
+.th-right{text-align:right}
+.ch-main{display:flex;align-items:baseline;gap:9px;min-width:0}
+.card-title{font-size:14px;font-weight:690;letter-spacing:-.012em;white-space:nowrap}
+.card-meta{
+  font-family:var(--font-mono);font-size:10.5px;font-variant-numeric:tabular-nums;
+  color:var(--ink-faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.ch-side{display:flex;align-items:center;gap:8px;flex:none;white-space:nowrap}
+
+/* ── 扫描任务（主角）─────────────────────────────────────────── */
+/* 卡头右侧的动作组：暂停 / 停止。与状态标签、重试文字按钮同排，
+   所以不另起一行，也不抢主操作的视觉层级（主操作是下面的「开始扫描」）。 */
+.hero-acts{display:inline-flex;align-items:center;gap:6px;flex:none;margin-left:2px}
+/* 它们与前面的文字按钮之间拉一条发丝线：区分“看数据”与“改状态” */
+.hero-acts::before{
+  content:"";width:1px;height:16px;margin-right:4px;
+  background:var(--line-strong);flex:none;
+}
+.hero-body{display:grid;grid-template-columns:112px minmax(0,1fr);gap:20px;align-items:center}
+.hero-figure{display:flex;flex-direction:column;align-items:center;gap:8px}
+.ring-wrap{position:relative;width:112px;height:112px}
+.tickring{width:112px;height:112px;overflow:visible}
+.ring-track{fill:none;stroke:var(--tick);stroke-width:7.5;stroke-dasharray:1.7 3.54373}
+.ring-fill{fill:none;stroke:var(--brand);stroke-width:7.5;stroke-dasharray:1.7 3.54373}
+.ring-center{
+  position:absolute;inset:0;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:2px;pointer-events:none;
+}
+.ring-value{
+  display:inline-flex;align-items:flex-start;
+  font-size:29px;font-weight:740;letter-spacing:-.045em;line-height:1.3;
+  font-variant-numeric:tabular-nums;
+}
+.ring-value sup{font-size:12px;font-weight:650;letter-spacing:0;margin-left:2px;margin-top:2px;color:var(--ink-soft)}
+.ring-label{
+  font-family:var(--font-mono);font-size:9px;letter-spacing:.14em;
+  text-transform:uppercase;color:var(--ink-faint);
+}
+.ring-foot{
+  font-family:var(--font-mono);font-size:10.5px;font-variant-numeric:tabular-nums;
+  color:var(--ink-soft);white-space:nowrap;
+}
+
+.task-line{display:flex;align-items:center;gap:8px;min-width:0}
+.task-name{
+  font-size:14px;font-weight:680;letter-spacing:-.012em;
+  overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
+}
+.task-path{
+  margin-top:3px;font-family:var(--font-mono);font-size:10.5px;
+  font-variant-numeric:tabular-nums;color:var(--ink-faint);
+  overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
+}
+.task-path b{color:var(--ink-muted);font-weight:600}
+
+/* 阶段尺：五节点步进，已完成/当前用琥珀 */
+.stages{display:flex;margin:10px 0 9px}
+.stage{position:relative;flex:1;display:flex;flex-direction:column;align-items:center;gap:6px;min-width:0}
+.stage::before,.stage::after{
+  content:"";position:absolute;top:4px;height:1.5px;background:var(--line-strong);
+}
+.stage::before{left:0;right:50%}
+.stage::after{left:50%;right:0}
+.stage:first-child::before{display:none}
+.stage:last-child::after{display:none}
+.stage i{
+  position:relative;z-index:1;width:9.5px;height:9.5px;border-radius:999px;
+  background:var(--canvas);box-shadow:inset 0 0 0 1.5px var(--tick);flex:none;
+}
+.stage span{font-size:10.5px;color:var(--ink-faint);white-space:nowrap}
+.stage.is-done::before,.stage.is-done::after,.stage.is-current::before{background:var(--brand-line)}
+.stage.is-done i{background:var(--brand);box-shadow:none}
+.stage.is-current i{background:var(--brand);box-shadow:0 0 0 3.5px var(--brand-soft)}
+.stage.is-done span{color:var(--ink-muted)}
+.stage.is-current span{color:var(--brand-ink);font-weight:660}
+
+.hero-kv{display:flex;align-items:stretch;gap:0;border-top:1px solid var(--line);padding-top:8px}
+.hero-kv > div{flex:1;min-width:0;padding-right:12px}
+.hero-kv > div + div{padding-left:14px;border-left:1px solid var(--line)}
+.hero-kv dt{font-size:10.5px;color:var(--ink-faint)}
+.hero-kv dd{
+  margin-top:2px;font-size:13px;font-weight:660;font-variant-numeric:tabular-nums;
+  letter-spacing:-.01em;white-space:nowrap;line-height:1.24;
+}
+.hero-kv dd small{font-size:10.5px;font-weight:600;color:var(--ink-faint);margin-left:2px}
+.hero-kv .is-warn dd{color:var(--red-text)}
+
+/* 队列 */
+.queue{margin-top:10px;padding-top:9px;border-top:1px solid var(--line-strong)}
+.queue-head{display:flex;align-items:center;gap:10px;margin-bottom:2px}
+.queue-head .qh-title{font-size:11px;font-weight:650;letter-spacing:.05em;color:var(--ink-faint);white-space:nowrap}
+.queue-head .qh-line{flex:1;height:1px;background:var(--line)}
+.queue-head .qh-meta{font-family:var(--font-mono);font-size:10px;color:var(--ink-faint);white-space:nowrap}
+.qrow{display:flex;align-items:center;gap:10px;padding:4px 0;min-width:0}
+.qrow + .qrow{border-top:1px solid var(--line)}
+.qidx{
+  width:17px;height:17px;border-radius:6px;flex:none;
+  display:inline-flex;align-items:center;justify-content:center;
+  font-family:var(--font-mono);font-size:9.5px;font-weight:650;color:var(--ink-soft);
+  background:rgba(var(--shade),.06);
+}
+:root[data-theme="dark"] .qidx{background:rgba(255,255,255,.06)}
+.qname{font-size:12.5px;font-weight:620;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}
+.qpath{
+  font-family:var(--font-mono);font-size:10px;color:var(--ink-faint);
+  overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0;flex:1;
+}
+.qcount{font-size:11.5px;font-weight:640;font-variant-numeric:tabular-nums;color:var(--ink-muted);white-space:nowrap}
+
+/* ── 扫描源与设备 ─────────────────────────────────────────────── */
+.src-list{display:flex;flex-direction:column}
+.src-row{
+  display:grid;grid-template-columns:17px 26px minmax(0,1fr) 62px auto;
+  align-items:center;gap:9px;padding:5px 6px 5px 4px;border-radius:var(--r-xs);
+  transition:background .15s ease;
+}
+/* 张数拆成独立一列并右对齐：路径里带着“· 1,284 张”时，
+   宽卡上右端只剩两个字的状态，中间空一大块；拆出来后行尾有三段读数。 */
+.src-num{
+  font-family:var(--font-mono);font-size:10.5px;font-weight:640;
+  font-variant-numeric:tabular-nums;color:var(--ink-muted);
+  text-align:right;white-space:nowrap;
+}
+.src-row + .src-row{border-top:1px solid var(--line)}
+.src-row:hover{background:var(--hover-bg)}
+.src-row.is-on{background:var(--brand-soft)}
+.src-ico{
+  width:26px;height:26px;border-radius:8px;flex:none;
+  display:inline-flex;align-items:center;justify-content:center;
+  color:var(--ink-soft);background:rgba(var(--shade),.06);
+  box-shadow:inset 0 0 0 1px var(--line);
+}
+:root[data-theme="dark"] .src-ico{background:rgba(255,255,255,.06)}
+.src-row.is-on .src-ico{color:var(--brand);background:rgba(200,145,47,.14)}
+:root[data-theme="dark"] .src-row.is-on .src-ico{background:rgba(224,178,94,.16)}
+.src-main{min-width:0;display:flex;flex-direction:column;gap:1px}
+.src-name{font-size:12.5px;font-weight:630;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.src-path{
+  font-family:var(--font-mono);font-size:10px;color:var(--ink-faint);
+  overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
+  font-variant-numeric:tabular-nums;
+}
+.src-state{display:inline-flex;align-items:center;gap:5px;font-size:10.5px;font-weight:620;color:var(--ink-faint);white-space:nowrap}
+.src-state.is-on{color:var(--leaf-text)}
+.src-state.is-warn{color:var(--red-text)}
+.src-state .dot{width:5px;height:5px}
+/* 选中行的底是 brand-soft，路径与副文字在这层浅琥珀上只有 4.06:1，升两档到 --ink-muted。
+   注意：不能用 --ink-soft（它在这层底上只有 3.x），实测过。 */
+.src-row.is-on .src-path{color:var(--ink-muted)}
+.src-row.is-on .src-num{color:var(--ink)}
+
+.src-foot{display:flex;align-items:center;gap:8px;margin-top:8px;padding-top:8px;border-top:1px solid var(--line-strong)}
+.src-foot-note{font-size:11px;color:var(--ink-soft);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.src-foot-note b{color:var(--ink);font-weight:660;font-variant-numeric:tabular-nums}
+
+/* 复选 */
+.cbox{
+  width:16px;height:16px;border-radius:5px;flex:none;
+  display:inline-flex;align-items:center;justify-content:center;
+  border:1.5px solid rgba(var(--shade),.28);background:var(--input-bg);color:var(--on-brand);
+}
+:root[data-theme="dark"] .cbox{border-color:rgba(255,255,255,.22)}
+.cbox.is-on{background:var(--brand);border-color:var(--brand);box-shadow:0 2px 6px rgba(200,145,47,.28)}
+.cbox .ico{stroke-width:2.4}
+
+/* 最近扫描结果：去掉左栏后宽度也回来了，但表格不要无限拉宽：
+   七列里只让「来源」吃剩余空间，其余五列锁宽，多出的宽度均推给来源名，
+   行尾不会出现“数字和状态挤在中间、右边空一大块”的观感。
+   最大宽 1180 居中：超宽屏下不把行拉成 1600px 的长横条。 */
+.recent{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden} 
+.recent > .card-head{flex:none}
+.thumbs{display:flex;align-items:center;padding-left:6px}
+.thumbs img{
+  width:22px;height:22px;border-radius:7px;object-fit:cover;
+  margin-left:-6px;border:1.5px solid var(--surface-solid, #fff);
+  box-shadow:0 1px 3px rgba(var(--shade),.16);
+}
+:root[data-theme="dark"] .thumbs img{border-color:#1d2124}
+:root[data-theme="light"] .thumbs img{border-color:#fff}
+.thumbs-more{
+  margin-left:2px;font-family:var(--font-mono);font-size:10px;font-weight:650;
+  color:var(--ink-faint);font-variant-numeric:tabular-nums;
+}
+
+.rlist{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.rhead,.rrow{
+  display:grid;
+  grid-template-columns:minmax(0,1fr) 80px 60px 52px 52px 58px 96px;
+  align-items:center;gap:10px;
+}
+.rhead{
+  flex:none;padding:0 6px 6px;border-bottom:1px solid var(--line);
+  font-size:10.5px;font-weight:600;letter-spacing:.04em;color:var(--ink-faint);
+}
+.rhead span:not(:first-child),.rrow .num{text-align:right}
+.rrows{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+.rrow{padding:5px 6px;border-bottom:1px solid var(--line)}
+.rrow:hover{background:var(--hover-bg)}
+.rrow:last-child{border-bottom:0}
+.rsrc{display:flex;align-items:center;gap:9px;min-width:0}
+.rsrc .src-ico{width:22px;height:22px;border-radius:7px}
+.rsrc-main{min-width:0;display:flex;flex-direction:column;gap:0}
+.rsrc-name{font-size:12.5px;font-weight:620;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.rsrc-sub{
+  font-family:var(--font-mono);font-size:9.5px;color:var(--ink-faint);
+  overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
+}
+.num{font-size:12px;font-weight:640;font-variant-numeric:tabular-nums;color:var(--ink)}
+.num.is-add{color:var(--leaf-text)}
+.num.is-mute{color:var(--ink-faint);font-weight:600}
+.num.is-bad{color:var(--red-text)}
+.rtime{font-family:var(--font-mono);font-size:10.5px;color:var(--ink-soft);text-align:right;font-variant-numeric:tabular-nums}
+.rstate{justify-self:end}
+
+@media (max-width: 1400px){
+  .topgrid{grid-template-columns:minmax(0,1.55fr) minmax(0,1fr)}
+}
+@media (max-width: 1200px){
+  .host{height:auto;min-height:100dvh;padding:14px}
+  .panel{height:auto}
+  .topgrid{grid-template-columns:minmax(0,1fr)}
+  .readout{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .ro:nth-child(4){border-left:0}
+}
+@media (max-width: 1080px){
+  .split{grid-template-columns:minmax(0,1fr)}
+  .filters{max-height:none}
+}
+@media (prefers-reduced-motion: reduce){
+  *{transition-duration:.01ms !important;animation-duration:.01ms !important}
+}
+
+/* ============================================================
+   多分区（?tab=）：每个 tab 一套 .pane，同一时刻只挂一套 class="pane is-active"
+   为什么用一个文件而不是一页一个文件：外壳（页头 / tab 条）完全共用，
+   四个文件里那 300 行 HTML 会立刻分叉。一个文件 + query 参数最好维护，
+   顺便让 tab 真的可点（点一下就是改一下 query）。
+   面板切换用 display，不用过渡：效果图要静止终态，截图脚本也少等一拍。
+   ============================================================ */
+.pane{display:none;flex:1;min-height:0;flex-direction:column;gap:12px}
+.pane.is-active{display:flex}
+
+/* ── 分区公用：卡片尾部的小节标题（接入各页内部） ───────── */
+.sec-title{
+  display:flex;align-items:center;gap:7px;
+  font-size:11px;font-weight:650;letter-spacing:.04em;color:var(--ink-faint);
+  white-space:nowrap;
+}
+.sec-title .ico{color:var(--ink-faint)}
+.sec-line{flex:1;height:1px;background:var(--line)}
+
+/* ── 重复清理：两组主卡（左：重复组列表 / 右：对比预览）───────── */
+.dupe-grid{
+  display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:12px;
+  flex:1;min-height:0;
+}
+.group-list{display:flex;flex-direction:column;flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+.group-row{
+  display:grid;grid-template-columns:17px 40px minmax(0,1fr) 78px 74px;
+  align-items:center;gap:10px;
+  padding:7px 6px;border-radius:var(--r-xs);
+  border-bottom:1px solid var(--line);
+  transition:background .15s ease;
+}
+.group-row:hover{background:var(--hover-bg)}
+.group-row.is-on{background:var(--brand-soft)}
+.group-row.is-preview{box-shadow:inset 2px 0 0 var(--brand)}
+.grp-thumb{
+  width:40px;height:32px;border-radius:7px;object-fit:cover;flex:none;
+  background:var(--groove-bg);box-shadow:inset 0 0 0 1px var(--line);
+}
+.grp-main{min-width:0;display:flex;flex-direction:column;gap:1px}
+.grp-name{font-size:12.5px;font-weight:630;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.grp-sub{
+  font-family:var(--font-mono);font-size:10px;color:var(--ink-faint);
+  font-variant-numeric:tabular-nums;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
+}
+/* 选中 / 预览行的底是 brand-soft：--ink-faint 在它上面只有 4.06:1（实测），
+   升到 --ink-muted 才达 5.9:1。深色下 brand-soft 也偏亮，同样需要升。 */
+.group-row.is-on .grp-sub{color:var(--ink-muted)}
+.group-row.is-on .grp-num{color:var(--ink)}
+.grp-num{
+  font-family:var(--font-mono);font-size:11.5px;font-weight:640;
+  font-variant-numeric:tabular-nums;color:var(--ink-muted);text-align:right;white-space:nowrap;
+}
+.grp-num.is-big{color:var(--ink)}
+
+/* 对比预览：并排两张，各自带「保留 / 可删」徽标 */
+.cmp-pair{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+.cmp-cell{position:relative;min-width:0}
+.cmp-cell img{
+  width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:var(--r-sm);
+  box-shadow:inset 0 0 0 1px var(--line);display:block;
+}
+/* 可删那张压一层暗角：两张并排时不能靠看缩略图猜哪张要删 */
+.cmp-cell.is-drop img{filter:saturate(.55) brightness(.86)}
+.cmp-cell.is-drop::after{
+  content:"";position:absolute;inset:0;border-radius:var(--r-sm);
+  background:repeating-linear-gradient(135deg,rgba(255,90,80,.16) 0 2px,transparent 2px 7px);
+  pointer-events:none;
+}
+.cmp-badge{
+  position:absolute;top:6px;left:6px;z-index:1;
+  display:inline-flex;align-items:center;gap:4px;height:19px;padding:0 7px;
+  border-radius:999px;font-size:10.5px;font-weight:650;white-space:nowrap;
+}
+/* 徽标两色都要达 4.5:1。
+   ⚠ 「白字压 --red」只有 3.07:1（实测）—— 红色亮度太高，白字在上面必挂。
+   改成深墨字压红底，与「青柠底 + 深墨字」同一套口径：
+   这里的两个徽标传达的是「保留 / 可删」，用深墨字反而更像标识牌。 */
+.cmp-badge.is-keep{color:#1a1206;background:var(--lime)}
+.cmp-badge.is-drop{color:#1a1206;background:var(--red)}
+.cmp-meta{
+  margin-top:5px;font-family:var(--font-mono);font-size:9.5px;line-height:1.5;
+  color:var(--ink-faint);font-variant-numeric:tabular-nums;
+  overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
+}
+.cmp-meta b{color:var(--ink-muted);font-weight:640}
+.cmp-meta.is-note{margin-top:6px;white-space:normal;line-height:1.6}
+.cmp-split{margin-top:9px;padding-top:8px;border-top:1px solid var(--line)}
+.mono.is-95{font-size:9.5px}
+
+/* 两档删除动作：移入回收站（可恢复）与仅删记录（磁盘不动）性质不同，
+   所以不一概用红色：前者用危险色，后者用中性补充按钮。 */
+.btn-danger-soft{
+  color:var(--red-text);border:1px solid rgba(255,90,80,.28);
+  background:var(--red-soft);font-weight:660;
+}
+.btn-danger-soft:hover{background:rgba(255,90,80,.18);border-color:rgba(255,90,80,.38)}
+.foot-bar{
+  flex:none;display:flex;align-items:center;gap:10px;
+  padding-top:10px;margin-top:auto;border-top:1px solid var(--line-strong);
+  flex-wrap:wrap;
+}
+.foot-read{font-size:11.5px;color:var(--ink-soft);white-space:nowrap}
+.foot-read b{color:var(--ink);font-weight:660;font-variant-numeric:tabular-nums}
+
+/* ── 入库体检：三枚等级胶囊 + 问题卡片列表 ─────────────────── */
+.pill-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.pill{
+  display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;
+  border-radius:999px;font-size:11.5px;font-weight:600;white-space:nowrap;
+  color:var(--ink-muted);border:1px solid var(--line-strong);background:var(--input-bg);
+}
+.pill b{font-variant-numeric:tabular-nums;font-weight:680}
+.pill.is-on{color:var(--brand-ink);border-color:var(--brand-line);background:var(--brand-soft)}
+.pill.is-danger{color:var(--red-text);border-color:rgba(255,90,80,.28);background:var(--red-soft)}
+.pill.is-warn{color:var(--brand-ink);border-color:var(--brand-line);background:var(--brand-soft)}
+
+.hc-list{display:flex;flex-direction:column;gap:9px;flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+.hc{
+  display:grid;grid-template-columns:minmax(0,1fr) 226px;
+  align-items:center;gap:14px;
+  padding:11px 13px;border-radius:var(--r-md);
+  border:1px solid var(--line-strong);background:var(--input-bg);
+}
+.hc-main{min-width:0;display:flex;flex-direction:column;gap:4px}
+.hc-head{display:flex;align-items:center;gap:8px;min-width:0}
+.hc-name{font-size:12.5px;font-weight:640;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;max-width:200px}
+.hc-path{
+  font-family:var(--font-mono);font-size:9.5px;color:var(--ink-faint);
+  overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-variant-numeric:tabular-nums;
+}
+/* 三类缺口用三条细进度条：左边是名称，右边是读数 */
+.hc-bars{display:grid;grid-template-columns:auto 1fr 40px;align-items:center;gap:6px 8px}
+.hc-bl{font-size:10px;color:var(--ink-faint);white-space:nowrap}
+.hc-bv{
+  font-family:var(--font-mono);font-size:10px;color:var(--ink-muted);
+  font-variant-numeric:tabular-nums;text-align:right;
+}
+.bar{
+  position:relative;height:5px;border-radius:999px;background:var(--hover-bg);overflow:hidden;
+}
+.bar i{position:absolute;inset:0 auto 0 0;width:var(--w,0%);border-radius:inherit;background:var(--bc,var(--brand))}
+.hc-acts{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+
+/* ── 扫描分组工具：左规则编辑 / 右结果预览 ─────────────────── */
+.rule-grid{
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:12px;
+  flex:1;min-height:0;
+}
+.rule-row{
+  display:grid;grid-template-columns:74px minmax(0,1fr) 28px;
+  align-items:center;gap:9px;padding:6px 0;
+}
+.rule-row + .rule-row{border-top:1px solid var(--line)}
+.rule-label{font-size:11.5px;color:var(--ink-muted);white-space:nowrap}
+.field{
+  display:flex;align-items:center;gap:7px;height:29px;padding:0 9px;
+  border-radius:var(--r-xs);border:1px solid var(--line-strong);background:var(--input-bg);
+  font-size:12px;color:var(--ink);min-width:0;
+}
+.field .mono{font-size:11.5px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.field .chev{margin-left:auto;color:var(--ink-faint)}
+.field.is-static{color:var(--ink-muted)}
+.seg-mini{display:inline-flex;gap:2px;padding:2px;border-radius:var(--r-xs);
+  border:1px solid var(--glass-line);background:var(--groove-bg)}
+.seg-mini span{
+  display:inline-flex;align-items:center;height:23px;padding:0 9px;border-radius:6px;
+  font-size:11.5px;font-weight:600;color:var(--ink-soft);white-space:nowrap;
+}
+.seg-mini span.is-on{color:var(--brand-ink);background:var(--brand-soft);font-weight:660}
+:root[data-theme="dark"] .seg-mini span.is-on{color:var(--brand)}
+
+/* 结果预览：左年份 → 右月份的嵌套列表 */
+.tree{display:flex;flex-direction:column;gap:6px;flex:1;min-height:0;overflow-y:auto}
+.tree-yr{border-radius:var(--r-sm);border:1px solid var(--line-strong);background:var(--input-bg)}
+.tree-yr-head{
+  display:flex;align-items:center;gap:8px;padding:7px 10px;
+  border-bottom:1px solid var(--line);
+}
+.tree-yr-name{font-size:12.5px;font-weight:660;white-space:nowrap}
+.tree-yr-path{
+  font-family:var(--font-mono);font-size:9.5px;color:var(--ink-faint);
+  overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0;flex:1;
+}
+.tree-mo{
+  display:grid;grid-template-columns:64px minmax(0,1fr) 52px 44px;
+  align-items:center;gap:8px;padding:5px 10px;
+  font-size:11.5px;color:var(--ink-muted);
+}
+.tree-mo + .tree-mo{border-top:1px solid var(--line)}
+.tree-mo .mono{font-size:10px;color:var(--ink-faint)}
+.tree-mo .tn{font-variant-numeric:tabular-nums;font-weight:620;color:var(--ink);text-align:right}
+
+/* ── 窄屏：左右两栏一律堆成单栏，面板变高但不横向擑破 ────────── */
+@media (max-width: 1180px){
+  .dupe-grid,.rule-grid{grid-template-columns:minmax(0,1fr)}
+  .hc{grid-template-columns:minmax(0,1fr)}
+  .hc-acts{flex-direction:row;align-items:center;justify-content:flex-start}
+}
+</style>
+</head>
+<body>
+
+<!-- ── 图标精灵 ────────────────────────────────────────────────── -->
+<svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-albums" viewBox="0 0 24 24">
+    <rect x="3" y="3" width="13" height="13" rx="3.2"/>
+    <path d="M9.5 21h8.3A3.2 3.2 0 0 0 21 17.8V9.5"/>
+  </symbol>
+  <symbol id="i-scan" viewBox="0 0 24 24">
+    <path d="M3 8.2V5.7A2.7 2.7 0 0 1 5.7 3H8.2"/>
+    <path d="M15.8 3h2.5A2.7 2.7 0 0 1 21 5.7v2.5"/>
+    <path d="M21 15.8v2.5A2.7 2.7 0 0 1 18.3 21h-2.5"/>
+    <path d="M8.2 21H5.7A2.7 2.7 0 0 1 3 18.3v-2.5"/>
+    <path d="M3.2 12h17.6"/>
+  </symbol>
+  <symbol id="i-workshop" viewBox="0 0 24 24">
+    <path d="M4 6.5h8M17 6.5h3M4 12h2.5M12 12h8M4 17.5h7.5M17 17.5h3"/>
+    <circle cx="14.5" cy="6.5" r="2.1"/>
+    <circle cx="9.5" cy="12" r="2.1"/>
+    <circle cx="14.2" cy="17.5" r="2.1"/>
+  </symbol>
+  <symbol id="i-smart" viewBox="0 0 24 24">
+    <path d="M10.5 3.2l1.65 4.35L16.5 9.2l-4.35 1.65L10.5 15.2 8.85 10.85 4.5 9.2l4.35-1.65z"/>
+    <path d="M17.6 14.6l.85 2.15 2.15.85-2.15.85-.85 2.15-.85-2.15-2.15-.85 2.15-.85z"/>
+  </symbol>
+  <symbol id="i-search" viewBox="0 0 24 24">
+    <circle cx="11" cy="11" r="6.6"/><path d="M16.1 16.1 20.5 20.5"/>
+  </symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24">
+    <path d="M12 5v14M5 12h14"/>
+  </symbol>
+  <symbol id="i-play" viewBox="0 0 24 24">
+    <path d="M8.2 5.6 18.4 12 8.2 18.4z"/>
+  </symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24">
+    <path d="M9.4 5.5v13M14.6 5.5v13"/>
+  </symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24">
+    <rect x="6.8" y="6.8" width="10.4" height="10.4" rx="2.6"/>
+  </symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24">
+    <path d="M4 8h5M15 8h5M4 16h9M19 16h1"/>
+    <circle cx="12" cy="8" r="2.2"/><circle cx="16.5" cy="16" r="2.2"/>
+  </symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24">
+    <path d="M3 7.6A2.6 2.6 0 0 1 5.6 5h3.1a2 2 0 0 1 1.5.68l1.03 1.22h6.17A2.6 2.6 0 0 1 20 9.5v7.9A2.6 2.6 0 0 1 17.4 20H5.6A2.6 2.6 0 0 1 3 17.4z"/>
+  </symbol>
+  <symbol id="i-drive" viewBox="0 0 24 24">
+    <rect x="3" y="5.8" width="18" height="12.4" rx="3"/>
+    <circle cx="8" cy="12" r="1.5"/><path d="M12.6 12h5.4"/>
+  </symbol>
+  <symbol id="i-nas" viewBox="0 0 24 24">
+    <rect x="3" y="4.2" width="18" height="6.2" rx="2.1"/>
+    <rect x="3" y="13.6" width="18" height="6.2" rx="2.1"/>
+    <path d="M6.8 7.3h.01M6.8 16.7h.01"/>
+  </symbol>
+  <symbol id="i-sd" viewBox="0 0 24 24">
+    <path d="M6 7.6 10.9 2.8h6.5A1.6 1.6 0 0 1 19 4.4v15.2a1.6 1.6 0 0 1-1.6 1.6H6.6A1.6 1.6 0 0 1 5 19.6V8.6a1 1 0 0 1 .29-.71z" transform="translate(.6 0)"/>
+    <path d="M10 3v3.4M13 3v3.4"/>
+  </symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24">
+    <rect x="6.8" y="2.6" width="10.4" height="18.8" rx="2.6"/>
+    <path d="M10.6 5.4h2.8"/>
+  </symbol>
+  <symbol id="i-chevron-right" viewBox="0 0 24 24">
+    <path d="M9.5 5.5 16 12l-6.5 6.5"/>
+  </symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 24 24">
+    <path d="M5.8 9.5 12 15.7l6.2-6.2"/>
+  </symbol>
+  <symbol id="i-check" viewBox="0 0 24 24">
+    <path d="M4.6 12.4 9.6 17.4 19.4 6.6"/>
+  </symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24">
+    <circle cx="12" cy="12" r="8.4"/><path d="M12 7.4V12l3.1 1.9"/>
+  </symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24">
+    <rect x="3.6" y="5" width="16.8" height="15.4" rx="2.6"/>
+    <path d="M3.6 9.6h16.8M8.2 3v3.4M15.8 3v3.4"/>
+  </symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24">
+    <path d="M12 20.8s6.9-6 6.9-10.8a6.9 6.9 0 1 0-13.8 0C5.1 14.8 12 20.8 12 20.8z"/>
+    <circle cx="12" cy="9.8" r="2.5"/>
+  </symbol>
+  <symbol id="i-sort" viewBox="0 0 24 24">
+    <path d="M8 19.4V4.6M8 4.6 4.4 8.2M8 4.6l3.6 3.6"/>
+    <path d="M16 4.6v14.8M16 19.4l-3.6-3.6M16 19.4l3.6-3.6"/>
+  </symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24">
+    <path d="M12 4.2 21 19.6H3z"/><path d="M12 10v4.1M12 16.6h.01"/>
+  </symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24">
+    <path d="M20.2 12a8.2 8.2 0 1 1-2.66-6.05"/>
+    <path d="M20.4 4.4v5.4h-5.4"/>
+  </symbol>
+  <symbol id="i-arrow-up-right" viewBox="0 0 24 24">
+    <path d="M7 17 17 7M9.2 7H17v7.8"/>
+  </symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24">
+    <circle cx="12" cy="12" r="4.2"/>
+    <path d="M12 2.6v2.3M12 19.1v2.3M4.7 4.7 6.3 6.3M17.7 17.7l1.6 1.6M2.6 12h2.3M19.1 12h2.3M4.7 19.3 6.3 17.7M17.7 6.3l1.6-1.6"/>
+  </symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24">
+    <path d="M20.2 14.7A8.6 8.6 0 0 1 9.3 3.8a8.6 8.6 0 1 0 10.9 10.9z"/>
+  </symbol>
+  <symbol id="i-close" viewBox="0 0 24 24">
+    <path d="M6.2 6.2 17.8 17.8M17.8 6.2 6.2 17.8"/>
+  </symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24">
+    <path d="M4.8 7.2h14.4M9.6 7.2V5.4a1.4 1.4 0 0 1 1.4-1.4h2a1.4 1.4 0 0 1 1.4 1.4v1.8"/>
+    <path d="M6.6 7.2l.9 11.2a2 2 0 0 0 2 1.8h5a2 2 0 0 0 2-1.8l.9-11.2"/>
+  </symbol>
+  <symbol id="i-maximize" viewBox="0 0 24 24">
+    <path d="M9 3.6H5.4a1.8 1.8 0 0 0-1.8 1.8V9M15 3.6h3.6a1.8 1.8 0 0 1 1.8 1.8V9"/>
+    <path d="M9 20.4H5.4a1.8 1.8 0 0 1-1.8-1.8V15M15 20.4h3.6a1.8 1.8 0 0 0 1.8-1.8V15"/>
+  </symbol>
+  <symbol id="i-zap" viewBox="0 0 24 24">
+    <path d="M13.2 2.8 5 13.6h5.2L9.8 21.2 18 10.4h-5.2z"/>
+  </symbol>
+  <symbol id="i-table" viewBox="0 0 24 24">
+    <rect x="3.4" y="4.6" width="17.2" height="14.8" rx="2.4"/>
+    <path d="M3.4 9.6h17.2M9.4 9.6v9.8"/>
+  </symbol>
+  <symbol id="i-compare" viewBox="0 0 24 24">
+    <rect x="3" y="4.4" width="11.4" height="11.4" rx="2.6"/>
+    <rect x="9.6" y="8.6" width="11.4" height="11.4" rx="2.6"/>
+  </symbol>
+  <symbol id="i-health" viewBox="0 0 24 24">
+    <path d="M3.4 12.4h4l1.9-4.2 3 8.2 1.9-4h6.4"/>
+    <path d="M4.6 19.6h14.8M4.6 4.4h14.8"/>
+  </symbol>
+</svg>
+
+<div class="host">
+  <section class="panel" aria-label="图片扫描组件">
+
+    <!-- ══════════ 组件页头：只答“我是谁 + 现在什么状态” ══════════
+         这一版把原来右侧那排动作（性能设置 / 暂停 / 停止扫描 / 添加扫描源）
+         全部下沉到**它们真正作用于的那张卡**：
+           · 暂停 / 停止扫描  → 扫描任务卡（它们作用于正在跑的任务）
+           · 添加扫描源     → 扫描源卡（它往来源列表里加一条）
+           · 扫描性能设置    → 扫描源卡一脚（它是全局配置，但不是“对某一任务的动作”）
+         理由：这四个按钮里的三个都只对**某个分区里的某个对象**有意义 ——
+         挂在面板页头上，它们就会在「重复清理」「入库体检」页里仍然可见，
+         而那时“暂停扫描”跟当前这一屏毫无关系。
+         页头现在只保留身份与状态，右侧是一条极简尾巴（不是在做什么，只是说说）
+         用来把行撑满、避免去掉按钮后右侧空一大块。 -->
+    <header class="panel-head">
+      <span class="cm-mark" aria-hidden="true"><svg class="ico"><use href="#i-scan"/></svg></span>
+      <div class="cm-identity">
+        <div class="cm-line">
+          <h1 class="cm-title">图片扫描</h1>
+          <span class="tag tone-info"><span class="tag-dot"></span>扫描中</span>
+          <span class="cm-sub">5 个扫描源 · 进行中 1 · 排队 2</span>
+        </div>
+        <p class="cm-desc">
+          写入 EXIF / 影调 / 人物与文档 / 语义向量；后台执行，离开本页不中断。
+        </p>
+      </div>
+      <!-- 尾巴：不是动作，只是“这一屏现在在干什么”的读一个数 ——
+           用来把行配平。全局扫描页显示本轮进度，其余分区显示该分区自己的读数。 -->
+      <div class="cm-tail">
+        <span class="mono">本轮 68%</span>
+        <span>·</span>
+        <span class="mono">874 / 1,284</span>
+      </div>
+    </header>
+
+    <!-- ══════════ 组件内部子功能导航（tab 条）══════════
+         item 名称与顺序完全取自仓库真值：src/utils/scanModuleTabs.ts
+           · SCAN_SECTIONS：全局扫描 / 重复清理 / 入库体检（状态型 tab，本页切换）
+           · SCAN_TOOL_TAB：扫描分组工具（路由型 tab，产品里去 /scan/test）
+
+         在效果图里四枚全部可点（?tab=global|dedupe|health|tool），
+         而产品里前三枚是状态型、最后一枚是路由型 —— 所以最后一枚仍然
+         画分隔线 + › 箭头，即使效果图里它也是切本文件的 pane。 -->
+    <nav class="subnav" aria-label="图片扫描内部功能">
+      <a class="subnav-item is-active" href="?tab=global" data-tab="global" aria-current="page">
+        <svg class="ico is-14" aria-hidden="true"><use href="#i-scan"/></svg>
+        <span>全局扫描</span>
+        <span class="sn-dot" aria-hidden="true"></span>
+        <span class="sn-count">5</span>
+      </a>
+      <a class="subnav-item" href="?tab=dedupe" data-tab="dedupe">
+        <svg class="ico is-14" aria-hidden="true"><use href="#i-compare"/></svg>
+        <span>重复清理</span>
+        <span class="sn-count">48</span>
+      </a>
+      <a class="subnav-item" href="?tab=health" data-tab="health">
+        <svg class="ico is-14" aria-hidden="true"><use href="#i-health"/></svg>
+        <span>入库体检</span>
+        <span class="sn-count">3</span>
+      </a>
+      <span class="subnav-divider" aria-hidden="true"></span>
+      <a class="subnav-item is-route" href="?tab=tool" data-tab="tool">
+        <svg class="ico is-14" aria-hidden="true"><use href="#i-folder"/></svg>
+        <span>扫描分组工具</span>
+        <svg class="ico sn-jump is-12" aria-hidden="true"><use href="#i-chevron-right"/></svg>
+      </a>
+    </nav>
+
+    <div class="panel-body">
+
+      <!-- ══════════ 分区 1 · 全局扫描（默认）══════════ -->
+      <div class="pane is-active" data-pane="global">
+      <!-- 读数条 -->
+      <div class="readout">
+        <div class="ro">
+          <div class="ro-label">已入库</div>
+          <div class="ro-value">17,142<small>张</small></div>
+          <div class="ro-foot">11 个来源 · 索引已就绪</div>
+        </div>
+        <div class="ro is-alert">
+          <div class="ro-label">待入库</div>
+          <div class="ro-value">1,284<small>张</small></div>
+          <div class="ro-foot">1 个来源未扫描 · iPhone 15 Pro</div>
+        </div>
+        <div class="ro">
+          <div class="ro-label">本轮已处理</div>
+          <div class="ro-value">874<small>张</small></div>
+          <div class="ro-foot">新增 <b>843</b> · 重复 <b>31</b></div>
+        </div>
+        <div class="ro">
+          <div class="ro-label">平均吞吐</div>
+          <div class="ro-value">42<small>张/秒</small></div>
+          <div class="ro-foot">峰值 55 · Vulkan · RTX 4070</div>
+        </div>
+        <div class="ro is-danger">
+          <div class="ro-label">失败文件</div>
+          <div class="ro-value">3<small>个</small></div>
+          <div class="ro-foot">可重试 · 读取超时</div>
+        </div>
+      </div>
+
+      <!-- 左筛选栏已删除（见 CSS .content-col 注释）。
+           扫描工具只干「扫描入库」一件事，排序/入库/年份既不改变扫描目标、
+           也不改变扫描行为。现在内容区是单一整宽列。 -->
+      <div class="content-col">
+
+          <div class="topgrid">
+
+            <!-- 扫描任务（主角） -->
+            <section class="card scan-hero" aria-label="扫描任务">
+              <div class="card-head">
+                <div class="ch-main">
+                  <span class="card-title">扫描任务</span>
+                  <span class="card-meta">进行中 1 · 排队 2</span>
+                </div>
+                <div class="ch-side">
+                  <span class="tag tone-info"><span class="tag-dot"></span>扫描中</span>
+                  <button class="btn-text" type="button">
+                    <svg class="ico is-12" aria-hidden="true"><use href="#i-refresh"/></svg>重试失败项
+                  </button>
+                  <!-- 暂停 / 停止回到它该在的地方：它们只对“正在跑的这条任务”有意义，
+                       所以坐在任务卡的卡头，且紧跟在状态标签后面。
+                       停止用软红（btn-outline），不与主操作抢主动作位。 -->
+                  <span class="hero-acts">
+                    <button class="btn btn-ghost is-sm" type="button">
+                      <svg class="ico is-14" aria-hidden="true"><use href="#i-pause"/></svg>暂停
+                    </button>
+                    <button class="btn btn-outline is-sm" type="button">
+                      <svg class="ico is-14" aria-hidden="true"><use href="#i-stop"/></svg>停止
+                    </button>
+                  </span>
+                </div>
+              </div>
+
+              <div class="hero-body">
+                <div class="hero-figure">
+                  <div class="ring-wrap">
+                    <svg class="tickring" viewBox="0 0 120 120" aria-hidden="true">
+                      <defs>
+                        <!-- 68% 的扇形裁切（从左上方起，顺时针 244.8°） -->
+                        <clipPath id="wedge68"><path d="M60 60 L60 10 A50 50 0 1 1 14.78 81.33 Z"/></clipPath>
+                      </defs>
+                      <circle class="ring-track" cx="60" cy="60" r="50"/>
+                      <circle class="ring-fill" cx="60" cy="60" r="50" clip-path="url(#wedge68)"/>
+                    </svg>
+                    <div class="ring-center">
+                      <span class="ring-value">68<sup>%</sup></span>
+                      <span class="ring-label">本轮进度</span>
+                    </div>
+                  </div>
+                  <span class="ring-foot">874 / 1,284 张</span>
+                </div>
+
+                <div class="hero-detail">
+                  <div class="task-line">
+                    <span class="task-name">待整理 · 手机导入</span>
+                    <span class="tag tone-info"><span class="tag-dot"></span>进行中</span>
+                    <span class="tag tone-neutral">重复 31</span>
+                  </div>
+                  <div class="task-path">D:\Photo\2024-12-08-手机\<b>IMG_4821.HEIC</b> · 第 3 阶段写入中</div>
+
+                  <ol class="stages">
+                    <li class="stage is-done"><i></i><span>EXIF</span></li>
+                    <li class="stage is-done"><i></i><span>影调</span></li>
+                    <li class="stage is-current"><i></i><span>语义索引</span></li>
+                    <li class="stage"><i></i><span>人脸聚类</span></li>
+                    <li class="stage"><i></i><span>去重</span></li>
+                  </ol>
+
+                  <dl class="hero-kv">
+                    <div><dt>已处理</dt><dd>874<small>/1,284</small></dd></div>
+                    <div><dt>吞吐</dt><dd>42<small>张/秒</small></dd></div>
+                    <div><dt>剩余</dt><dd>01:20</dd></div>
+                    <div class="is-warn"><dt>失败</dt><dd>3<small>个</small></dd></div>
+                  </dl>
+                </div>
+              </div>
+
+              <div class="queue">
+                <div class="queue-head">
+                  <span class="qh-title">等待队列 2</span>
+                  <span class="qh-line"></span>
+                  <span class="qh-meta">预计 4 分 20 秒后开始</span>
+                </div>
+
+                <div class="qrow">
+                  <span class="qidx">2</span>
+                  <span class="qname">外置硬盘 · 旅行归档</span>
+                  <span class="qpath">E:\Archive\Travel</span>
+                  <span class="qcount">3,540 张</span>
+                  <span class="tag tone-neutral"><span class="tag-dot"></span>排队中</span>
+                </div>
+                <div class="qrow">
+                  <span class="qidx">3</span>
+                  <span class="qname">NAS · 家庭相册</span>
+                  <span class="qpath">\\NAS\family\2023</span>
+                  <span class="qcount">2,860 张</span>
+                  <span class="tag tone-neutral"><span class="tag-dot"></span>排队中</span>
+                </div>
+              </div>
+            </section>
+
+            <!-- 扫描源与设备 -->
+            <aside class="card sources" aria-label="扫描源与设备">
+              <div class="card-head">
+                <div class="ch-main">
+                  <span class="card-title">扫描源与设备</span>
+                  <span class="card-meta">5 个 · 3 在线</span>
+                </div>
+                <div class="ch-side">
+                  <!-- 性能设置放在扫描源卡头：它调的是线程数 / GPU / 语义模型，
+                       那些参数刚好决定“扫这些源时用几个线程” —— 与源列表同屏才有意义。
+                       放这里而不是放一脚：一脚已被「开始扫描」占住，一次只该有一个主操作。 -->
+                  <button class="iconbtn is-bordered is-sm" type="button" aria-label="扫描性能设置">
+                    <svg class="ico is-14" aria-hidden="true"><use href="#i-settings"/></svg>
+                  </button>
+                  <!-- 添加扫描源下沉为卡头文字动作（原来是页头的玻璃胶囊）：
+                       它是“往上面的列表里加一条”，与列表同一视线最合理。 -->
+                  <button class="btn-text" type="button">
+                    <svg class="ico is-12" aria-hidden="true"><use href="#i-plus"/></svg>添加扫描源
+                  </button>
+                </div>
+              </div>
+
+              <div class="src-list">
+                <div class="src-row is-on">
+                  <span class="cbox is-on" aria-hidden="true"><svg class="ico is-12"><use href="#i-check"/></svg></span>
+                  <span class="src-ico"><svg class="ico is-14" aria-hidden="true"><use href="#i-phone"/></svg></span>
+                  <span class="src-main">
+                    <span class="src-name">iPhone 15 Pro</span>
+                    <span class="src-path">AutoImport · 未入库</span>
+                  </span>
+                  <span class="src-num">1,284</span>
+                  <span class="src-state is-on"><span class="dot"></span>在线</span>
+                </div>
+
+                <div class="src-row is-on">
+                  <span class="cbox is-on" aria-hidden="true"><svg class="ico is-12"><use href="#i-check"/></svg></span>
+                  <span class="src-ico"><svg class="ico is-14" aria-hidden="true"><use href="#i-sd"/></svg></span>
+                  <span class="src-main">
+                    <span class="src-name">SD 卡 · 相机直读</span>
+                    <span class="src-path">F:\DCIM\100MSDCF · 已入库</span>
+                  </span>
+                  <span class="src-num">486</span>
+                  <span class="src-state is-on"><span class="dot"></span>在线</span>
+                </div>
+
+                <div class="src-row">
+                  <span class="cbox" aria-hidden="true"></span>
+                  <span class="src-ico"><svg class="ico is-14" aria-hidden="true"><use href="#i-drive"/></svg></span>
+                  <span class="src-main">
+                    <span class="src-name">外置硬盘 · 旅行归档</span>
+                    <span class="src-path">E:\Archive\Travel · 已入库</span>
+                  </span>
+                  <span class="src-num">3,540</span>
+                  <span class="src-state is-on"><span class="dot"></span>在线</span>
+                </div>
+
+                <div class="src-row">
+                  <span class="cbox" aria-hidden="true"></span>
+                  <span class="src-ico"><svg class="ico is-14" aria-hidden="true"><use href="#i-nas"/></svg></span>
+                  <span class="src-main">
+                    <span class="src-name">NAS · 家庭相册</span>
+                    <span class="src-path">\\NAS\family\2023 · 已入库</span>
+                  </span>
+                  <span class="src-num">2,860</span>
+                  <span class="src-state"><span class="dot is-faint"></span>未挂载</span>
+                </div>
+
+                <div class="src-row">
+                  <span class="cbox" aria-hidden="true"></span>
+                  <span class="src-ico"><svg class="ico is-14" aria-hidden="true"><use href="#i-drive"/></svg></span>
+                  <span class="src-main">
+                    <span class="src-name">旧电脑 · 2019 备份</span>
+                    <span class="src-path">G:\Backup\2019 · 已入库</span>
+                  </span>
+                  <span class="src-num">512</span>
+                  <span class="src-state is-warn"><span class="dot is-red"></span>读取失败</span>
+                </div>
+              </div>
+
+              <div class="src-foot">
+                <span class="src-foot-note">已选 <b>2</b> 个 · 待扫 <b>1,770</b> 张</span>
+                <span class="spacer"></span>
+                <button class="btn btn-primary is-sm" type="button">
+                  <svg class="ico is-14" aria-hidden="true"><use href="#i-play"/></svg>开始扫描
+                </button>
+              </div>
+            </aside>
+          </div>
+
+          <!-- 最近扫描结果 -->
+          <section class="card recent" aria-label="最近扫描结果">
+            <div class="card-head">
+              <div class="ch-main">
+                <span class="card-title">最近扫描结果</span>
+                <span class="card-meta">12 次记录 · 今日 2 次</span>
+              </div>
+              <div class="ch-side">
+                <span class="thumbs" aria-label="最近入库照片">
+                  <img alt="" src="data:image/jpeg;base64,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">
+                  <img alt="" src="data:image/jpeg;base64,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">
+                  <img alt="" src="data:image/jpeg;base64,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">
+                  <img alt="" src="data:image/jpeg;base64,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">
+                  <img alt="" src="data:image/jpeg;base64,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">
+                  <img alt="" src="data:image/jpeg;base64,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">
+                  <span class="thumbs-more">+273</span>
+                </span>
+                <button class="btn-text" type="button">
+                  全部记录<svg class="ico is-12" aria-hidden="true"><use href="#i-chevron-right"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="rlist">
+              <div class="rhead">
+                <span>来源</span><span>完成时间</span><span>新增</span><span>重复</span>
+                <span>失败</span><span>耗时</span><span class="th-right">状态</span>
+              </div>
+              <div class="rrows">
+                <div class="rrow">
+                  <span class="rsrc">
+                    <span class="src-ico"><svg class="ico is-12" aria-hidden="true"><use href="#i-sd"/></svg></span>
+                    <span class="rsrc-main">
+                      <span class="rsrc-name">SD 卡 · 相机直读</span>
+                      <span class="rsrc-sub">F:\DCIM\100MSDCF</span>
+                    </span>
+                  </span>
+                  <span class="rtime">12-08 14:26</span>
+                  <span class="num is-add">+486</span>
+                  <span class="num is-mute">12</span>
+                  <span class="num is-mute">0</span>
+                  <span class="num is-mute">0:42</span>
+                  <span class="rstate"><span class="tag tone-ok"><svg class="ico is-12" aria-hidden="true"><use href="#i-check"/></svg>已完成</span></span>
+                </div>
+
+                <div class="rrow">
+                  <span class="rsrc">
+                    <span class="src-ico"><svg class="ico is-12" aria-hidden="true"><use href="#i-drive"/></svg></span>
+                    <span class="rsrc-main">
+                      <span class="rsrc-name">外置硬盘 · 旅行归档</span>
+                      <span class="rsrc-sub">E:\Archive\Travel</span>
+                    </span>
+                  </span>
+                  <span class="rtime">12-07 22:10</span>
+                  <span class="num is-add">+3,540</span>
+                  <span class="num is-mute">88</span>
+                  <span class="num is-bad">3</span>
+                  <span class="num is-mute">3:12</span>
+                  <span class="rstate"><span class="tag tone-danger"><span class="tag-dot"></span>部分失败</span></span>
+                </div>
+
+                <div class="rrow">
+                  <span class="rsrc">
+                    <span class="src-ico"><svg class="ico is-12" aria-hidden="true"><use href="#i-nas"/></svg></span>
+                    <span class="rsrc-main">
+                      <span class="rsrc-name">NAS · 家庭相册</span>
+                      <span class="rsrc-sub">\\NAS\family\2023</span>
+                    </span>
+                  </span>
+                  <span class="rtime">12-06 09:15</span>
+                  <span class="num is-add">+2,860</span>
+                  <span class="num is-mute">0</span>
+                  <span class="num is-mute">0</span>
+                  <span class="num is-mute">2:44</span>
+                  <span class="rstate"><span class="tag tone-ok"><svg class="ico is-12" aria-hidden="true"><use href="#i-check"/></svg>已完成</span></span>
+                </div>
+
+                <div class="rrow">
+                  <span class="rsrc">
+                    <span class="src-ico"><svg class="ico is-12" aria-hidden="true"><use href="#i-drive"/></svg></span>
+                    <span class="rsrc-main">
+                      <span class="rsrc-name">旧电脑 · 2019 备份</span>
+                      <span class="rsrc-sub">G:\Backup\2019</span>
+                    </span>
+                  </span>
+                  <span class="rtime">12-05 20:40</span>
+                  <span class="num is-add">+62</span>
+                  <span class="num is-mute">0</span>
+                  <span class="num is-bad">8</span>
+                  <span class="num is-mute">0:31</span>
+                  <span class="rstate"><span class="tag tone-danger"><span class="tag-dot"></span>已中断</span></span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+      </div>
+      <!-- /content-col（整宽内容列）-->
+
+      </div>
+      <!-- /pane[global] -->
+
+      <!-- ══════════ 分区 2 · 重复清理 ══════════
+           对应产品：src/components/DedupePanel.vue + dedupe/DupeGroupCard.vue
+           真实能力：全库扫→分组呈现→逐张勾选→两档删除
+             （移入回收站 / 仅删记录，语义不同）；每组默认保留分辨率最高的一张。
+           读数条按「这件事自己的数」重装，不沿用扫描页的吞吐读数。 -->
+      <div class="pane" data-pane="dedupe">
+        <div class="readout">
+          <div class="ro is-danger">
+            <div class="ro-label">重复照片</div>
+            <div class="ro-value">48<small>张</small></div>
+            <div class="ro-foot">数据在 17 个重复组里</div>
+          </div>
+          <div class="ro">
+            <div class="ro-label">可回收空间</div>
+            <div class="ro-value">6.2<small>GB</small></div>
+            <div class="ro-foot">删后可直接释放</div>
+          </div>
+          <div class="ro">
+            <div class="ro-label">已勾选待清理</div>
+            <div class="ro-value">31<small>张</small></div>
+            <div class="ro-foot">3 个组还没确认</div>
+          </div>
+          <div class="ro">
+            <div class="ro-label">上次全库查重</div>
+            <div class="ro-value is-text">12-08 14:26</div>
+            <div class="ro-foot">哈希 + 相似图两路 · 耗时 1:08</div>
+          </div>
+          <div class="ro">
+            <div class="ro-label">入库重复行</div>
+            <div class="ro-value">0<small>行</small></div>
+            <div class="ro-foot">已清理 · 读数与真实张数一致</div>
+          </div>
+        </div>
+
+        <div class="dupe-grid">
+          <!-- 左：重复组列表 -->
+          <section class="card" aria-label="重复组">
+            <div class="card-head">
+              <div class="ch-main">
+                <span class="card-title">重复组</span>
+                <span class="card-meta">17 组 · 按可回收空间排序</span>
+              </div>
+              <div class="ch-side">
+                <span class="tag tone-info"><span class="tag-dot"></span>已选 31 张</span>
+                <button class="btn-text" type="button">
+                  <svg class="ico is-12" aria-hidden="true"><use href="#i-refresh"/></svg>重新查重
+                </button>
+              </div>
+            </div>
+
+            <div class="group-list">
+              <div class="group-row is-on is-preview">
+                <span class="cbox is-on" aria-hidden="true"><svg class="ico is-12"><use href="#i-check"/></svg></span>
+                <img class="grp-thumb" alt="" src="data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAkGBwgHBgkICAgKCgkLDhcPDg0NDhwUFREXIh4jIyEeICAlKjUtJScyKCAgLj8vMjc5PDw8JC1CRkE6RjU7PDn/2wBDAQoKCg4MDhsPDxs5JiAmOTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTn/wAARCABgAGADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDOUN6mpAG9TUojp6x13XOflI1DepqVVb1NSKlTJHRcrlIVVvU1KqN6mp1iqVIqOYXIV1RvWn7G9atLD7U/yfajmDkKexvWja3rVzyval8r2o5g5CoFb1p4Q+tWhF7U4Re1LmHyGABUirUd1cW9mm6Zwvoo6n6Co7C982PdOojB5B7D2rLm6m/LrYvIlTxpSRgEAggj1FWIkFS5lKmKkdTpF7U6KOrUcftS5yvZkKxU8Re1WljHcU/YtLnDkKXle1Hle1XhFmjy/ajnFyFNYaeYMDOOKuKmOqHHtUoEeOflqHWsaRpXPIrfThNGb+/1S3EDDczI25s+mD/KpDeQ6hawWujI+5GJkjbG5iB97Ppj6cmuTuFSNy2Wk3DIbPektJJYJ1licpInKketdLicikdbYXV+lyimJoix+5j5mHc7e/c10VnqcW1RcyLGxOFbor+mPQ+xrhpNbNy4lkXy5Cux2Xkn1wew+lMuNUEscUMUKIkQO0nJPPfNRKipGsKzhoelyapb2gJkEhIBOAPSnaZ4lsrn/WHyfc8gfU9v5V5tHqsvlBJP3igYI747c+1SJeQxxYyWjcDdHnByPesvq7N/rCZ7RGysoYYKnoQcg0/K46CvHNP8QXenOWtJmVDn5GO4fl0rXt/G1+WUGSOQjqrJgn8qxnQqp6FQq0nuejmcZwFOPXFTpllzXno8YXj8rHtx/d//AFU9PF1+M5j3j/aXkVi6dY2TpHfFJCeNg+pp4sw3+slH4VwY8X3zJtCeW394R5pItV1VJGniuJMt8zFmBU49QazdKs93YrngvhR5xHo+onB2p07uOtTR6Dfn/nkPcvW8JxxllA+tSLcIf4l/A17vKjxLmXF4bkbBkulXPUKufyq3H4atQctczHHcACrn2kDkMSPbml+14JXeAcd6LIq5Ja6Lp0aBWh80/wB5+v6Vbi0/T4W3JaopHfiqSXMpxzHz7mpBdSf9Mz7BqVhqRojy1GAox/u0z9wrEhYwfUqP51nm9BX5iqnv61TmkLSgidtvYKDmpcUWpmw6wnBZE+oWqtxLY2q+ZO8SL2zx/wDrqpcFpIWRXdSRgMVzj865e90q7MxbzvOzwXfjmpasHObk/ii1jDC2t3duxbCr/jWPeard3wxPL+76+Unyr+Pr+NZgBjZgyOWHoP60w3AYYA4z0XgfnUD5joHmlaQjYpoMl2qf8s/+A9cU1mXO07WHqO1PRPJOVhJJ55PNbGA6KeQoNsUsnvjFSs0x6JHv925/WkS5+YK4AzU5kTbnarL6GmBW8y9DEny41HcEGrKz5wTMpY9MqM0wzx7cmNcewqOM2pO4Jgj1oAuLLIWAXy2J/wBmlkEhIAQfVciq26IHifb7AVPFNEV4ZW+tAXGyRXiAsrSMDyMDJFQmG6brcSxE9zF/hVlbqJWwY159CasRXiYJMZAB7vRYVyi9lcOpVrwtx94rzSR2On26jcqMx/jIBrTe4tJl2SI2PUVQfSrKSYMLyRIxyFHUn1zT5Q5jOQQRRq8TQyJnG7Peo7jUkicKFklJ6lRwKwsyFvmVx6/LViOV/umM5PHC5Brn9qzXkFudQu7iTEZaED7oUc/iahME7kGSYn0LPTzHcI4yJCOwK1MkiDEZQ7+xYZGahtvcpaFu2vkhjWO6idyBxIpAyPcVNcarabBstnY/gB+eay5IpQx+TBPYc06Kzlf+EehyapTlsTyovw6va+XhrM+YfvbTkD05NMl1aHK+XZgqOpdjuP5cCqy2Mik7UGPQdaj2YO2S3PB/vU+eQcqL82rW3y/ZrIlgOsz45/DrSLrqxxDNvAX74JNQlIpMb4HX0O3tSjT4XyYlDH070uaXcOVEg8RXGeLeIAdQSajuvEF1KhSOSKIHuqYP59aF0wsvRh9V6UkmmIoAbA/Cjml3CyP/2Q==">
+                <span class="grp-main">
+                  <span class="grp-name">IMG_4821.HEIC</span>
+                  <span class="grp-sub">6 张副本 · 内容哈希一致</span>
+                </span>
+                <span class="grp-num is-big">2.4 GB</span>
+                <span class="grp-num">保留 4K</span>
+              </div>
+              <div class="group-row is-on">
+                <span class="cbox is-on" aria-hidden="true"><svg class="ico is-12"><use href="#i-check"/></svg></span>
+                <img class="grp-thumb" alt="" src="data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAkGBwgHBgkICAgKCgkLDhcPDg0NDhwUFREXIh4jIyEeICAlKjUtJScyKCAgLj8vMjc5PDw8JC1CRkE6RjU7PDn/2wBDAQoKCg4MDhsPDxs5JiAmOTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTn/wAARCABgAGADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDu/Dei20FhFiNclQScdapeMdJhawlKxrux6V0ujL/oUP8AuiqviOMmwuDjP7tv5VjLSN0aR+Kx4XpK28ccm4hWB710Ej2UOkyzjaSiZzjknsK4trgKXHfcf51buC1xphiUkneuFzwabhrc0jM2/C/haTxCrSyAxWqcZ/vGukl8A6dFCVWR/MxjcQK2PBoGneErZpg/zguNiFmYHvgVeg1Kyvg32adZCvDDkFT7g8iplNmkILseX6h8OboFpLa4RmHIXGM1hW8NxZyPa3SsdvDIeq+/vXsNzqen20whku41lP8AB1b8hXAfFOPyL6xv7YhWdPvr0fFEJu+o6lOKV0P8L6ANTlOFwgPJIr0nQ/C1rZR4aJGbPJIrznwZrk2nsryIskLAcpwa9X03X7O8hV4pAR79RWcpuMtdg9mpQ03M7xF4RtNRt2Xy1U44IFedz/DmaN8iU4B9K9i+3QvxuBNV55ohyV4qnK+qZkly6NF7RSps4uf4RTta2f2fPuI+4a850Hxv9itEguYnZ0GMjvSa94yl1K3aCCMxq3Uk81r7zXLYy0Tvc86nsN9w7Acbj/OmakGthDEhwJASfbt/Wt+K3BX3NYniBktdQtDKpdAAWUdwGyRVSTSuVFpux6/qmkTXul20NpfXFosSAYhIG7jjOQag8MaHdWPnyXswuGxhXZQGx7kVP/bcEfh+G/jJMDQq6n2x3qvY69HDYea0zN5x3MxgkKn0CtjoP1rk5lfU74wnJe6ZOpaJqkmqSyWd4LSNjkFIgSfrzWN8TrO4TwzZNdTLPcxS/NIqbc5HpXUHXIW1RCk8bCcAGMAqQw77TzzXNfFu8QaPbIW+eR22qO/HX8M0Qa5kkFSLUXzHH+FrsOpt364+X61qSahHbyMqM0beqnFchosjQyrKpwVNdDqNobiUSxjggYNdSV2cMnZHY+A9Ve6vblJ7ln2qNoY13V7JEIlbzVHHc14Vam8064E9u5Vx+tWrzxJqs7p5hUBeMChU9SXO6LYdnkOB3rRtoWbHFOs7Ybunetu1tgMcVqmzOxWgtTjpXKeOYfmjmyF8ttgHr3Nejw2444rjvGuk3E9xG8sbJagHdKoyFzx/KlJ3RUFZl74baguo6bLolxybc7493QoTkqfoc/ga6Wa31PQXlh0xrmSzdtyKsy/u8/w7XBwM+lcV8OLJE1W+t3m/etABEwOC208n8q9AuNSvbWNRNCs/GNw4J+tcM2oyZ6lLmSSkr+TKNppMxc6rqtxJLdc7RI4YQJ6DoMnvivJPHWvHW9ZZoj/olsDHGD39T+P9K9av7qa6hzKuxFGRGOhPv614VqI23tzGNuDKxz+Jp0LSk2Z4ltRFsbgRsD2z3rt/D97C8UcU4Bhc7Y5P7p/ut/Q1w0VlIdNe7A3RrL5Z9jjIrb0GVUint2+dYwSSOx9RXVs7nHurHdXWkpjIWsa70xQwwO9dVYSNNp9uXxlogQfX/wCvVK8Qbulac1zBxsxtkvzfjW3DtjQu5CqoySegFZNkPm/GsPxVrTGVrKFsRx8Pj+I0m7HXhMK8RU5U7Lqb15400u1jP2cSXEnYBdq/ma5HWPEl9q52ytshzxGnQVgE5NSxjnNQ5XPoMNg6VJ+6vmTwTy27LLFI6TIcq6nBGOldLafEC/jiEd5BHc46ODsb8e1cw3SoWUE9KylBS3OmrQi0lbY6LVPHF3c27w29ukIcY3ltzD6VxEqsJfMHPqPWtIp7VFJDmiMVHY4a2EUo2sUor64gjmgUkQT43p1Bx0P1FaGk3gtp98e0bwQ2RkEHqDVR7YMKhEMkRypNaXPKnhKkHtc9K0W+eN7eJiWtpciNs52nHTPpitS8+8K4vwteXMt1b2qBHEe4ojnbkkdM/hXXNMZkyVZHVtrI3VTVROWtTcHqRQXIiWSQ9EBb8q88nuHlmd2OS7Fj+NdndybdOuz/ANMm/lXB7qUzvy58sZMtxjJ96lXiq1m++RvQVYJwag92jJOHMiTPFNpoNLmg25rgaQ0E00mglsQiopTjipQearXLbZAD3FBz1WlG5Z066a2u4p1OGjcMPwr0K5bN2ZU+5Kin8f8A9RrzFWwa9Cgn3WNqT1MS/wAquJ4uYO8Ysy9QlI067/3CK41mwK6q+bdY3K/7BrkGPFORlhZWgyzpzHzJT7AVcZqzrF9pkH0NWTJUHrYaqlSS9fzJ91KGquJBSiSg6FVROWphambxTGkzSFKoiUNzVS9b/Sseiip1fmqV0+66c+mBTRy4qp+7+ZIpruLWb/QbUH/nmv8AKuEiBd1UdWOBXbsuxY4x0UBfyqonlYqd4pH/2Q==">
+                <span class="grp-main">
+                  <span class="grp-name">DSC_0912.JPG</span>
+                  <span class="grp-sub">4 张副本 · 画面相似 98%</span>
+                </span>
+                <span class="grp-num is-big">1.6 GB</span>
+                <span class="grp-num">保留原图</span>
+              </div>
+              <div class="group-row">
+                <span class="cbox" aria-hidden="true"></span>
+                <img class="grp-thumb" alt="" src="data:image/jpeg;base64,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">
+                <span class="grp-main">
+                  <span class="grp-name">海边日落-编辑版.jpg</span>
+                  <span class="grp-sub">3 张副本 · 尺寸 / 格式副本</span>
+                </span>
+                <span class="grp-num is-big">0.9 GB</span>
+                <span class="grp-num">待确认</span>
+              </div>
+              <div class="group-row">
+                <span class="cbox" aria-hidden="true"></span>
+                <img class="grp-thumb" alt="" src="data:image/jpeg;base64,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">
+                <span class="grp-main">
+                  <span class="grp-name">PANO_0031.JPG</span>
+                  <span class="grp-sub">2 张副本 · 内容哈希一致</span>
+                </span>
+                <span class="grp-num is-big">0.6 GB</span>
+                <span class="grp-num">待确认</span>
+              </div>
+              <div class="group-row">
+                <span class="cbox" aria-hidden="true"></span>
+                <img class="grp-thumb" alt="" src="data:image/jpeg;base64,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">
+                <span class="grp-main">
+                  <span class="grp-name">截图 2024-03-11.png</span>
+                  <span class="grp-sub">5 张副本 · 内容哈希一致</span>
+                </span>
+                <span class="grp-num is-big">0.4 GB</span>
+                <span class="grp-num">待确认</span>
+              </div>
+            </div>
+
+            <!-- 底部常驻操作条：先告诉“已选多少、能腾多少”，再给两档删除 -->
+            <div class="foot-bar">
+              <span class="foot-read">已选 <b>31</b> 张 · 可腾 <b>4.0 GB</b></span>
+              <span class="spacer"></span>
+              <button class="btn btn-ghost is-sm" type="button">全选建议项</button>
+              <button class="btn btn-secondary is-sm" type="button">仅删除记录</button>
+              <button class="btn btn-danger-soft is-sm" type="button">
+                <svg class="ico is-14" aria-hidden="true"><use href="#i-trash"/></svg>移入回收站
+              </button>
+            </div>
+          </section>
+
+          <!-- 右：对比预览 -->
+          <aside class="card" aria-label="对比预览">
+            <div class="card-head">
+              <div class="ch-main">
+                <span class="card-title">对比预览</span>
+                <span class="card-meta">IMG_4821 · 6 张副本</span>
+              </div>
+              <div class="ch-side">
+                <button class="iconbtn is-bordered is-sm" type="button" aria-label="全屏对比">
+                  <svg class="ico is-14" aria-hidden="true"><use href="#i-maximize"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="cmp-pair">
+              <div class="cmp-cell">
+                <span class="cmp-badge is-keep">
+                  <svg class="ico is-12" aria-hidden="true"><use href="#i-check"/></svg>保留
+                </span>
+                <img alt="" src="data:image/jpeg;base64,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">
+              </div>
+              <div class="cmp-cell is-drop">
+                <span class="cmp-badge is-drop">
+                  <svg class="ico is-12" aria-hidden="true"><use href="#i-trash"/></svg>可删
+                </span>
+                <img alt="" src="data:image/jpeg;base64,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">
+              </div>
+            </div>
+
+            <div class="cmp-meta">
+              <div>左 · <b>4032×3024</b> · 6.8 MB · D:\Photo\2024</div>
+              <div>右 · <b>1920×1440</b> · 1.2 MB · D:\Backup\手机</div>
+            </div>
+
+            <div class="cmp-split">
+              <div class="sec-title">
+                <svg class="ico is-12" aria-hidden="true"><use href="#i-table"/></svg>差异
+                <span class="sec-line"></span>
+                <span class="mono is-95">逐像素 0 差异</span>
+              </div>
+              <div class="cmp-meta is-note">
+                同一张照片被导入了两次：一次从相机卡，一次从手机相册（已被压成小图）。
+                保留分辨率更高的那张，另一张移入回收站仍可恢复。
+              </div>
+            </div>
+          </aside>
+        </div>
+      </div>
+      <!-- /pane[dedupe] -->
+
+      <!-- ══════════ 分区 3 · 入库体检 ══════════
+           对应产品：src/components/AlbumHealthPanel.vue + health/HealthAlbumCard.vue
+           真实三段：入库覆盖（盘上有库里没）/ 缩略图与向量覆盖 / 记录是否还指向存在的文件。
+           等级三档与产品一致：需处理 / 有缺口 / 正常。 -->
+      <div class="pane" data-pane="health">
+        <div class="readout">
+          <div class="ro is-danger">
+            <div class="ro-label">需处理</div>
+            <div class="ro-value">3<small>册</small></div>
+            <div class="ro-foot">入库覆盖或记录已失效</div>
+          </div>
+          <div class="ro is-alert">
+            <div class="ro-label">有缺口</div>
+            <div class="ro-value">4<small>册</small></div>
+            <div class="ro-foot">缺缩略图 / 缺向量</div>
+          </div>
+          <div class="ro">
+            <div class="ro-label">正常</div>
+            <div class="ro-value">5<small>册</small></div>
+            <div class="ro-foot">三项均对得上</div>
+          </div>
+          <div class="ro">
+            <div class="ro-label">缺缩略图</div>
+            <div class="ro-value">1,474<small>张</small></div>
+            <div class="ro-foot">首次浏览时才生成</div>
+          </div>
+          <div class="ro">
+            <div class="ro-label">缩略图缓存</div>
+            <div class="ro-value">2.8<small>GB</small></div>
+            <div class="ro-foot">可清理后重建</div>
+          </div>
+        </div>
+
+        <section class="card is-grow" aria-label="问题清单">
+          <div class="card-head">
+            <div class="ch-main">
+              <span class="card-title">问题清单</span>
+              <span class="card-meta">12 册 · 每册抽样上限 200 条</span>
+            </div>
+            <div class="ch-side">
+              <span class="pill-row">
+                <span class="pill is-on">只看问题 <b>7</b></span>
+                <span class="pill is-danger">需处理 <b>3</b></span>
+                <span class="pill is-warn">有缺口 <b>4</b></span>
+                <span class="pill">正常 <b>5</b></span>
+              </span>
+            </div>
+          </div>
+
+          <div class="hc-list">
+            <div class="hc">
+              <div class="hc-main">
+                <div class="hc-head">
+                  <span class="hc-name">待整理 · 手机导入</span>
+                  <span class="tag tone-danger"><span class="tag-dot"></span>需处理</span>
+                  <span class="tag tone-neutral">记录失效 12</span>
+                </div>
+                <div class="hc-path">D:\Photo\2024-12-08-手机</div>
+                <div class="hc-bars">
+                  <span class="hc-bl">入库覆盖</span>
+                  <span class="bar"><i style="--w:4%;--bc:var(--red)"></i></span>
+                  <span class="hc-bv">4%</span>
+                  <span class="hc-bl">缩略图</span>
+                  <span class="bar"><i style="--w:61%;--bc:var(--brand)"></i></span>
+                  <span class="hc-bv">61%</span>
+                  <span class="hc-bl">向量</span>
+                  <span class="bar"><i style="--w:12%;--bc:var(--brand)"></i></span>
+                  <span class="hc-bv">12%</span>
+                </div>
+              </div>
+              <div class="hc-acts">
+                <button class="btn btn-primary is-sm" type="button">
+                  <svg class="ico is-14" aria-hidden="true"><use href="#i-play"/></svg>补扫这一册
+                </button>
+                <span class="foot-read">1,284 张待入库</span>
+              </div>
+            </div>
+
+            <div class="hc">
+              <div class="hc-main">
+                <div class="hc-head">
+                  <span class="hc-name">旧电脑 · 2019 备份</span>
+                  <span class="tag tone-danger"><span class="tag-dot"></span>需处理</span>
+                  <span class="tag tone-neutral">记录失效 8</span>
+                </div>
+                <div class="hc-path">G:\Backup\2019</div>
+                <div class="hc-bars">
+                  <span class="hc-bl">入库覆盖</span>
+                  <span class="bar"><i style="--w:88%;--bc:var(--lime)"></i></span>
+                  <span class="hc-bv">88%</span>
+                  <span class="hc-bl">缩略图</span>
+                  <span class="bar"><i style="--w:88%;--bc:var(--lime)"></i></span>
+                  <span class="hc-bv">88%</span>
+                  <span class="hc-bl">向量</span>
+                  <span class="bar"><i style="--w:0%;--bc:var(--brand)"></i></span>
+                  <span class="hc-bv">0%</span>
+                </div>
+              </div>
+              <div class="hc-acts">
+                <button class="btn btn-secondary is-sm" type="button">
+                  <svg class="ico is-14" aria-hidden="true"><use href="#i-refresh"/></svg>重建索引
+                </button>
+                <span class="foot-read">文件已移动 · 重新指向</span>
+              </div>
+            </div>
+
+            <div class="hc">
+              <div class="hc-main">
+                <div class="hc-head">
+                  <span class="hc-name">NAS · 家庭相册</span>
+                  <span class="tag tone-danger"><span class="tag-dot"></span>需处理</span>
+                  <span class="tag tone-neutral">未挂载</span>
+                </div>
+                <div class="hc-path">\\NAS\family\2023</div>
+                <div class="hc-bars">
+                  <span class="hc-bl">入库覆盖</span>
+                  <span class="bar"><i style="--w:96%;--bc:var(--lime)"></i></span>
+                  <span class="hc-bv">96%</span>
+                  <span class="hc-bl">缩略图</span>
+                  <span class="bar"><i style="--w:96%;--bc:var(--lime)"></i></span>
+                  <span class="hc-bv">96%</span>
+                  <span class="hc-bl">向量</span>
+                  <span class="bar"><i style="--w:96%;--bc:var(--lime)"></i></span>
+                  <span class="hc-bv">96%</span>
+                </div>
+              </div>
+              <div class="hc-acts">
+                <button class="btn btn-ghost is-sm" type="button">重新连挂载</button>
+                <span class="foot-read">离线期间不可访问</span>
+              </div>
+            </div>
+
+            <div class="hc">
+              <div class="hc-main">
+                <div class="hc-head">
+                  <span class="hc-name">外置硬盘 · 旅行归档</span>
+                  <span class="tag tone-info"><span class="tag-dot"></span>有缺口</span>
+                </div>
+                <div class="hc-path">E:\Archive\Travel</div>
+                <div class="hc-bars">
+                  <span class="hc-bl">入库覆盖</span>
+                  <span class="bar"><i style="--w:100%;--bc:var(--lime)"></i></span>
+                  <span class="hc-bv">100%</span>
+                  <span class="hc-bl">缩略图</span>
+                  <span class="bar"><i style="--w:74%;--bc:var(--brand)"></i></span>
+                  <span class="hc-bv">74%</span>
+                  <span class="hc-bl">向量</span>
+                  <span class="bar"><i style="--w:100%;--bc:var(--lime)"></i></span>
+                  <span class="hc-bv">100%</span>
+                </div>
+              </div>
+              <div class="hc-acts">
+                <button class="btn btn-secondary is-sm" type="button">补缩略图</button>
+                <span class="foot-read">缺 920 张</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="foot-bar">
+            <span class="foot-read">共 <b>12</b> 册 · 选中 <b>3</b> 册需处理</span>
+            <span class="spacer"></span>
+            <button class="btn btn-ghost is-sm" type="button">导出体检报告</button>
+            <button class="btn btn-secondary is-sm" type="button">
+              <svg class="ico is-14" aria-hidden="true"><use href="#i-refresh"/></svg>重新体检
+            </button>
+            <button class="btn btn-primary is-sm" type="button">
+              <svg class="ico is-14" aria-hidden="true"><use href="#i-zap"/></svg>一键修复选中 3 册
+            </button>
+          </div>
+        </section>
+      </div>
+      <!-- /pane[health] -->
+
+      <!-- ══════════ 分区 4 · 扫描分组工具 ══════════
+           对应产品：src/views/TestScan.vue（路由 /scan/test，只读不落库）
+           真实流程：选目录→扫描提时间与 GPS→解析地名→按年·月 / 地点分组预览
+                     →确认后「按年·地点组织移动」（破坏性，需二次确认）。
+           所以这页的主角是「规则 + 预览」，不是进度条。 -->
+      <div class="pane" data-pane="tool">
+        <div class="readout">
+          <div class="ro">
+            <div class="ro-label">待分组照片</div>
+            <div class="ro-value">1,284<small>张</small></div>
+            <div class="ro-foot">iPhone 15 Pro · 递归子目录</div>
+          </div>
+          <div class="ro">
+            <div class="ro-label">已识别时间</div>
+            <div class="ro-value">1,248<small>张</small></div>
+            <div class="ro-foot">三级兜底 · 缺失 36 张</div>
+          </div>
+          <div class="ro">
+            <div class="ro-label">已识别 GPS</div>
+            <div class="ro-value">902<small>张</small></div>
+            <div class="ro-foot">地名解析 6 个地点</div>
+          </div>
+          <div class="ro">
+            <div class="ro-label">将建文件夹</div>
+            <div class="ro-value">14<small>个</small></div>
+            <div class="ro-foot">两级 · 年份 / 地点</div>
+          </div>
+          <div class="ro is-alert">
+            <div class="ro-label">无法归档</div>
+            <div class="ro-value">36<small>张</small></div>
+            <div class="ro-foot">无时间信息 · 留在原地</div>
+          </div>
+        </div>
+
+        <div class="rule-grid">
+          <!-- 左：规则与目标 -->
+          <section class="card" aria-label="分组规则">
+            <div class="card-head">
+              <div class="ch-main">
+                <span class="card-title">分组规则</span>
+                <span class="card-meta">只读扫描 · 不写库</span>
+              </div>
+              <div class="ch-side">
+                <button class="iconbtn is-bordered is-sm" type="button" aria-label="性能设置">
+                  <svg class="ico is-14" aria-hidden="true"><use href="#i-settings"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="rule-row">
+              <span class="rule-label">扫描目录</span>
+              <span class="field">
+                <svg class="ico is-14" aria-hidden="true"><use href="#i-folder"/></svg>
+                <span class="mono">D:\Photo\2024-12-08-手机</span>
+                <svg class="ico chev is-12" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+              </span>
+              <button class="iconbtn is-sm" type="button" aria-label="选择目录">
+                <svg class="ico is-14" aria-hidden="true"><use href="#i-folder"/></svg>
+              </button>
+            </div>
+
+            <div class="rule-row">
+              <span class="rule-label">分层方式</span>
+              <span class="seg-mini">
+                <span class="is-on">年份 / 地点</span>
+                <span>年份 / 月份</span>
+              </span>
+              <span></span>
+            </div>
+
+            <div class="rule-row">
+              <span class="rule-label">目录名</span>
+              <span class="field is-static"><span class="mono">{年份}/{地点}</span></span>
+              <span></span>
+            </div>
+
+            <div class="rule-row">
+              <span class="rule-label">冲突处理</span>
+              <span class="field">
+                <span class="mono">同名则加序号，不覆盖</span>
+                <svg class="ico chev is-12" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+              </span>
+              <span></span>
+            </div>
+
+            <div class="rule-row">
+              <span class="rule-label">递归子目录</span>
+              <span class="seg-mini"><span class="is-on">开</span><span>关</span></span>
+              <span></span>
+            </div>
+
+            <div class="foot-bar">
+              <span class="foot-read">14 个文件夹 · 1,248 张将被移动</span>
+              <span class="spacer"></span>
+              <button class="btn btn-secondary is-sm" type="button">解析地名</button>
+              <button class="btn btn-danger-soft is-sm" type="button">
+                <svg class="ico is-14" aria-hidden="true"><use href="#i-folder"/></svg>按年·地点组织移动
+              </button>
+            </div>
+          </section>
+
+          <!-- 右：分组结果预览 -->
+          <section class="card is-grow" aria-label="分组结果预览">
+            <div class="card-head">
+              <div class="ch-main">
+                <span class="card-title">分组结果预览</span>
+                <span class="card-meta">4 年 · 14 个目标文件夹</span>
+              </div>
+              <div class="ch-side">
+                <span class="tag tone-info"><span class="tag-dot"></span>待确认</span>
+              </div>
+            </div>
+
+            <div class="tree">
+              <div class="tree-yr">
+                <div class="tree-yr-head">
+                  <svg class="ico is-12" aria-hidden="true"><use href="#i-folder"/></svg>
+                  <span class="tree-yr-name">2024</span>
+                  <span class="tree-yr-path">D:\Photo\归档\2024\</span>
+                  <span class="tag tone-neutral">486 张</span>
+                </div>
+                <div class="tree-mo">
+                  <span class="mono">10 月</span>
+                  <span>上海 · 外滩</span>
+                  <span class="tn">132</span>
+                  <span class="mono">已完成</span>
+                </div>
+                <div class="tree-mo">
+                  <span class="mono">11 月</span>
+                  <span>京都 · 岚山</span>
+                  <span class="tn">214</span>
+                  <span class="mono">已完成</span>
+                </div>
+                <div class="tree-mo">
+                  <span class="mono">12 月</span>
+                  <span>未识别地点</span>
+                  <span class="tn">140</span>
+                  <span class="mono">归入「未知」</span>
+                </div>
+              </div>
+
+              <div class="tree-yr">
+                <div class="tree-yr-head">
+                  <svg class="ico is-12" aria-hidden="true"><use href="#i-folder"/></svg>
+                  <span class="tree-yr-name">2023</span>
+                  <span class="tree-yr-path">D:\Photo\归档\2023\</span>
+                  <span class="tag tone-neutral">620 张</span>
+                </div>
+                <div class="tree-mo">
+                  <span class="mono">06 月</span>
+                  <span>青海 · 湖畔</span>
+                  <span class="tn">418</span>
+                  <span class="mono">已完成</span>
+                </div>
+                <div class="tree-mo">
+                  <span class="mono">12 月</span>
+                  <span>西藏 · 然乌湖</span>
+                  <span class="tn">202</span>
+                  <span class="mono">已完成</span>
+                </div>
+              </div>
+
+              <div class="tree-yr">
+                <div class="tree-yr-head">
+                  <svg class="ico is-12" aria-hidden="true"><use href="#i-alert"/></svg>
+                  <span class="tree-yr-name">未分类</span>
+                  <span class="tree-yr-path">留在原目录</span>
+                  <span class="tag tone-danger"><span class="tag-dot"></span>36 张</span>
+                </div>
+                <div class="tree-mo">
+                  <span class="mono">—</span>
+                  <span>无拍摄时间 · 无法分年</span>
+                  <span class="tn">36</span>
+                  <span class="mono">不移动</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="foot-bar">
+              <span class="foot-read">预览与实际文件名一致 · 移动后原目录将被清空</span>
+              <span class="spacer"></span>
+              <button class="btn btn-ghost is-sm" type="button">导出预览清单</button>
+            </div>
+          </section>
+        </div>
+      </div>
+      <!-- /pane[tool] -->
+
+    </div>
+    <!-- /panel-body -->
+  </section>
+</div>
+
+<script>
+/* 仅用于深浅色预览：效果图本身是静态的，这段不承载任何业务逻辑。
+   支持 ?theme=dark 直接出深色图（截图用）。
+   因为没有顶栏了，就没有顶栏上的切换按钮 —— 只认 query，
+   双击打开时默认浅色，按 Ctrl+D 可临时切换。 */
+(function () {
+  var root = document.documentElement;
+  var qs = new URLSearchParams(location.search);
+
+  /* ── 主题：只认 ?theme=，Ctrl/⌘ + D 临时切（预览开关，不占界面位置）── */
+  function applyTheme(mode) {
+    root.setAttribute("data-theme", mode);
+  }
+  applyTheme(qs.get("theme") === "dark" ? "dark" : "light");
+
+  /* ── 分区：?tab=global|dedupe|health|tool ────────────────────────
+     四枚 tab 真的可点（改 query 后重载）。没参数就落到 global，
+     与产品里的 DEFAULT_SCAN_SECTION（默认「全局扫描」）一致。
+     非法值一律当 global，不报错：效果图不应该因为拼错参数就空白。 */
+  var TABS = ["global", "dedupe", "health", "tool"];
+  var raw = qs.get("tab");
+  var tab = TABS.indexOf(raw) >= 0 ? raw : "global";
+
+  document.querySelectorAll("[data-pane]").forEach(function (p) {
+    p.classList.toggle("is-active", p.getAttribute("data-pane") === tab);
+  });
+  document.querySelectorAll("[data-tab]").forEach(function (a) {
+    var on = a.getAttribute("data-tab") === tab;
+    a.classList.toggle("is-active", on);
+    if (on) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  });
+  /* 标题带上分区：截图与浏览器标签页能直接看出当前在哪一块 */
+  var NAME = { global: "全局扫描", dedupe: "重复清理", health: "入库体检", tool: "扫描分组工具" };
+  document.title = "栖影 · 图片扫描 · " + NAME[tab];
+
+  window.addEventListener("keydown", function (e) {
+    if (e.key.toLowerCase() === "d" && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      applyTheme(root.getAttribute("data-theme") === "dark" ? "light" : "dark");
+    }
+  });
+})();
+</script>
+</body>
+</html>

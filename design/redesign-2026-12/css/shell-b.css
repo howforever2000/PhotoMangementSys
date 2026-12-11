@@ -1,0 +1,167 @@
+/* ============================================================
+   外壳 B · 全屏沉浸
+   无外框、无舞台留边：画布铺满整屏，顶栏是一条玻璃浮带，
+   主导航收成顶栏左侧的胶囊，页面内二级导航走 .b-subrail（页面自己声明）。
+   与外壳 A 共用同一套令牌 / 材质 / 组件 / 页面内容，差异只在这一个骨架文件。
+   DOM 骨架：.b-stage > .b-topfloat + .b-content
+   ============================================================ */
+
+.b-stage {
+  position: relative;
+  display: grid;
+  grid-template-rows: var(--b-top-h) minmax(0, 1fr);
+  height: 100dvh;
+  overflow: clip;
+  /* 沉浸版的画布光更亮一点：没有深色外框兜住边缘，需要自己把中心提起来 */
+  background:
+    radial-gradient(70% 50% at 50% -8%, var(--ambient-a), transparent 62%),
+    radial-gradient(50% 45% at 96% 100%, var(--ambient-b), transparent 70%),
+    var(--canvas);
+}
+
+/* ── 顶栏浮带 ───────────────────────────────────────────────── */
+.b-topfloat {
+  position: relative;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  margin: 10px 14px 0;
+  padding: 0 10px 0 12px;
+  height: calc(var(--b-top-h) - 10px);
+  border-radius: var(--r-lg);
+  /* m-float 的强度略降：它是常驻条，不是临时浮层 */
+  background: var(--float-bg);
+  border: 1px solid var(--glass-line);
+  box-shadow: var(--e2), var(--float-inset);
+  backdrop-filter: blur(26px) saturate(1.12);
+  -webkit-backdrop-filter: blur(26px) saturate(1.12);
+}
+.b-topfloat .spacer { flex: 1; }
+
+/* 品牌：只有方块 + 文字，和 A 版同源 */
+.b-brand { display: flex; align-items: center; gap: 10px; padding-right: 4px; flex: none; }
+.b-brand .brand-mark { width: 30px; height: 30px; border-radius: 9px; }
+.b-brand .brand-name { font-size: 14px; }
+.b-brand .brand-sub { display: none; }
+
+/* 主导航胶囊组：一颗槽，选中项是一块玻璃（材质与 A 版导航完全同源） */
+.b-nav {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  flex: none;
+}
+.b-nav-item {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 13px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  white-space: nowrap;
+  border: 1px solid transparent;
+  transition: color .2s ease, background .2s ease, box-shadow .2s ease;
+}
+.b-nav-item .nav-ico { color: var(--ink-soft); transition: color .2s ease; }
+.b-nav-item:hover { color: var(--ink); }
+.b-nav-item.is-active {
+  color: var(--ink);
+  font-weight: 660;
+  border-color: var(--glass-line);
+  background: var(--pill-bg);
+  box-shadow: var(--e2), var(--edge-strong), var(--pill-inset);
+}
+.b-nav-item.is-active .nav-ico { color: var(--brand); }
+/* 主页与四个业务模块之间的一条竖线：区分「入口」与「模块」 */
+.b-nav-sep { width: 1px; height: 16px; margin: 0 3px; background: var(--line-strong); flex: none; }
+
+/* 浮带上的分隔竖线：把「导航 / 搜索 / 状态 / 人」四段分开 */
+.b-divider { width: 1px; height: 20px; background: var(--line-strong); flex: none; margin: 0 4px; }
+
+/* 内容区：横向必须 clip。照片墙 / 胶卷条是横向可滚的，
+   不 clip 的话它们会以内容宽度把整个页面撑出水平滚动条。 */
+.b-content {
+  position: relative;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: clip;
+  overscroll-behavior: contain;
+  padding: 0 14px 14px;
+}
+
+/* ── 页面内二级 rail：外壳 B 专属，页面用 .b-subrail 声明 ─────── */
+.b-subrail {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 -14px 0;
+  padding: 10px 14px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  /* 二级 rail 也走玻璃：滚动时它悬在照片上，必须有面 */
+  background: color-mix(in srgb, var(--canvas) 78%, transparent);
+  backdrop-filter: blur(18px) saturate(1.1);
+  -webkit-backdrop-filter: blur(18px) saturate(1.1);
+  border-bottom: 1px solid var(--line);
+}
+.b-subrail::-webkit-scrollbar { display: none; }
+.b-subrail-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  white-space: nowrap;
+  flex: none;
+  transition: color .2s ease, background .2s ease;
+}
+.b-subrail-item:hover { color: var(--ink); background: var(--hover-bg); }
+.b-subrail-item.is-active { color: var(--ink); }
+.b-subrail-item .count {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-faint);
+}
+.b-subrail .spacer { flex: 1; }
+
+/* B 版页面留白：左右 6px（外层已经给了 14px），顶部贴二级 rail */
+.b-content > .page { padding: 20px 6px 36px; }
+/* 相册管理页是无壳的（PAGE_META.albums.bare），不经过 .b-content，
+   骨架里不再为它写任何覆写规则 —— 它的进退宽度由 pages.css 自己管。 */
+
+/* ── 窄屏：导航胶囊横向滚动，隐藏次要信息 ─────────────────────── */
+@media (max-width: 1180px) {
+  .b-nav-item .nav-label { display: none; }
+  .b-nav-item { padding: 0 11px; }
+  .b-brand .brand-name { display: none; }
+}
+@media (max-width: 900px) {
+  .b-topfloat .cmd-trigger { width: 34px; padding: 0; justify-content: center; }
+  .b-topfloat .cmd-trigger .cmd-text, .b-topfloat .cmd-trigger .kbd { display: none; }
+  .b-topfloat .user-chip .user-meta { display: none; }
+}
+@media (max-width: 720px) {
+  .b-stage { grid-template-rows: var(--b-top-h) minmax(0, 1fr); }
+  .b-topfloat { margin: 8px 8px 0; gap: 6px; }
+  .b-content { padding: 0 8px 8px; }
+  .b-content > .page { padding: 14px 4px 28px; }
+  .b-subrail { margin: 0 -8px; padding: 8px; }
+}

@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>栖影 · 主页优化方案对比（V1 / V2 / V3 / V4）</title>
+<!--
+  主页优化方案对比板：4 个版本 × 2 主题（浅色 / 深色）= 8 格。
+  按版本分行、按主题分列。
+
+  为什么只有两列（原来四列）：主页在真实产品里是**独立路由**
+  （src/router/index.ts 的 { path: "/home", component: Home }），不套 AppShell，
+  所以「外壳 A / 外壳 B」这个维度对主页没有意义 —— 四个 home 页都已声明
+  PAGE_META.bare = true，page.html 不再给它们调 renderShell。
+  硬留着只会摆出 8 张一模一样的图。
+
+  为什么用 iframe 而不是贴 out/*.png：
+    截图脚本负责固化终态，对比板负责「改一行就能立刻看到」。
+    两者都在，才不会出现「图是旧的、代码是新的」这种评审事故。
+
+  样式就近写在这个文件里：它是评审工具，不属于产品界面，
+  不参与设计系统，也不该污染 css/ 目录。
+-->
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/base.css">
+<style>
+  body { background: var(--canvas); }
+  .wrap { max-width: 1760px; margin: 0 auto; padding: 32px 26px 72px; }
+
+  /* ── 页头 ── */
+  .cmp-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; flex-wrap: wrap; margin-bottom: 22px; }
+  .cmp-brand { display: flex; align-items: center; gap: 13px; }
+  .cmp-mark {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 42px; height: 42px; border-radius: 14px; flex: none;
+    background: var(--dark-surface);
+    box-shadow: 0 1px 3px rgba(14, 18, 20, .16), 0 8px 20px rgba(14, 18, 20, .18), inset 0 1px 0 rgba(255, 255, 255, .12);
+  }
+  .cmp-mark span { width: 11px; height: 11px; border-radius: 999px; background: var(--brand); box-shadow: 0 0 0 5px var(--brand-soft), 0 0 14px var(--brand-line); }
+  .cmp-title { font-size: 25px; font-weight: 740; letter-spacing: -.03em; line-height: 1.15; }
+  .cmp-sub { font-size: 11.5px; letter-spacing: .09em; text-transform: uppercase; color: var(--ink-soft); margin-top: 2px; }
+  .cmp-lead { max-width: 620px; font-size: 12.5px; color: var(--ink-muted); line-height: 1.75; text-wrap: pretty; }
+  .cmp-lead b { color: var(--ink); font-weight: 640; }
+
+  .cmp-bar { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-bottom: 26px; }
+  .cmp-chip {
+    display: inline-flex; align-items: center; gap: 7px; height: 29px; padding: 0 12px;
+    border-radius: 999px; font-size: 11.5px; font-weight: 600; color: var(--ink-muted);
+    border: 1px solid var(--line-strong); background: var(--input-bg);
+  }
+  .cmp-chip b { color: var(--ink); font-weight: 660; }
+  .cmp-chip .k { font-family: var(--font-mono); font-size: 10.5px; color: var(--ink-faint); }
+
+  /* ── 列头：主题 ── */
+  .cmp-table { display: grid; grid-template-columns: 232px repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+  .cmp-colhead {
+    position: sticky; top: 0; z-index: 3; padding-bottom: 9px;
+    display: flex; flex-direction: column; gap: 2px;
+    background: var(--canvas);
+  }
+  .cmp-colhead .n { font-size: 12.5px; font-weight: 680; }
+  .cmp-colhead .s { font-family: var(--font-mono); font-size: 10.5px; color: var(--ink-faint); }
+
+  /* ── 行头：版本名 + 一句话说明 ── */
+  .cmp-rowhead {
+    position: sticky; top: 44px;
+    display: flex; flex-direction: column; gap: 7px;
+    padding: 14px 15px; border-radius: var(--r-md);
+    border: 1px solid var(--line-strong); background: var(--surface);
+    box-shadow: var(--edge), var(--e1);
+  }
+  .cmp-vname { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 720; letter-spacing: -.015em; }
+  .cmp-vtag {
+    display: inline-flex; align-items: center; height: 19px; padding: 0 7px;
+    border-radius: 999px; font-family: var(--font-mono); font-size: 10px; font-weight: 650;
+    color: var(--brand); background: var(--brand-soft);
+  }
+  .cmp-vdesc { font-size: 11.5px; color: var(--ink-muted); line-height: 1.62; }
+  .cmp-vdesc b { color: var(--ink); font-weight: 640; }
+  .cmp-vkeys { display: flex; flex-direction: column; gap: 3px; margin-top: 1px; }
+  .cmp-vkeys code {
+    font-family: var(--font-mono); font-size: 10px; color: var(--ink-faint);
+    background: rgba(var(--shade), .06); padding: 1px 5px; border-radius: 4px;
+    align-self: flex-start;
+  }
+  :root[data-theme="dark"] .cmp-vkeys code { background: rgba(255, 255, 255, .07); }
+
+  /* ── 缩略框：iframe 按 1440×900 缩放，看到的就是截图那一屏 ── */
+  .cmp-frame {
+    position: relative; overflow: hidden;
+    aspect-ratio: 1440 / 900; border-radius: var(--r-md);
+    border: 1px solid var(--line-strong); background: var(--surface-solid);
+    box-shadow: var(--edge), var(--e1);
+  }
+  .cmp-frame iframe {
+    position: absolute; left: 0; top: 0;
+    width: 1440px; height: 900px; border: 0;
+    transform-origin: 0 0;
+  }
+  .cmp-frame.is-dark { background: #121517; }
+  .cmp-cell { min-width: 0; }
+  .cmp-cell + .cmp-cell { margin: 0; }
+
+  /* ── 底部结论区 ── */
+  .cmp-notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; margin-top: 34px; }
+  .cmp-note { padding: 17px 19px; border-radius: var(--r-lg); border: 1px solid var(--line-strong); background: var(--surface); box-shadow: var(--edge), var(--e1); }
+  .cmp-note h3 { font-size: 13px; font-weight: 690; margin-bottom: 8px; display: flex; align-items: center; gap: 7px; }
+  .cmp-note h3 .d { width: 6px; height: 6px; border-radius: 999px; background: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); flex: none; }
+  .cmp-note p, .cmp-note li { font-size: 12px; color: var(--ink-muted); line-height: 1.72; }
+  .cmp-note ul { margin: 0; padding-left: 16px; }
+  .cmp-note li + li { margin-top: 4px; }
+  .cmp-note b { color: var(--ink); font-weight: 640; }
+  .cmp-note code { font-family: var(--font-mono); font-size: 10.5px; padding: 1px 4px; border-radius: 4px; background: rgba(var(--shade), .06); color: var(--ink); }
+  :root[data-theme="dark"] .cmp-note code { background: rgba(255, 255, 255, .07); }
+  .cmp-verdict { grid-column: 1 / -1; border-color: var(--brand-line); background: linear-gradient(150deg, var(--brand-soft), transparent 62%), var(--surface); }
+
+  @media (max-width: 1500px) {
+    .cmp-table { grid-template-columns: 196px repeat(2, minmax(0, 1fr)); gap: 10px; }
+  }
+  @media (max-width: 1180px) {
+    .cmp-table { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .cmp-rowhead { grid-column: 1 / -1; position: static; }
+    .cmp-colhead { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="cmp-head">
+    <div>
+      <div class="cmp-brand">
+        <span class="cmp-mark" aria-hidden="true"><span></span></span>
+        <div>
+          <div class="cmp-title">主页优化方案对比</div>
+          <div class="cmp-sub">Home · V1 / V2 / V3 / V4</div>
+        </div>
+      </div>
+    </div>
+    <p class="cmp-lead">
+      四个版本<b>共用同一套无壳整屏骨架</b>：主页在产品里是独立路由，不套侧栏与顶栏 ——
+      所以这四张图里没有导航轨，屏幕上只有主区四张卡这一套入口。
+      同样的品牌头、同样的用户区、同样的 2×2 卡片网格与留白节奏。
+      差异只落在卡片内部的<b>信息密度</b>与<b>图标形式</b>上，这样比出来的才是「增强」而不是「重设计」。
+      当前主页的简洁是对的，这一轮不推翻它。
+    </p>
+  </header>
+
+  <div class="cmp-bar">
+    <span class="cmp-chip">视口 <b>1440 × 900</b> <span class="k">@2x</span></span>
+    <span class="cmp-chip">版本 <b>4</b> <span class="k">home-v1 … home-v4</span></span>
+    <span class="cmp-chip">外壳 <b>无</b> <span class="k">主页是独立路由，不套 shell</span></span>
+    <span class="cmp-chip">主题 <b>2</b> <span class="k">light / dark</span></span>
+    <span class="cmp-chip">截图 <b>8</b> <span class="k">node shot-home.cjs</span></span>
+  </div>
+
+  <div class="cmp-table" id="table"></div>
+
+  <div class="cmp-notes">
+    <section class="cmp-note">
+      <h3><span class="d"></span>V1 · 现状对照</h3>
+      <ul>
+        <li>四张卡完全等权：<b>482 × 120</b>，2×2 网格，与现状一致。</li>
+        <li>图标是 <b>emoji</b>（📁 🔍 🎨 🧠），动作文案写死（打开相册 → / 开始扫描 → / 打开工坊 → / 浏览相册 →）。</li>
+        <li>这一版不追求好看，只保证「像现在的产品」——它是基准。</li>
+      </ul>
+    </section>
+    <section class="cmp-note">
+      <h3><span class="d"></span>V2 · 状态文案 + 自绘图标</h3>
+      <ul>
+        <li>与 V1 的差异<b>只有两处</b>：图标换成 SVG，动作文案按真实状态取值。</li>
+        <li>卡尺寸与 V1 <b>逐像素相同</b>（482 × 120），所以画面差异全归因于这两处。</li>
+        <li>文案：12 个相册 · 3 个待入库 / 扫描中 68% · 队列 2 / 今日已处理 128 张 / 8 位人物 · 92% 已索引。</li>
+      </ul>
+    </section>
+    <section class="cmp-note">
+      <h3><span class="d"></span>V3 · V2 + 空库主卡升格</h3>
+      <ul>
+        <li>场景是<b>库还是空的</b>：四个模块不再等权，扫描入库升格为主卡。</li>
+        <li>主卡 <b>992 × 251</b> 占满整行，带一句引导语与主操作按钮；其余三张缩到 <b>312 × 176</b> 排在下方。</li>
+        <li>只改主卡的动作文案（首次入库 · 把照片收进来），其余三张保留 V2 文案 —— 这样「升格」的视觉差异不会被文案差异污染。</li>
+      </ul>
+    </section>
+    <section class="cmp-note">
+      <h3><span class="d"></span>V4 · V2 + 一条下一步提示</h3>
+      <ul>
+        <li>卡片与 V2 <b>完全一致</b>，只在网格下方加一条极轻的提示行。</li>
+        <li>只放<b>一条</b>：放三条就变成待办清单，主页会从入口页变成工作台。</li>
+        <li>提示行与网格底间距 <b>16px</b>，不压卡片、不破坏留白。</li>
+      </ul>
+    </section>
+    <section class="cmp-note cmp-verdict">
+      <h3><span class="d"></span>判断：V2 在「简洁」与「引导」之间平衡最好</h3>
+      <ul>
+        <li><b>V1 最干净，但零信息</b>：四张卡的动作文案不告诉你库里发生了什么，用户必须点进去才知道扫描在跑、有 3 个相册没入库。简洁的代价是每次都要多点一次。</li>
+        <li><b>V2 是唯一「不加任何元素」就完成引导的方案</b>：卡片数量、尺寸、留白全没变，只是把本来就在那里的动作文案换成状态。信息量上去了，视觉重量没上去 —— 这正是用户说的「简洁是对的，不要推翻」。</li>
+        <li><b>V3 明显更重</b>：主卡 992px 宽，视觉上把另外三个模块压成了配角。但这是<b>对的</b>——空库时那三个模块确实没用。问题在于它只能用在空库场景，不能当常态主页。</li>
+        <li><b>V4 的提示行很轻，但它是一块「会长大的地方」</b>：今天是重复照片，明天可能就是未命名人物、模糊照片。建议先以 V2 落地，把 V4 的提示行做成「有建议才出现」的可选层，避免主页常驻一条提示。</li>
+        <li><b>本次结构修正</b>：四版都改成<b>无壳整屏页</b>，与产品 src/router/index.ts 的 /home 独立路由一致。原来套壳时侧栏四个入口和主区四张卡重复出现两遍，这是结构性错误，不是审美问题。</li>
+      </ul>
+    </section>
+  </div>
+</div>
+
+<script src="js/data.js"></script>
+<script>
+(function () {
+  "use strict";
+
+  /* 版本清单：与 shot-home.cjs 的 PAGES 一致。
+     desc 里只写「相对上一版改了什么」，因为评审时最想知道的就是差异。 */
+  var VERSIONS = [
+    { key: "home-v1", name: "V1", tag: "现状", desc: "完全照当前主页：四张等权玻璃卡，emoji 图标，动作文案写死。作为对照基准。", keys: "js/pages/home-v1.js" },
+    { key: "home-v2", name: "V2", tag: "状态文案+图标", desc: "骨架与 V1 完全一致，只改两处：emoji 换 <b>ic() 自绘 SVG</b>，动作文案按<b>真实状态</b>取值。", keys: "js/pages/home-v2.js" },
+    { key: "home-v3", name: "V3", tag: "+空库主卡", desc: "V2 + <b>空库主卡升格</b>：扫描入库占满整行成为主卡，其余三张缩小排在下方。", keys: "js/pages/home-v3.js" },
+    { key: "home-v4", name: "V4", tag: "+下一步提示", desc: "V2 + 网格下方一条<b>极轻的提示行</b>，只显示一条最相关建议。", keys: "js/pages/home-v4.js" }
+  ];
+  var COLS = [
+    { theme: "light", n: "浅色", s: "light" },
+    { theme: "dark", n: "深色", s: "dark" }
+  ];
+
+  var html = "";
+
+  /* 第一行是列头：左上角留空给「版本」 */
+  html += '<div class="cmp-colhead" style="padding-top:6px"><span class="n">版本</span>' +
+    '<span class="s">4 版 × 2 主题（主页无壳）</span></div>';
+  html += COLS.map(function (c) {
+    return '<div class="cmp-colhead"><span class="n">' + c.n + '</span><span class="s">' + c.s + "</span></div>";
+  }).join("");
+
+  /* 每个版本一行：行头 + 两格 */
+  html += VERSIONS.map(function (v) {
+    var cells = COLS.map(function (c) {
+      return '<div class="cmp-cell"><div class="cmp-frame' + (c.theme === "dark" ? " is-dark" : "") + '">' +
+        '<iframe src="page.html?page=' + v.key + "&theme=" + c.theme + '"' +
+        ' loading="lazy" title="' + v.name + " · " + c.n + '"></iframe></div></div>';
+    }).join("");
+
+    return '<div class="cmp-rowhead">' +
+        '<div class="cmp-vname">' + v.name + '<span class="cmp-vtag">' + v.tag + "</span></div>" +
+        '<div class="cmp-vdesc">' + v.desc + "</div>" +
+        '<div class="cmp-vkeys"><code>' + v.keys + "</code></div>" +
+      "</div>" + cells;
+  }).join("");
+
+  document.getElementById("table").innerHTML = html;
+
+  /* iframe 缩放：按容器实际宽度算 scale。
+     用 transform 而不是 zoom —— zoom 在部分浏览器上会把 1px 发丝线糊掉。 */
+  function fit() {
+    document.querySelectorAll(".cmp-frame").forEach(function (box) {
+      var f = box.querySelector("iframe");
+      if (!f) return;
+      var s = box.clientWidth / 1440;
+      f.style.transform = "scale(" + s + ")";
+      f.style.height = (box.clientHeight / s) + "px";
+    });
+  }
+  window.addEventListener("resize", fit);
+  window.addEventListener("load", fit);
+  fit();
+
+  /* 对比板自己也能切深色（Ctrl/⌘ + D）：在墨黑底上看浅色稿的边界更清楚 */
+  var dark = false;
+  window.addEventListener("keydown", function (e) {
+    if (e.key.toLowerCase() === "d" && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      dark = !dark;
+      document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+    }
+  });
+})();
+</script>
+</body>
+</html>

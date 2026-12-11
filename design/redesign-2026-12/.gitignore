@@ -1,0 +1,3 @@
+# 截图产物：体积大、可重现（node shot.cjs），源码入库、截图不入库
+# 与仓库既有的 design/preview/*.png 规则同一口径
+out/

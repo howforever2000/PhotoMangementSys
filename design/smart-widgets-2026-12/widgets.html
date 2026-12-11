@@ -1,0 +1,862 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>栖影 · 智慧相册 · 小组件优化效果图</title>
+<!--
+  ============================================================================
+  智慧相册 · 小组件级优化效果图（2026-12）
+  纯静态单文件 + 外部图片，零构建；不改产品 src/。
+
+  口径：
+    · 令牌 / 材质 / 控件沿用 redesign-2026-12 的「珍珠玻璃」体系（base.css）
+    · 每个部件一板：板头写优化点，舞台渲染真实状态，板底列出保留的交互与跳转
+    · 图片只作为数据（封面），文字一律真实中文；数字走等宽
+    · 截图脚本 shot-widgets.cjs 按 [data-board] 逐板导出
+  ============================================================================
+-->
+<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="boards.css">
+</head>
+<body>
+
+<svg class="sprite" aria-hidden="true" focusable="false" style="position:absolute;width:0;height:0;overflow:hidden">
+  <symbol id="i-smart" viewBox="0 0 24 24">
+    <path d="M10.5 3.2l1.65 4.35L16.5 9.2l-4.35 1.65L10.5 15.2 8.85 10.85 4.5 9.2l4.35-1.65z"/>
+    <path d="M17.6 14.6l.85 2.15 2.15.85-2.15.85-.85 2.15-.85-2.15-2.15-.85 2.15-.85z"/>
+  </symbol>
+  <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4 18a8 8 0 1 1 16 0"/><path d="M12 18l4.2-5.4"/><circle cx="12" cy="18" r="1.4"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6.4" height="6.4" rx="1.6"/><rect x="13.6" y="4" width="6.4" height="6.4" rx="1.6"/><rect x="4" y="13.6" width="6.4" height="6.4" rx="1.6"/><rect x="13.6" y="13.6" width="6.4" height="6.4" rx="1.6"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8.6" r="3.6"/><path d="M5 20a7 7 0 0 1 14 0"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 21s6.4-6.1 6.4-10.6a6.4 6.4 0 1 0-12.8 0C5.6 14.9 12 21 12 21z"/><circle cx="12" cy="10.2" r="2.4"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.4"/><path d="M12 7.4V12l3.1 1.9"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.6" y="5" width="16.8" height="15.4" rx="2.6"/><path d="M3.6 9.6h16.8M8.2 3v3.4M15.8 3v3.4"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.6"/><path d="M16.1 16.1 20.5 20.5"/></symbol>
+  <symbol id="i-map" viewBox="0 0 24 24"><path d="M9 4.4 3.8 6.6v13.2L9 17.6l6 2.2 5.2-2.2V4.4L15 6.6z"/><path d="M9 4.4v13.2M15 6.6v13.2"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.2 12a7.2 7.2 0 1 1-2.2-5.1"/><path d="M19.4 4.4v4.2h-4.2"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 8h5M15 8h5M4 16h9M19 16h1"/><circle cx="12" cy="8" r="2.2"/><circle cx="16.5" cy="16" r="2.2"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.6 9.6 17.2 19 7.4"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="M9.5 5.5 16 12l-6.5 6.5"/></symbol>
+  <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="M14.5 5.5 8 12l6.5 6.5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4.2 21 19.6H3z"/><path d="M12 10v4.1M12 16.6h.01"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4.6 19.4l4.1-.9L19.4 7.8a1.8 1.8 0 0 0 0-2.6l-.6-.6a1.8 1.8 0 0 0-2.6 0L5.5 15.3z"/><path d="M13.8 6.2 17.8 10.2"/></symbol>
+  <symbol id="i-swap" viewBox="0 0 24 24"><path d="M4.6 8.4h13.2M14.4 4.8l3.6 3.6-3.6 3.6"/><path d="M19.4 15.6H6.2M9.6 12l-3.6 3.6 3.6 3.6"/></symbol>
+  <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3.8" y="4.6" width="16.4" height="4" rx="1.2"/><path d="M5.4 8.6v9.4a1.6 1.6 0 0 0 1.6 1.6h10a1.6 1.6 0 0 0 1.6-1.6V8.6"/><path d="M9.6 12.2h4.8"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5.2" y="10.4" width="13.6" height="9.2" rx="2.2"/><path d="M8.2 10.4V8a3.8 3.8 0 0 1 7.6 0v2.4"/></symbol>
+  <symbol id="i-tool" viewBox="0 0 24 24"><path d="M6.4 4.4a4.4 4.4 0 0 0 5.4 5.4l7 7-2.6 2.6-7-7A4.4 4.4 0 0 0 4.4 6.4z"/><circle cx="17.4" cy="6.6" r="2.1"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.8 7.2h14.4M9.6 7.2V5.4a1.4 1.4 0 0 1 1.4-1.4h2a1.4 1.4 0 0 1 1.4 1.4v1.8"/><path d="M6.6 7.2l.9 11.2a2 2 0 0 0 2 1.8h5a2 2 0 0 0 2-1.8l.9-11.2"/></symbol>
+  <symbol id="i-select" viewBox="0 0 24 24"><rect x="4.4" y="4.4" width="15.2" height="15.2" rx="3.2"/><path d="M8.4 12.2 11 14.8l4.6-5"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.6" y="5" width="16.8" height="14" rx="2.4"/><circle cx="8.8" cy="9.8" r="1.6"/><path d="M4.4 16.6l4.6-4.2 3.4 3 2.6-2.2 4.4 4"/></symbol>
+</svg>
+
+<div class="boards">
+
+  <!-- ═══════════════ 01 页头与分区导航 ═══════════════ -->
+  <section class="board" data-board="01">
+    <div class="board-head">
+      <span class="board-no">01</span>
+      <div class="board-tt">
+        <h2>组件页头 · 分区导航</h2>
+        <p>优化点：把「本页分区」与「跳独立页」用 <b>分隔线 + 箭头</b> 明确区分；当前分区用琥珀底线；右侧常驻索引读数与搜索 / 账户入口，页头不再挂业务动作。</p>
+      </div>
+      <span class="board-tag">保留跳转</span>
+    </div>
+    <div class="stage">
+      <div class="mini-panel">
+        <div class="panel-head">
+          <button class="hd-back" type="button"><svg class="ico"><use href="#i-chevron-left"/></svg>主页</button>
+          <div class="hd-name">
+            <span class="hd-emo"><svg class="ico is-18" style="color:var(--brand)"><use href="#i-smart"/></svg></span>
+            <span class="hd-title">智慧相册</span>
+            <span class="tag tone-info"><span class="tag-dot"></span>索引就绪</span>
+            <span class="hd-meta">12 人 · 11 册 · 34 城</span>
+          </div>
+          <nav class="hd-nav" aria-label="组件内分区">
+            <span class="subnav-item is-active"><svg class="ico is-14"><use href="#i-gauge"/></svg>全局概览</span>
+            <span class="subnav-item"><svg class="ico is-14"><use href="#i-grid"/></svg>内容分类<span class="sn-count">12</span></span>
+            <span class="subnav-item"><svg class="ico is-14"><use href="#i-user"/></svg>人物<span class="sn-count">12</span></span>
+            <span class="subnav-item"><svg class="ico is-14"><use href="#i-pin"/></svg>地点</span>
+            <span class="subnav-divider"></span>
+            <span class="subnav-item is-route"><svg class="ico is-14"><use href="#i-calendar"/></svg>回忆<svg class="ico sn-jump is-12"><use href="#i-chevron-right"/></svg></span>
+            <span class="subnav-item is-route"><svg class="ico is-14"><use href="#i-clock"/></svg>时间线<svg class="ico sn-jump is-12"><use href="#i-chevron-right"/></svg></span>
+            <span class="subnav-item is-route"><svg class="ico is-14"><use href="#i-search"/></svg>智能搜索<svg class="ico sn-jump is-12"><use href="#i-chevron-right"/></svg></span>
+          </nav>
+          <span class="hd-sp"></span>
+          <span class="hd-index"><span class="ro-dot"></span>索引 <b>92%</b> · 18,426 张</span>
+          <span class="hd-search"><svg class="ico is-12"><use href="#i-search"/></svg>搜索照片</span>
+          <span class="hd-user"><svg class="ico is-14"><use href="#i-user"/></svg></span>
+        </div>
+      </div>
+    </div>
+    <ul class="keep">
+      <li><b>主页</b><code>/home</code></li>
+      <li><b>4 个状态型分区</b><code>?tab=overview|category|face|location</code></li>
+      <li><b>回忆</b><code>/memories</code></li>
+      <li><b>时间线</b><code>/timeline</code></li>
+      <li><b>智能搜索 / 搜索胶囊</b><code>/search</code></li>
+      <li><b>人物计数</b><code>12 位</code></li>
+    </ul>
+  </section>
+
+  <!-- ═══════════════ 02 数据带 ═══════════════ -->
+  <section class="board" data-board="02">
+    <div class="board-head">
+      <span class="board-no">02</span>
+      <div class="board-tt">
+        <h2>数据带 · 三种分区口径</h2>
+        <p>优化点：继续「容器归零」——没有玻璃板、没有一排金条；一列 = 标签 + 细字重读数 + 脚注，列间一根发丝线。<b>任意项数恒为一行</b>，金色只留给真正在变化的「索引覆盖」。</p>
+      </div>
+      <span class="board-tag">只读</span>
+    </div>
+    <div class="stage">
+      <div class="band-stack">
+        <div>
+          <p class="band-label">内容分类 <span>5 列</span></p>
+          <div class="readout" style="--cols:5">
+            <div class="ro"><div class="ro-label"><span class="ro-dot"></span>分类</div><div class="ro-value">12<small>个</small></div><div class="ro-foot">系统规则 5 · 自定义 7</div></div>
+            <div class="ro"><div class="ro-label">命中张次</div><div class="ro-value">16,952<small>次</small></div><div class="ro-foot">一张可命中多类</div></div>
+            <div class="ro is-alert"><div class="ro-label">索引覆盖</div><div class="ro-value">92.0<small>%</small></div><div class="bar" style="--fill:92%;--bar-ink:var(--brand)"><i></i></div><div class="ro-foot">1,474 张待补索引</div></div>
+            <div class="ro"><div class="ro-label">待重建</div><div class="ro-value">0<small>张</small></div><div class="ro-foot">无跨档位向量</div></div>
+            <div class="ro"><div class="ro-label">当前网格</div><div class="ro-value is-text">4<small>列</small></div><div class="ro-foot">Ctrl + 滚轮缩放</div></div>
+          </div>
+        </div>
+        <div>
+          <p class="band-label">人物 <span>5 列</span></p>
+          <div class="readout" style="--cols:5">
+            <div class="ro"><div class="ro-label"><span class="ro-dot"></span>人物</div><div class="ro-value">12<small>位</small></div><div class="ro-foot">按出现次数排序</div></div>
+            <div class="ro"><div class="ro-label">已命名</div><div class="ro-value">9<small>位</small></div><div class="ro-foot">3 位待命名</div></div>
+            <div class="ro"><div class="ro-label">人脸照片</div><div class="ro-value">1,110<small>张</small></div><div class="ro-foot">占已入库 6.5%</div></div>
+            <div class="ro"><div class="ro-label">最大簇</div><div class="ro-value is-text">林知远</div><div class="ro-foot">386 张</div></div>
+            <div class="ro"><div class="ro-label">上次重建</div><div class="ro-value is-text">12-08</div><div class="ro-foot">VCR v2 档位</div></div>
+          </div>
+        </div>
+        <div>
+          <p class="band-label">地点 <span>5 列</span></p>
+          <div class="readout" style="--cols:5">
+            <div class="ro"><div class="ro-label"><span class="ro-dot"></span>有地点城市</div><div class="ro-value">34<small>个</small></div><div class="ro-foot">离线反查省 / 市</div></div>
+            <div class="ro is-alert"><div class="ro-label">GPS 覆盖</div><div class="ro-value">62.0<small>%</small></div><div class="bar" style="--fill:62%;--bar-ink:var(--brand)"><i></i></div><div class="ro-foot">11,425 / 18,426 张</div></div>
+            <div class="ro"><div class="ro-label">未记录</div><div class="ro-value">7,001<small>张</small></div><div class="ro-foot">无定位信息 · 排最后</div></div>
+            <div class="ro"><div class="ro-label">最大聚集</div><div class="ro-value is-text">京都</div><div class="ro-foot">2,140 张</div></div>
+            <div class="ro"><div class="ro-label">当前视图</div><div class="ro-value is-text">地图</div><div class="ro-foot">可切卡片</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <ul class="keep">
+      <li><b>数据带只读</b><span>随分区切换口径</span></li>
+      <li><b>不重复概览统计</b><span>概览分区不显示</span></li>
+      <li><b>窄屏</b><span>自动两列折行</span></li>
+    </ul>
+  </section>
+
+  <!-- ═══════════════ 03 照片库总览 ═══════════════ -->
+  <section class="board" data-board="03">
+    <div class="board-head">
+      <span class="board-no">03</span>
+      <div class="board-tt">
+        <h2>概览 · 照片库总览</h2>
+        <p>优化点：整墙的「第一个问题」——库有多大、建到什么程度。大读数 + 元信息 + 入库占比线；语义索引作为同一件事的另一面，用一根竖发丝线分开，不再单开一块板。</p>
+      </div>
+      <span class="board-tag">跳转保留</span>
+    </div>
+    <div class="stage">
+      <section class="card" style="min-height:236px">
+        <div class="card-head">
+          <div class="ch-main">
+            <span class="card-title">照片库</span>
+            <span class="card-meta">18,426 张 · 412.6 GB</span>
+          </div>
+          <div class="ch-side"><a class="btn-text" href="#">打开相册<svg class="ico is-12"><use href="#i-chevron-right"/></svg></a></div>
+        </div>
+        <div class="ov-hero">
+          <div class="ov-hero-main">
+            <div class="ov-figure" style="font-size:56px">18,426<small>张照片</small></div>
+            <div class="ov-hero-meta">
+              <span>412.6 GB</span><span>11 个相册</span><span>2021 – 2026</span>
+            </div>
+            <div class="ov-ingest" style="margin-top:auto;padding-top:16px">
+              <span>已入库 <b>17,142</b> / 18,426</span>
+              <span class="ov-ingest-pct">93.0%</span>
+            </div>
+            <div class="bar" style="--fill:93%;--bar-ink:var(--brand);margin-top:7px"><i></i></div>
+            <div class="ov-footline" style="margin-top:10px">
+              <span>已扫描相册 <b>9</b> / 11</span>
+              <span class="spacer"></span>
+              <span>平均 <b>1,675</b> 张 / 册</span>
+            </div>
+          </div>
+          <aside class="ov-hero-side">
+            <span class="ov-side-label">语义索引</span>
+            <div class="ov-side-num" style="font-size:34px;font-weight:360">92.0<em>%</em></div>
+            <p class="ov-side-note">16,952 张已建索引 · 12 个分类</p>
+            <p class="ov-side-note">1,474 张待补索引</p>
+            <div class="side-foot">
+              <p class="ov-side-note" style="color:var(--leaf-text)"><span class="ro-dot" style="display:inline-block;margin-right:5px"></span>索引完整</p>
+              <p class="ov-side-note">换模型档位后需重建</p>
+            </div>
+          </aside>
+        </div>
+      </section>
+    </div>
+    <ul class="keep">
+      <li><b>整块 / 打开相册</b><code>/albums</code></li>
+      <li><b>语义索引</b><span>只读读数</span></li>
+      <li><b>入库占比线</b><span>只读</span></li>
+    </ul>
+  </section>
+
+  <!-- ═══════════════ 04 今年月度 ═══════════════ -->
+  <section class="board" data-board="04">
+    <div class="board-head">
+      <span class="board-no">04</span>
+      <div class="board-tt">
+        <h2>概览 · 今年月度</h2>
+        <p>优化点：柱阵回答「节奏」而不是「占比」。当年月份全部画柱、未来月份留空不编数；<b>当月柱用斜线填充</b>而不是再点一处金色，金色预算仍然只给入库线。</p>
+      </div>
+      <span class="board-tag">跳转保留</span>
+    </div>
+    <div class="stage">
+      <section class="card" style="min-height:250px">
+        <div class="card-head">
+          <div class="ch-main">
+            <span class="card-title">今年月度</span>
+            <span class="card-meta">3,540 张 · 平均 295 / 月</span>
+          </div>
+          <div class="ch-side"><span class="card-meta">2026 · 当月 52 张</span><a class="btn-text" href="#">时间线<svg class="ico is-12"><use href="#i-chevron-right"/></svg></a></div>
+        </div>
+        <div class="ov-months is-tall">
+          <div class="ov-month"><i style="--h:28%"></i><span>1</span></div>
+          <div class="ov-month"><i style="--h:42%"></i><span>2</span></div>
+          <div class="ov-month"><i style="--h:66%"></i><span>3</span></div>
+          <div class="ov-month"><i style="--h:88%"></i><span>4</span></div>
+          <div class="ov-month"><i style="--h:100%"></i><span>5</span></div>
+          <div class="ov-month"><i style="--h:74%"></i><span>6</span></div>
+          <div class="ov-month"><i style="--h:92%"></i><span>7</span></div>
+          <div class="ov-month"><i style="--h:58%"></i><span>8</span></div>
+          <div class="ov-month"><i style="--h:46%"></i><span>9</span></div>
+          <div class="ov-month"><i style="--h:71%"></i><span>10</span></div>
+          <div class="ov-month"><i style="--h:38%"></i><span>11</span></div>
+          <div class="ov-month is-now"><i style="--h:52%"></i><span>12</span></div>
+        </div>
+        <div class="ov-footline">
+          <span>全年 <b>3,540</b> 张</span>
+          <span class="spacer"></span>
+          <span>月均 <b>295</b> 张</span>
+          <span>·</span>
+          <span>仅统计已入库</span>
+        </div>
+      </section>
+    </div>
+    <ul class="keep">
+      <li><b>整块 / 时间线</b><code>/timeline</code></li>
+      <li><b>当月柱</b><span>只读高亮</span></li>
+      <li><b>未来月份</b><span>不画柱</span></li>
+    </ul>
+  </section>
+
+  <!-- ═══════════════ 05 相册 / 人物 ═══════════════ -->
+  <section class="board" data-board="05">
+    <div class="board-head">
+      <span class="board-no">05</span>
+      <div class="board-tt">
+        <h2>概览 · 相册拼贴 / 人物</h2>
+        <p>优化点：有内容才配板。相册拼贴把「内容」立成主视觉，人物块用真实人脸裁切而不是圆头像；两张卡都只保留一个出口「全部 →」，单张封面/单个头像继续深链。</p>
+      </div>
+      <span class="board-tag">跳转保留</span>
+    </div>
+    <div class="stage">
+      <div class="duo">
+        <section class="card" style="min-height:224px">
+          <div class="card-head">
+            <div class="ch-main"><span class="card-title">相册</span><span class="card-meta">11 个</span></div>
+            <div class="ch-side"><a class="btn-text" href="#">全部<svg class="ico is-12"><use href="#i-chevron-right"/></svg></a></div>
+          </div>
+          <div class="ov-mosaic">
+            <img class="is-main" alt="" src="../redesign-2026-12/assets/p1.jpg">
+            <img alt="" src="../redesign-2026-12/assets/p7.jpg">
+            <img alt="" src="../redesign-2026-12/assets/p10.jpg">
+            <div class="ov-mosaic-cap"><b>山野行记</b><span>2,140 张</span></div>
+          </div>
+          <p class="ov-footline">共 18,426 张 · 平均 <b>1,675</b> 张 / 册</p>
+        </section>
+        <section class="card" style="min-height:224px">
+          <div class="card-head">
+            <div class="ch-main"><span class="card-title">人物</span><span class="card-meta">12 位</span></div>
+            <div class="ch-side"><a class="btn-text" href="#">全部<svg class="ico is-12"><use href="#i-chevron-right"/></svg></a></div>
+          </div>
+          <div class="ov-faces">
+            <span class="ov-face"><span class="face-crop f1"></span><em>林知远</em></span>
+            <span class="ov-face"><span class="face-crop f2"></span><em>苏念</em></span>
+            <span class="ov-face"><span class="face-crop f3"></span><em>林小满</em></span>
+            <span class="ov-face"><span class="face-crop f4"></span><em>陈屿</em></span>
+            <span class="ov-face is-more"><span>+8</span></span>
+          </div>
+          <p class="ov-footline">6.5% 的照片含人物 · <b>1,110</b> 张</p>
+        </section>
+      </div>
+    </div>
+    <ul class="keep">
+      <li><b>相册整块 / 封面</b><code>/albums</code></li>
+      <li><b>人物整块</b><code>/smart?tab=face</code></li>
+      <li><b>单个头像</b><code>/smart?tab=face&person={pid}</code></li>
+    </ul>
+  </section>
+
+  <!-- ═══════════════ 06 地点 / 拍摄年份 ═══════════════ -->
+  <section class="board" data-board="06">
+    <div class="board-head">
+      <span class="board-no">06</span>
+      <div class="board-tt">
+        <h2>概览 · 地点 / 拍摄年份</h2>
+        <p>优化点：地点回答「在哪」，年份回答「哪几年多」——因此地点用排行条（地名无序），年份用竖柱阵（年份有序）。峰值只加一档墨色，不占用金色。</p>
+      </div>
+      <span class="board-tag">跳转保留</span>
+    </div>
+    <div class="stage">
+      <div class="duo">
+        <section class="card" style="min-height:236px">
+          <div class="card-head">
+            <div class="ch-main"><span class="card-title">地点</span><span class="card-meta">34 城 · 有 GPS 62%</span></div>
+            <div class="ch-side"><a class="btn-text" href="#">全部<svg class="ico is-12"><use href="#i-chevron-right"/></svg></a></div>
+          </div>
+          <ul class="ov-ranks" style="gap:9px">
+            <li><span class="ov-rank-name">京都</span><span class="bar" style="--fill:100%;--bar-ink:var(--ink-muted)"><i></i></span><span class="ov-rank-num">2,140</span></li>
+            <li><span class="ov-rank-name">上海</span><span class="bar" style="--fill:72%;--bar-ink:var(--ink-muted)"><i></i></span><span class="ov-rank-num">1,540</span></li>
+            <li><span class="ov-rank-name">云南</span><span class="bar" style="--fill:41%;--bar-ink:var(--ink-muted)"><i></i></span><span class="ov-rank-num">880</span></li>
+            <li><span class="ov-rank-name">青海</span><span class="bar" style="--fill:20%;--bar-ink:var(--ink-muted)"><i></i></span><span class="ov-rank-num">426</span></li>
+            <li><span class="ov-rank-name">西藏</span><span class="bar" style="--fill:15%;--bar-ink:var(--ink-muted)"><i></i></span><span class="ov-rank-num">312</span></li>
+          </ul>
+          <p class="ov-footline">62.0% 带 GPS · <b>11,425</b> 张</p>
+        </section>
+        <section class="card" style="min-height:236px">
+          <div class="card-head">
+            <div class="ch-main"><span class="card-title">拍摄年份</span><span class="card-meta">4 个年份</span></div>
+            <div class="ch-side"><span class="note"><svg class="ico"><use href="#i-image"/></svg>按已入库统计</span></div>
+          </div>
+          <div class="year-bars">
+            <div class="year-col"><b>2,740</b><i style="--h:34%"></i><span>2022</span></div>
+            <div class="year-col"><b>5,260</b><i style="--h:64%"></i><span>2023</span></div>
+            <div class="year-col is-peak"><b>8,240</b><i style="--h:100%"></i><span>2024</span></div>
+            <div class="year-col"><b>900</b><i style="--h:12%"></i><span>2025</span></div>
+          </div>
+          <p class="ov-footline">已入库 <b>17,142</b> 张 · 峰值 2024</p>
+        </section>
+      </div>
+    </div>
+    <ul class="keep">
+      <li><b>地点整块</b><code>/smart?tab=location</code></li>
+      <li><b>拍摄年份</b><span>只读，无跳转</span></li>
+      <li><b>口径</b><span>年份仅统计已入库</span></li>
+    </ul>
+  </section>
+
+  <!-- ═══════════════ 07 那年今日 / 最近导入 ═══════════════ -->
+  <section class="board" data-board="07">
+    <div class="board-head">
+      <span class="board-no">07</span>
+      <div class="board-tt">
+        <h2>概览 · 那年今日 / 最近导入</h2>
+        <p>优化点：那年今日保持整页唯一的竖幅「全出血照片锚点」，标题与年份信息压进底部玻璃条，并明确「查看当日 →」；最近导入升为通栏胶片条，单张与整块都直达照片集合。</p>
+      </div>
+      <span class="board-tag">跳转保留</span>
+    </div>
+    <div class="stage">
+      <div class="today-row">
+        <section class="card today-card">
+          <div class="today-media">
+            <img alt="" src="../redesign-2026-12/assets/p5.jpg">
+            <div class="today-shade"></div>
+            <div class="today-top">
+              <span class="today-kicker">那年今日</span>
+              <span class="today-ago">3 个往年今天</span>
+            </div>
+            <div class="today-body">
+              <div class="today-title">2 年前的今天</div>
+              <div class="today-sub">2022 · 京都 · 岚山 · 共 18 张</div>
+              <span class="btn-text today-cta">查看当日<svg class="ico is-12"><use href="#i-chevron-right"/></svg></span>
+            </div>
+          </div>
+        </section>
+        <section class="card" style="min-height:380px">
+          <div class="card-head">
+            <div class="ch-main"><span class="card-title">最近导入</span><span class="card-meta">1,284 张 · 12-08 14:26</span></div>
+            <div class="ch-side"><a class="btn-text" href="#">查看全部<svg class="ico is-12"><use href="#i-chevron-right"/></svg></a></div>
+          </div>
+          <div class="film-grid">
+            <img alt="" src="../redesign-2026-12/assets/p1.jpg">
+            <img alt="" src="../redesign-2026-12/assets/p2.jpg">
+            <img alt="" src="../redesign-2026-12/assets/p3.jpg">
+            <img alt="" src="../redesign-2026-12/assets/p4.jpg">
+            <img alt="" src="../redesign-2026-12/assets/p5.jpg">
+            <img alt="" src="../redesign-2026-12/assets/p6.jpg">
+            <img alt="" src="../redesign-2026-12/assets/p7.jpg">
+            <img alt="" src="../redesign-2026-12/assets/p8.jpg">
+            <img alt="" src="../redesign-2026-12/assets/p9.jpg">
+            <span class="ov-film-more">+1,275</span>
+          </div>
+          <p class="ov-footline">最新一张 <b>12-08 14:26</b> · 共 1,284 张未归档导入</p>
+        </section>
+      </div>
+    </div>
+    <ul class="keep">
+      <li><b>那年今日</b><code>/collection?type=day&date=YYYY-MM-DD</code></li>
+      <li><b>最近导入整块 / 单张</b><code>/collection?type=recent</code></li>
+      <li><b>无往年照片</b><span>空态不隐藏卡片</span></li>
+    </ul>
+  </section>
+
+  <!-- ═══════════════ 08 内容分类总览 ═══════════════ -->
+  <section class="board" data-board="08">
+    <div class="board-head">
+      <span class="board-no">08</span>
+      <div class="board-tt">
+        <h2>内容分类 · 工具条与分类卡</h2>
+        <p>优化点：工具条收成一条仪器带（索引状态 / 总量 / 缩放提示 / 重建 / 管理）；分类卡回到产品口径的「封面 + 落款」，每第 5 张占两列形成节奏，右上角张数、左上角「规则」标签，hover 才浮出「查看 →」。</p>
+      </div>
+      <span class="board-tag">跳转保留</span>
+    </div>
+    <div class="stage">
+      <section class="card" style="min-height:520px">
+        <div class="cat-toolbar">
+          <span class="tb-state"><span class="ro-dot"></span>语义索引 <b>92%</b> · 16,952 / 18,426 张</span>
+          <span class="tb-sep"></span>
+          <span>共 <b style="color:var(--ink)">16,952</b> 张次</span>
+          <span class="tb-sep"></span>
+          <span class="tb-hint"><svg class="ico is-12"><use href="#i-search"/></svg>Ctrl + 滚轮缩放</span>
+          <span class="spacer"></span>
+          <button class="btn btn-ghost is-sm" type="button"><svg class="ico is-14"><use href="#i-refresh"/></svg>重建分类</button>
+          <button class="btn btn-secondary is-sm" type="button"><svg class="ico is-14"><use href="#i-settings"/></svg>管理分类</button>
+        </div>
+        <div class="cc-grid" style="margin-top:12px">
+          <article class="cc-card is-wide is-hover">
+            <div class="cc-cover"><img alt="" src="../redesign-2026-12/assets/p1.jpg"></div>
+            <span class="cc-count">8,240 张</span>
+            <span class="cc-rule">规则</span>
+            <div class="cc-seal">
+              <div class="cc-name"><span class="cc-cat-dot cat-1"></span>风光</div>
+              <div class="cc-sub"><span>山 / 云 / 湖 / 日出</span><span class="mono">匹配 ≥ 0.62</span></div>
+            </div>
+            <span class="cc-open">查看<svg class="ico is-12"><use href="#i-chevron-right"/></svg></span>
+          </article>
+          <article class="cc-card">
+            <div class="cc-cover"><img alt="" src="../redesign-2026-12/assets/p7.jpg"></div>
+            <span class="cc-count">5,260 张</span>
+            <div class="cc-seal">
+              <div class="cc-name"><span class="cc-cat-dot cat-2"></span>旅行</div>
+              <div class="cc-sub"><span>公路 / 城市 / 古镇</span></div>
+            </div>
+          </article>
+          <article class="cc-card">
+            <div class="cc-cover"><img alt="" src="../redesign-2026-12/assets/p12.jpg"></div>
+            <span class="cc-count">2,740 张</span>
+            <div class="cc-seal">
+              <div class="cc-name"><span class="cc-cat-dot cat-3"></span>星空</div>
+              <div class="cc-sub"><span>银河 / 夜景 / 长曝</span></div>
+            </div>
+          </article>
+          <article class="cc-card">
+            <div class="cc-cover"><img alt="" src="../redesign-2026-12/assets/p3.jpg"></div>
+            <span class="cc-count">1,540 张</span>
+            <div class="cc-seal">
+              <div class="cc-name"><span class="cc-cat-dot cat-4"></span>人像</div>
+              <div class="cc-sub"><span>逆光 / 街拍 / 合影</span></div>
+            </div>
+          </article>
+          <article class="cc-card">
+            <div class="cc-cover"><img alt="" src="../redesign-2026-12/assets/p6.jpg"></div>
+            <span class="cc-count">880 张</span>
+            <div class="cc-seal">
+              <div class="cc-name"><span class="cc-cat-dot cat-5"></span>宠物</div>
+              <div class="cc-sub"><span>猫 / 室内 / 日常</span></div>
+            </div>
+          </article>
+          <article class="cc-card">
+            <div class="cc-cover"><img alt="" src="../redesign-2026-12/assets/p11.jpg"></div>
+            <span class="cc-count">620 张</span>
+            <div class="cc-seal">
+              <div class="cc-name"><span class="cc-cat-dot cat-1"></span>美食</div>
+              <div class="cc-sub"><span>餐桌 / 晚餐 / 咖啡</span></div>
+            </div>
+          </article>
+          <article class="cc-card">
+            <div class="cc-cover"><img alt="" src="../redesign-2026-12/assets/p10.jpg"></div>
+            <span class="cc-count">412 张</span>
+            <div class="cc-seal">
+              <div class="cc-name"><span class="cc-cat-dot cat-2"></span>建筑</div>
+              <div class="cc-sub"><span>几何 / 桥梁 / 老宅</span></div>
+            </div>
+          </article>
+          <article class="cc-card">
+            <div class="cc-cover"><img alt="" src="../redesign-2026-12/assets/p8.jpg"></div>
+            <span class="cc-count">286 张</span>
+            <div class="cc-seal">
+              <div class="cc-name"><span class="cc-cat-dot cat-3"></span>花草</div>
+              <div class="cc-sub"><span>野花 / 春日 / 微距</span></div>
+            </div>
+          </article>
+          <article class="cc-card">
+            <div class="cc-cover"><img alt="" src="../redesign-2026-12/assets/p9.jpg"></div>
+            <span class="cc-count">214 张</span>
+            <div class="cc-seal">
+              <div class="cc-name"><span class="cc-cat-dot cat-4"></span>山野</div>
+              <div class="cc-sub"><span>草甸 / 小径 / 露营</span></div>
+            </div>
+          </article>
+          <article class="cc-card">
+            <div class="cc-cover"><img alt="" src="../redesign-2026-12/assets/p4.jpg"></div>
+            <span class="cc-count">172 张</span>
+            <div class="cc-seal">
+              <div class="cc-name"><span class="cc-cat-dot cat-5"></span>城市</div>
+              <div class="cc-sub"><span>街景 / 招牌 / 人流</span></div>
+            </div>
+          </article>
+          <article class="cc-card">
+            <div class="cc-cover"><img alt="" src="../redesign-2026-12/assets/p2.jpg"></div>
+            <span class="cc-count">96 张</span>
+            <div class="cc-seal">
+              <div class="cc-name"><span class="cc-cat-dot cat-1"></span>林间</div>
+              <div class="cc-sub"><span>森林 / 小径 / 晨雾</span></div>
+            </div>
+          </article>
+        </div>
+        <div class="ov-footline" style="margin-top:12px">
+          <span>规则分类固定在前，其余按命中数降序</span>
+          <span class="spacer"></span>
+          <span>当前 4 列 · 每第 5 张跨两列</span>
+        </div>
+      </section>
+    </div>
+    <ul class="keep">
+      <li><b>分类卡</b><span>点击进入该分类照片网格</span></li>
+      <li><b>重建分类</b><span>后台重建语义匹配</span></li>
+      <li><b>管理分类</b><span>新建 / 改词 / 调阈值 / 实时预览</span></li>
+      <li><b>Ctrl + 滚轮</b><span>1~10 列缩放，档位记忆</span></li>
+      <li><b>索引不足</b><span>保留去扫描中心建索引的指引</span></li>
+    </ul>
+  </section>
+
+  <!-- ═══════════════ 09 分类详情 ═══════════════ -->
+  <section class="board" data-board="09">
+    <div class="board-head">
+      <span class="board-no">09</span>
+      <div class="board-tt">
+        <h2>内容分类 · 分类详情</h2>
+        <p>优化点：详情页工具条与分类页分离——返回、批量、全选、工坊、删除全部在同一行；关键词 chips 即时过滤；照片角标同时保留 AI 匹配度与命中词，右键菜单与热加载不变。</p>
+      </div>
+      <span class="board-tag">交互全保留</span>
+    </div>
+    <div class="stage">
+      <section class="card" style="min-height:460px">
+        <div class="detail-bar">
+          <span class="db-back"><svg class="ico"><use href="#i-chevron-left"/></svg>返回分类</span>
+          <span class="db-title"><span class="cc-cat-dot cat-1"></span>风光</span>
+          <span class="db-count">8,240 张 · 规则分类（无需语义索引）</span>
+          <span class="spacer"></span>
+          <button class="mini-btn is-on" type="button"><svg class="ico"><use href="#i-select"/></svg>退出批量</button>
+          <button class="mini-btn" type="button"><svg class="ico"><use href="#i-check"/></svg>已选 3 / 128</button>
+          <button class="mini-btn" type="button"><svg class="ico"><use href="#i-tool"/></svg>创意工坊（3）</button>
+          <button class="mini-btn danger" type="button"><svg class="ico"><use href="#i-trash"/></svg>删除选中（3）</button>
+        </div>
+        <div class="chip-row" style="margin-top:10px">
+          <span class="chip on">全部 <span class="chip-n">128</span></span>
+          <span class="chip">山 <span class="chip-n">86</span></span>
+          <span class="chip">湖 <span class="chip-n">42</span></span>
+          <span class="chip">日出 <span class="chip-n">23</span></span>
+          <span class="chip">云海 <span class="chip-n">18</span></span>
+        </div>
+        <div class="photo-grid2" style="margin-top:10px">
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p1.jpg"><span class="pc2-score">AI 86</span><span class="pc2-check">✓</span><figcaption class="pc2-cap"><b>山 · 湖</b><span>2024-05</span></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p5.jpg"><span class="pc2-score">AI 72</span><figcaption class="pc2-cap"><b>云海</b><span>2024-04</span></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p9.jpg"><span class="pc2-check">✓</span><figcaption class="pc2-cap"><b>日出</b><span>2023-11</span></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p12.jpg"><span class="pc2-score">AI 86</span><figcaption class="pc2-cap"><b>星空</b><span>2023-09</span></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p7.jpg"><span class="pc2-check">✓</span><figcaption class="pc2-cap"><b>湖</b><span>2023-08</span></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p2.jpg"><span class="pc2-score">AI 72</span><figcaption class="pc2-cap"><b>林间</b><span>2023-06</span></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p1.jpg"><figcaption class="pc2-cap"><b>山</b><span>2022-10</span></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p5.jpg"><figcaption class="pc2-cap"><b>云海</b><span>2022-07</span></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p9.jpg"><figcaption class="pc2-cap"><b>日出</b><span>2022-05</span></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p12.jpg"><figcaption class="pc2-cap"><b>星空</b><span>2022-03</span></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p7.jpg"><figcaption class="pc2-cap"><b>湖</b><span>2021-12</span></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p2.jpg"><figcaption class="pc2-cap"><b>林间</b><span>2021-09</span></figcaption></figure>
+        </div>
+        <div class="ov-footline" style="margin-top:10px">
+          <span>滚近底部 400px 自动热加载</span>
+          <span class="spacer"></span>
+          <span>右键：打分 / 标签 / 编辑 / 归档 / 隐藏 / 删除</span>
+        </div>
+      </section>
+    </div>
+    <ul class="keep">
+      <li><b>返回分类</b><span>回到分类卡</span></li>
+      <li><b>批量管理</b><span>三态全选 / 工坊 / 删除</span></li>
+      <li><b>关键词 chips</b><span>内存过滤，零请求</span></li>
+      <li><b>单张点击</b><span>原图看图器</span></li>
+      <li><b>右键</b><span>PhotoActionMenu 全量动作</span></li>
+      <li><b>热加载</b><span>分页追加</span></li>
+    </ul>
+  </section>
+
+  <!-- ═══════════════ 10 人物总览 ═══════════════ -->
+  <section class="board" data-board="10">
+    <div class="board-head">
+      <span class="board-no">10</span>
+      <div class="board-tt">
+        <h2>人物 · 人物卡</h2>
+        <p>优化点：4:5 人脸裁切封面 + 底部渐变姓名/张数；未命名人物用「待命名」角标而不是空白；重命名与合并收进 hover 工具，不抢封面。顶部保留重建人物库与刷新。</p>
+      </div>
+      <span class="board-tag">交互全保留</span>
+    </div>
+    <div class="stage">
+      <section class="card">
+        <div class="detail-bar">
+          <span class="db-title">人物</span>
+          <span class="db-count">共 12 位（按出现次数排序）</span>
+          <span class="spacer"></span>
+          <button class="mini-btn danger" type="button"><svg class="ico"><use href="#i-alert"/></svg>重建人物库</button>
+          <button class="mini-btn" type="button"><svg class="ico"><use href="#i-refresh"/></svg>刷新</button>
+        </div>
+        <div class="person-grid" style="margin-top:12px;grid-template-columns:repeat(6,minmax(0,1fr))">
+          <article class="person-card is-hover">
+            <div class="pc-cover"><span class="face-crop f1"></span></div>
+            <div class="pc-tools"><span class="pc-tool" title="重命名"><svg class="ico is-12"><use href="#i-edit"/></svg></span><span class="pc-tool" title="合并到其他人物"><svg class="ico is-12"><use href="#i-swap"/></svg></span></div>
+            <div class="pc-cap"><span class="pc-name">林知远</span><span class="pc-n">386 张</span></div>
+          </article>
+          <article class="person-card">
+            <div class="pc-cover"><span class="face-crop f2"></span></div>
+            <div class="pc-tools"><span class="pc-tool"><svg class="ico is-12"><use href="#i-edit"/></svg></span><span class="pc-tool"><svg class="ico is-12"><use href="#i-swap"/></svg></span></div>
+            <div class="pc-cap"><span class="pc-name">苏念</span><span class="pc-n">274 张</span></div>
+          </article>
+          <article class="person-card">
+            <div class="pc-cover"><span class="face-crop f3"></span></div>
+            <div class="pc-tools"><span class="pc-tool"><svg class="ico is-12"><use href="#i-edit"/></svg></span><span class="pc-tool"><svg class="ico is-12"><use href="#i-swap"/></svg></span></div>
+            <div class="pc-cap"><span class="pc-name">林小满</span><span class="pc-n">198 张</span></div>
+          </article>
+          <article class="person-card">
+            <div class="pc-cover"><span class="face-crop f4"></span></div>
+            <div class="pc-tools"><span class="pc-tool"><svg class="ico is-12"><use href="#i-edit"/></svg></span><span class="pc-tool"><svg class="ico is-12"><use href="#i-swap"/></svg></span></div>
+            <div class="pc-cap"><span class="pc-name">陈屿</span><span class="pc-n">63 张</span></div>
+          </article>
+          <article class="person-card is-unnamed">
+            <span class="pc-unnamed-badge">待命名</span>
+            <div class="pc-cover"><span class="pc-ph">待</span></div>
+            <div class="pc-tools"><span class="pc-tool"><svg class="ico is-12"><use href="#i-edit"/></svg></span><span class="pc-tool"><svg class="ico is-12"><use href="#i-swap"/></svg></span></div>
+            <div class="pc-cap"><span class="pc-name">未命名</span><span class="pc-n">41 张</span></div>
+          </article>
+          <article class="person-card is-unnamed">
+            <span class="pc-unnamed-badge">待命名</span>
+            <div class="pc-cover"><span class="pc-ph">待</span></div>
+            <div class="pc-tools"><span class="pc-tool"><svg class="ico is-12"><use href="#i-edit"/></svg></span><span class="pc-tool"><svg class="ico is-12"><use href="#i-swap"/></svg></span></div>
+            <div class="pc-cap"><span class="pc-name">未命名</span><span class="pc-n">28 张</span></div>
+          </article>
+        </div>
+        <div class="ov-footline" style="margin-top:12px">
+          <span>点击封面进入该人物照片页</span>
+          <span class="spacer"></span>
+          <span>右键封面：更换头像 / 恢复默认头像</span>
+        </div>
+      </section>
+    </div>
+    <ul class="keep">
+      <li><b>人物卡</b><span>点击 → 人物照片全页</span></li>
+      <li><b>hover 工具</b><span>重命名 / 合并（二次确认）</span></li>
+      <li><b>右键菜单</b><span>更换头像 / 恢复默认</span></li>
+      <li><b>重建人物库</b><span>危险操作二次确认</span></li>
+      <li><b>刷新</b><span>重读注册表</span></li>
+    </ul>
+  </section>
+
+  <!-- ═══════════════ 11 人物照片页 ═══════════════ -->
+  <section class="board" data-board="11">
+    <div class="board-head">
+      <span class="board-no">11</span>
+      <div class="board-tt">
+        <h2>人物 · 照片页工具条</h2>
+        <p>优化点：与分类/地点同构的二级视图——返回、标题、计数、缩放、全选与批量动作一条线；网格内保留评分、归档/隐藏角标、「设为头像」与多选勾。</p>
+      </div>
+      <span class="board-tag">交互全保留</span>
+    </div>
+    <div class="stage">
+      <section class="card" style="min-height:420px">
+        <div class="detail-bar">
+          <span class="db-back"><svg class="ico"><use href="#i-chevron-left"/></svg>返回人物</span>
+          <span class="db-title">林知远 的照片</span>
+          <span class="db-count">128 / 386 张</span>
+          <span class="zoombar"><button type="button">−</button><span class="zval">132px</span><button class="is-on" type="button">+</button><button type="button" title="重置">↺</button></span>
+          <span class="spacer"></span>
+          <button class="mini-btn" type="button"><svg class="ico"><use href="#i-check"/></svg>已选 2 / 128</button>
+          <button class="mini-btn" type="button"><svg class="ico"><use href="#i-archive"/></svg>归档（2）</button>
+          <button class="mini-btn" type="button"><svg class="ico"><use href="#i-lock"/></svg>隐藏（2）</button>
+          <button class="mini-btn" type="button"><svg class="ico"><use href="#i-tool"/></svg>工坊（2）</button>
+          <button class="mini-btn danger" type="button"><svg class="ico"><use href="#i-trash"/></svg>删除（2）</button>
+          <button class="mini-btn is-on" type="button">退出</button>
+        </div>
+        <div class="photo-grid2" style="margin-top:12px;grid-template-columns:repeat(8,minmax(0,1fr))">
+          <figure class="pc2"><span class="face-crop f1"></span><span class="pc2-score">★ ★ ★ ★</span><span class="pc2-check">✓</span><figcaption class="pc2-cap"><b>设为头像</b></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p5.jpg"><span class="pc2-check">✓</span><figcaption class="pc2-cap"><b>2024-05</b></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p7.jpg"><span class="pc2-state">已归档</span><figcaption class="pc2-cap"><b>2024-03</b></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p8.jpg"><figcaption class="pc2-cap"><b>2023-11</b></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p9.jpg"><span class="pc2-state">已隐藏</span><figcaption class="pc2-cap"><b>2023-09</b></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p11.jpg"><figcaption class="pc2-cap"><b>2023-07</b></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p12.jpg"><figcaption class="pc2-cap"><b>2023-05</b></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p1.jpg"><figcaption class="pc2-cap"><b>2023-02</b></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p2.jpg"><figcaption class="pc2-cap"><b>2023-01</b></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p4.jpg"><figcaption class="pc2-cap"><b>2022-12</b></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p5.jpg"><figcaption class="pc2-cap"><b>2022-11</b></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p7.jpg"><figcaption class="pc2-cap"><b>2022-10</b></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p9.jpg"><figcaption class="pc2-cap"><b>2022-09</b></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p10.jpg"><figcaption class="pc2-cap"><b>2022-08</b></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p12.jpg"><figcaption class="pc2-cap"><b>2022-07</b></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p8.jpg"><figcaption class="pc2-cap"><b>2022-06</b></figcaption></figure>
+        </div>
+        <div class="ov-footline" style="margin-top:10px">
+          <span>滚近底部自动加载下一页</span>
+          <span class="spacer"></span>
+          <span>右键：打分 / 标签 / 编辑 / 归档 / 隐藏 / 删除</span>
+        </div>
+      </section>
+    </div>
+    <ul class="keep">
+      <li><b>返回人物</b><span>回到人物卡</span></li>
+      <li><b>缩放</b><span>Ctrl + 滚轮 / 滑条档位</span></li>
+      <li><b>多选</b><span>三态全选 / 归档 / 隐藏 / 工坊 / 删除</span></li>
+      <li><b>设为头像</b><span>悬停照片出现</span></li>
+      <li><b>单张点击</b><span>原图看图器</span></li>
+    </ul>
+  </section>
+
+  <!-- ═══════════════ 12 地点：地图 / 卡片 ═══════════════ -->
+  <section class="board" data-board="12">
+    <div class="board-head">
+      <span class="board-no">12</span>
+      <div class="board-tt">
+        <h2>地点 · 地图 / 卡片</h2>
+        <p>优化点：默认地图回答「在哪、多密」，右侧城市列表回答「有哪些」——点地图、点列表、点卡片走同一条路；无 GPS 的照片固定为虚线「未记录地点」行，解释空态而不是藏起来。</p>
+      </div>
+      <span class="board-tag">跳转保留</span>
+    </div>
+    <div class="stage">
+      <div class="stack">
+        <section class="card" style="min-height:390px">
+          <div class="card-head">
+            <div class="ch-main"><span class="card-title">地点分布</span><span class="card-meta">34 个城市 · 地图点位 = 有 GPS 的那些</span></div>
+            <div class="ch-side">
+              <span class="loc-hint">依据 EXIF GPS 离线解析（省 / 市级）</span>
+              <div class="seg"><span class="seg-thumb"></span><button class="is-active" type="button"><svg class="ico is-12"><use href="#i-map"/></svg>地图</button><button type="button"><svg class="ico is-12"><use href="#i-grid"/></svg>卡片</button></div>
+            </div>
+          </div>
+          <div class="loc-body">
+            <div class="loc-map">
+              <div class="loc-map-grid" aria-hidden="true"></div>
+              <span class="loc-dot is-lg" style="left:63%;top:38%"><em>京都 2,140</em></span>
+              <span class="loc-dot" style="left:75%;top:55%"><em>上海 1,540</em></span>
+              <span class="loc-dot" style="left:40%;top:66%"><em>云南 880</em></span>
+              <span class="loc-dot is-sm" style="left:52%;top:28%"><em>青海 426</em></span>
+              <span class="loc-dot is-sm" style="left:27%;top:47%"><em>西藏 312</em></span>
+              <span class="loc-dot is-sm is-active" style="left:65%;top:72%"><em>浙江 168</em></span>
+              <div class="loc-legend"><span><i class="lg-dot is-lg"></i>≥1,000 张</span><span><i class="lg-dot"></i>100–999</span><span><i class="lg-dot is-sm"></i>&lt;100</span></div>
+            </div>
+            <ul class="loc-list">
+              <li class="loc-row"><img alt="" src="../redesign-2026-12/assets/p1.jpg"><span class="loc-main"><span class="loc-name">京都 · 日本</span><span class="loc-sub">岚山 / 清水寺 · 最早 2023-11</span></span><span class="loc-num">2,140</span></li>
+              <li class="loc-row"><img alt="" src="../redesign-2026-12/assets/p10.jpg"><span class="loc-main"><span class="loc-name">上海 · 中国</span><span class="loc-sub">外滩 / 武康路 · 最早 2023-09</span></span><span class="loc-num">1,540</span></li>
+              <li class="loc-row"><img alt="" src="../redesign-2026-12/assets/p9.jpg"><span class="loc-main"><span class="loc-name">云南 · 中国</span><span class="loc-sub">山谷 / 洱海 · 最早 2024-04</span></span><span class="loc-num">880</span></li>
+              <li class="loc-row"><span class="loc-ph">青</span><span class="loc-main"><span class="loc-name">青海 · 中国</span><span class="loc-sub">茶卡 / 青海湖 · 最早 2022-08</span></span><span class="loc-num">426</span></li>
+              <li class="loc-row is-unknown"><span class="loc-ph">?</span><span class="loc-main"><span class="loc-name">未记录地点</span><span class="loc-sub">无 GPS / 境外 · 固定排最后</span></span><span class="loc-num">7,001</span></li>
+            </ul>
+          </div>
+        </section>
+        <section class="card">
+          <div class="card-head">
+            <div class="ch-main"><span class="card-title">卡片视图</span><span class="card-meta">同一批数据，换成封面墙找具体城市</span></div>
+            <div class="ch-side"><span class="loc-hint">点击卡片 → 该城市照片网格</span></div>
+          </div>
+          <div class="loc-cards">
+            <article class="loc-card2"><img alt="" src="../redesign-2026-12/assets/p1.jpg"><div class="lc-seal"><b>京都 · 日本</b><span>2,140 张</span></div></article>
+            <article class="loc-card2"><img alt="" src="../redesign-2026-12/assets/p10.jpg"><div class="lc-seal"><b>上海 · 中国</b><span>1,540 张</span></div></article>
+            <article class="loc-card2"><img alt="" src="../redesign-2026-12/assets/p9.jpg"><div class="lc-seal"><b>云南 · 中国</b><span>880 张</span></div></article>
+            <article class="loc-card2"><img alt="" src="../redesign-2026-12/assets/p5.jpg"><div class="lc-seal"><b>青海 · 中国</b><span>426 张</span></div></article>
+          </div>
+        </section>
+      </div>
+    </div>
+    <ul class="keep">
+      <li><b>地图 / 卡片</b><span>分段切换</span></li>
+      <li><b>地图点位 / 列表 / 卡片</b><span>同一路径 → 城市照片网格</span></li>
+      <li><b>未记录地点</b><span>点击 → 该组照片</span></li>
+      <li><b>无坐标地名</b><span>提示无法上图</span></li>
+    </ul>
+  </section>
+
+  <!-- ═══════════════ 13 地点照片页 ═══════════════ -->
+  <section class="board" data-board="13">
+    <div class="board-head">
+      <span class="board-no">13</span>
+      <div class="board-tt">
+        <h2>地点 · 照片页工具条</h2>
+        <p>优化点：与分类详情保持同一骨架；地点标题、已加载进度、批量入口、全选与工坊/删除一条线，网格热加载与右键动作不变。</p>
+      </div>
+      <span class="board-tag">交互全保留</span>
+    </div>
+    <div class="stage">
+      <section class="card" style="min-height:360px">
+        <div class="detail-bar">
+          <span class="db-back"><svg class="ico"><use href="#i-chevron-left"/></svg>返回地点</span>
+          <span class="db-title">京都 · 日本</span>
+          <span class="db-count">已加载 96 / 2,140 张</span>
+          <span class="spacer"></span>
+          <button class="mini-btn is-on" type="button"><svg class="ico"><use href="#i-select"/></svg>退出批量</button>
+          <button class="mini-btn" type="button"><svg class="ico"><use href="#i-check"/></svg>已选 4 / 96</button>
+          <button class="mini-btn" type="button"><svg class="ico"><use href="#i-tool"/></svg>创意工坊（4）</button>
+          <button class="mini-btn danger" type="button"><svg class="ico"><use href="#i-trash"/></svg>删除选中（4）</button>
+        </div>
+        <div class="photo-grid2" style="margin-top:12px;grid-template-columns:repeat(8,minmax(0,1fr))">
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p1.jpg"><span class="pc2-check">✓</span><figcaption class="pc2-cap"><b>岚山</b><span>2023-11</span></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p5.jpg"><figcaption class="pc2-cap"><b>清水寺</b><span>2023-11</span></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p7.jpg"><span class="pc2-check">✓</span><figcaption class="pc2-cap"><b>鸭川</b><span>2023-10</span></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p9.jpg"><figcaption class="pc2-cap"><b>伏见稻荷</b><span>2023-10</span></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p8.jpg"><span class="pc2-check">✓</span><figcaption class="pc2-cap"><b>祇园</b><span>2023-09</span></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p12.jpg"><figcaption class="pc2-cap"><b>金阁寺</b><span>2023-09</span></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p1.jpg"><span class="pc2-check">✓</span><figcaption class="pc2-cap"><b>岚山</b><span>2023-08</span></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p7.jpg"><figcaption class="pc2-cap"><b>鸭川</b><span>2023-08</span></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p7.jpg"><figcaption class="pc2-cap"><b>岚山</b><span>2023-07</span></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p9.jpg"><figcaption class="pc2-cap"><b>伏见稻荷</b><span>2023-07</span></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p12.jpg"><figcaption class="pc2-cap"><b>贵船</b><span>2023-06</span></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p2.jpg"><figcaption class="pc2-cap"><b>哲学之道</b><span>2023-06</span></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p5.jpg"><figcaption class="pc2-cap"><b>鞍马</b><span>2023-05</span></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p8.jpg"><figcaption class="pc2-cap"><b>祇园</b><span>2023-04</span></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p1.jpg"><figcaption class="pc2-cap"><b>岚山</b><span>2023-03</span></figcaption></figure>
+          <figure class="pc2"><img alt="" src="../redesign-2026-12/assets/p4.jpg"><figcaption class="pc2-cap"><b>四条河原町</b><span>2023-02</span></figcaption></figure>
+        </div>
+        <div class="ov-footline" style="margin-top:10px">
+          <span>滚近底部 400px 自动拉下一页</span>
+          <span class="spacer"></span>
+          <span>已全部加载后显示总数</span>
+        </div>
+      </section>
+    </div>
+    <ul class="keep">
+      <li><b>返回地点</b><span>回到地图 / 卡片</span></li>
+      <li><b>批量</b><span>三态全选 / 工坊 / 删除</span></li>
+      <li><b>单张点击</b><span>原图看图器</span></li>
+      <li><b>右键</b><span>打分 / 标签 / 编辑 / 归档 / 隐藏 / 删除</span></li>
+      <li><b>热加载</b><span>分页追加</span></li>
+    </ul>
+  </section>
+
+</div>
+
+<script>
+(function () {
+  var root = document.documentElement;
+  var qs = new URLSearchParams(location.search);
+  root.setAttribute("data-theme", qs.get("theme") === "dark" ? "dark" : "light");
+  if (qs.get("board")) {
+    document.querySelectorAll(".board").forEach(function (b) {
+      if (b.getAttribute("data-board") !== qs.get("board")) b.style.display = "none";
+    });
+  }
+})();
+</script>
+</body>
+</html>

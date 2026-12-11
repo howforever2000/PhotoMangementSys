@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>栖影 LUMA PERCH · 重设计效果图总览</title>
+<!--
+  总览页：4 页 × 2 外壳 × 2 主题 = 16 张 iframe 实时渲染（不是贴图）。
+  为什么用 iframe 而不是 <img>：效果图工程在施工中，iframe 能立刻反映
+  某个 worker 刚改完的 CSS；截图脚本才负责把终态固化成 PNG。
+-->
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/base.css">
+<link rel="stylesheet" href="css/materials.css">
+<link rel="stylesheet" href="css/components.css">
+<style>
+  /* 总览页自己的排版：它不属于产品界面，不参与设计系统，所以样式就近写 */
+  body { background: var(--canvas); }
+  .wrap { max-width: 1680px; margin: 0 auto; padding: 34px 30px 70px; }
+
+  .ov-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; flex-wrap: wrap; margin-bottom: 26px; }
+  .ov-brand { display: flex; align-items: center; gap: 13px; }
+  .ov-mark {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 42px; height: 42px; border-radius: 14px; flex: none;
+    background: var(--dark-surface);
+    box-shadow: 0 1px 3px rgba(14, 18, 20, .16), 0 8px 20px rgba(14, 18, 20, .18), inset 0 1px 0 rgba(255, 255, 255, .12);
+  }
+  .ov-mark span { width: 11px; height: 11px; border-radius: 999px; background: var(--brand); box-shadow: 0 0 0 5px var(--brand-soft), 0 0 14px var(--brand-line); }
+  .ov-title { font-size: 26px; font-weight: 740; letter-spacing: -.03em; line-height: 1.15; }
+  .ov-sub { font-size: 12px; letter-spacing: .09em; text-transform: uppercase; color: var(--ink-soft); margin-top: 2px; }
+  .ov-lead { max-width: 560px; font-size: 13px; color: var(--ink-muted); line-height: 1.75; text-wrap: pretty; }
+  .ov-lead b { color: var(--ink); font-weight: 640; }
+
+  .ov-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 24px; }
+  .ov-chip {
+    display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 13px;
+    border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--ink-muted);
+    border: 1px solid var(--line-strong); background: var(--input-bg);
+  }
+  .ov-chip b { color: var(--ink); font-weight: 660; }
+  .ov-chip .k { font-family: var(--font-mono); font-size: 11px; color: var(--ink-faint); }
+
+  /* 页面段：一个业务页一行，两列（外壳 A / 外壳 B） */
+  .ov-page { margin-bottom: 40px; }
+  .ov-page-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; padding-bottom: 12px; margin-bottom: 16px; border-bottom: 1px solid var(--line-strong); }
+  .ov-page-name { font-size: 17px; font-weight: 700; letter-spacing: -.02em; }
+  .ov-page-key { font-family: var(--font-mono); font-size: 11.5px; color: var(--ink-faint); }
+  .ov-page-desc { flex: 1; min-width: 240px; font-size: 12px; color: var(--ink-soft); }
+  .ov-page-state { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 620; }
+  .ov-page-state .d { width: 6px; height: 6px; border-radius: 999px; background: var(--lime); box-shadow: 0 0 0 3px var(--lime-soft); }
+  .ov-page-state.is-todo { color: var(--ink-faint); }
+  .ov-page-state.is-todo .d { background: var(--ink-faint); box-shadow: none; }
+
+  .ov-shells { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+  .ov-cell { min-width: 0; }
+  .ov-cell-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+  .ov-cell-name { font-size: 12.5px; font-weight: 660; }
+  .ov-cell-name span { font-weight: 500; color: var(--ink-soft); margin-left: 6px; }
+  .ov-cell-links { display: flex; gap: 6px; }
+  .ov-cell-links a {
+    display: inline-flex; align-items: center; height: 24px; padding: 0 9px;
+    border-radius: 999px; font-size: 11px; font-weight: 600;
+    color: var(--ink-soft); border: 1px solid var(--line-strong); background: var(--input-bg);
+    transition: color .18s ease, border-color .18s ease;
+  }
+  .ov-cell-links a:hover { color: var(--ink); border-color: var(--brand-line); }
+  .ov-cell-links a.is-on { color: var(--on-brand); background: var(--brand); border-color: transparent; }
+
+  /* 缩略框：iframe 按 1440×900 缩放显示，保证看到的就是截图那一屏 */
+  .ov-frame {
+    position: relative; overflow: hidden;
+    aspect-ratio: 16 / 10; border-radius: var(--r-lg);
+    border: 1px solid var(--line-strong); background: var(--surface-solid);
+    box-shadow: var(--edge), var(--e1);
+  }
+  .ov-frame iframe {
+    position: absolute; left: 0; top: 0;
+    width: 1440px; height: 900px; border: 0;
+    transform-origin: 0 0;
+  }
+  .ov-frame.is-empty { display: grid; place-items: center; border-style: dashed; }
+  .ov-empty { text-align: center; padding: 20px; }
+  .ov-empty-title { font-size: 13px; font-weight: 660; color: var(--ink-muted); }
+  .ov-empty-desc { font-size: 11.5px; color: var(--ink-faint); margin-top: 4px; }
+
+  /* 说明区 */
+  .ov-notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+  .ov-note { padding: 18px 20px; border-radius: var(--r-lg); border: 1px solid var(--line-strong); background: var(--surface); box-shadow: var(--edge), var(--e1); }
+  .ov-note h3 { font-size: 13.5px; font-weight: 680; margin-bottom: 8px; }
+  .ov-note p, .ov-note li { font-size: 12.5px; color: var(--ink-muted); line-height: 1.7; }
+  .ov-note ul { margin: 0; padding-left: 17px; }
+  .ov-note li + li { margin-top: 3px; }
+  .ov-note code { font-family: var(--font-mono); font-size: 11.5px; padding: 1px 5px; border-radius: 5px; background: rgba(var(--shade), .06); color: var(--ink); }
+  :root[data-theme="dark"] .ov-note code { background: rgba(255, 255, 255, .07); }
+
+  @media (max-width: 1180px) { .ov-shells { grid-template-columns: minmax(0, 1fr); } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="ov-head">
+    <div>
+      <div class="ov-brand">
+        <span class="ov-mark" aria-hidden="true"><span></span></span>
+        <div>
+          <div class="ov-title">栖影 · 重设计效果图</div>
+          <div class="ov-sub">Luma Perch · Pearl Glass</div>
+        </div>
+      </div>
+    </div>
+    <p class="ov-lead">
+      纯静态效果图工程，<b>不改产品代码</b>。四个业务页各自一套 DOM，
+      分别套进两种外壳 × 两套主题，用于横向比较<b>骨架</b>而不是内容。
+      所有令牌、材质、组件来自参考站「珍珠玻璃」，主强调色换成栖影琥珀金。
+    </p>
+  </header>
+
+  <div class="ov-bar">
+    <span class="ov-chip">视口 <b>1440 × 900</b> <span class="k">@2x</span></span>
+    <span class="ov-chip">页面 <b>4</b> <span class="k">albums / scan / workshop / smart</span></span>
+    <span class="ov-chip">外壳 <b>2</b> <span class="k">a 舞台外框 / b 全屏沉浸</span></span>
+    <span class="ov-chip">主题 <b>2</b> <span class="k">light / dark</span></span>
+    <span class="ov-chip">截图 <b>16</b> <span class="k">node shot.cjs → out/</span></span>
+    <a class="ov-chip" href="page.html?page=demo&shell=a&theme=light" target="_blank" rel="noopener" style="color:var(--brand);border-color:var(--brand-line)">
+      先看组件样板页 →
+    </a>
+  </div>
+
+  <div id="grid"></div>
+
+  <div class="ov-notes" style="margin-top:8px">
+    <section class="ov-note">
+      <h3>两版外壳差在哪</h3>
+      <ul>
+        <li><b>A · 舞台外框</b>：8px 留边 → 10px 深色圆角外框（38px 圆角）→ 左侧 232px 导航轨 + 64px 顶栏 → 画布。参考站原样。</li>
+        <li><b>B · 全屏沉浸</b>：无留边无外框，画布铺满；顶栏是一条玻璃浮带（m-float），主导航收成浮带左侧的胶囊；页面二级导航走 <code>.b-subrail</code>。</li>
+        <li>两版<b>共用同一份页面 HTML</b>，只有骨架类名不同（<code>.stage/.app-frame/.rail</code> vs <code>.b-stage/.b-topfloat</code>），所以 A/B 比的是骨架。</li>
+      </ul>
+    </section>
+    <section class="ov-note">
+      <h3>加一页怎么做</h3>
+      <ul>
+        <li>新建 <code>js/pages/&lt;page&gt;.js</code>，写 <code>window.PAGES.&lt;page&gt; = function (ctx) { return '&lt;div class="page"&gt;…&lt;/div&gt;'; }</code></li>
+        <li>可选：<code>window.PAGE_META.&lt;page&gt; = { title, meta, tabs, active }</code> 给外壳提供面包屑与二级导航。</li>
+        <li>跑 <code>node shot.cjs --only=&lt;page&gt;</code>，只出自己那 4 张。</li>
+      </ul>
+    </section>
+    <section class="ov-note">
+      <h3>截图怎么跑</h3>
+      <ul>
+        <li><code>cd design/redesign-2026-12 &amp;&amp; node shot.cjs</code> → <code>out/{page}-{shell}-{theme}.png</code></li>
+        <li>没实现的页会打印 <code>skip &lt;page&gt;</code> 后继续，不会中断。</li>
+        <li>控制台报错与 <code>pageerror</code> 都会打到终端；有错时退出码为 1。</li>
+      </ul>
+    </section>
+  </div>
+</div>
+
+<script src="js/data.js"></script>
+<script>
+(function () {
+  "use strict";
+
+  /* 页面清单：与 shot.cjs 的 PAGES 保持一致。
+     demo 放在最前面，因为它是地基自检 —— 它挂了，其它页不用看。
+     注意：这里不写「已实现 / 待实现」标记。业务页是否已经写好，
+     唯一可靠的判断是 iframe 里真实渲染出了什么；写死的标记一定会过期。 */
+  var PAGES = [
+    { key: "demo",     name: "组件样板", desc: "全部材质、控件与版式集中展示，业务页照此取类名" },
+    { key: "albums",   name: "相册管理", desc: "无壳单页（bare）：不套顶栏与侧栏，只做组件界面本身；左右两格外壳下渲染结果相同，差异只在主题" },
+    { key: "scan",     name: "扫描入库", desc: "目录树 + 任务流水线，进度用仪器化读数表达" },
+    { key: "workshop", name: "创意工坊", desc: "左侧工具列 + 中央画布 + 右侧参数列" },
+    { key: "smart",    name: "智慧相册", desc: "人物聚类、语义检索、地点与时间四种入口" }
+  ];
+  var SHELLS = [
+    { key: "a", name: "外壳 A", sub: "舞台外框" },
+    { key: "b", name: "外壳 B", sub: "全屏沉浸" }
+  ];
+  var THEMES = ["light", "dark"];
+  var THEME_NAME = { light: "浅色", dark: "深色" };
+
+  var html = PAGES.map(function (p) {
+    var cells = SHELLS.map(function (s) {
+      /* 浅色 / 深色 两个按钮就地换 iframe 的 theme，而不是开新标签：
+         总览页的价值就是「同一屏，两个主题并排比」。 */
+      var links = THEMES.map(function (t) {
+        return '<a href="page.html?page=' + p.key + "&shell=" + s.key + "&theme=" + t + '"' +
+          ' data-page="' + p.key + '" data-shell="' + s.key + '" data-theme="' + t + '"' +
+          ' class="' + (t === "light" ? "is-on" : "") + '" target="_blank" rel="noopener">' +
+          THEME_NAME[t] + "</a>";
+      }).join("");
+
+      /* 所有页都挂真 iframe：没实现的页会在里面自己显示「本页尚未实现」占位，
+         这比外面写一行「待实现」更诚实 —— 它同时验证了外壳是好的。 */
+      var frame = '<div class="ov-frame"><iframe src="page.html?page=' + p.key + "&shell=" + s.key +
+        '&theme=light" loading="lazy" title="' + p.name + " · " + s.name + ' · 浅色"></iframe></div>';
+
+      return '<div class="ov-cell">' +
+        '<div class="ov-cell-head">' +
+          '<span class="ov-cell-name">' + s.name + "<span>" + s.sub + "</span></span>" +
+          '<span class="ov-cell-links">' + links + "</span>" +
+        "</div>" + frame +
+      "</div>";
+    }).join("");
+
+    return '<section class="ov-page">' +
+      '<div class="ov-page-head">' +
+        '<span class="ov-page-name">' + p.name + "</span>" +
+        '<span class="ov-page-key">' + p.key + "</span>" +
+        '<span class="ov-page-desc">' + p.desc + "</span>" +
+        '<span class="ov-page-key">js/pages/' + p.key + ".js</span>" +
+      "</div>" +
+      '<div class="ov-shells">' + cells + "</div>" +
+    "</section>";
+  }).join("");
+
+  document.getElementById("grid").innerHTML = html;
+
+  /* 主题按钮：就地换 iframe 的 src，并同步高亮 */
+  document.getElementById("grid").addEventListener("click", function (e) {
+    var a = e.target.closest("a[data-theme]");
+    if (!a) return;
+    e.preventDefault();
+    var cell = a.closest(".ov-cell");
+    var f = cell.querySelector("iframe");
+    var theme = a.getAttribute("data-theme");
+    f.src = "page.html?page=" + a.getAttribute("data-page") +
+      "&shell=" + a.getAttribute("data-shell") + "&theme=" + theme;
+    f.title = a.getAttribute("data-page") + " · " + a.getAttribute("data-shell") + " · " + THEME_NAME[theme];
+    cell.querySelectorAll("a[data-theme]").forEach(function (x) {
+      x.classList.toggle("is-on", x === a);
+    });
+  });
+
+  /* iframe 缩放：按容器实际宽度算 scale，窗口变化时重算。
+     用 CSS zoom 会在部分浏览器上糊，用 transform 更稳。 */
+  function fit() {
+    document.querySelectorAll(".ov-frame").forEach(function (box) {
+      var f = box.querySelector("iframe");
+      if (!f) return;
+      var s = box.clientWidth / 1440;
+      f.style.transform = "scale(" + s + ")";
+      /* 高度也跟着缩，否则 iframe 底部会露出空白 */
+      f.style.height = (box.clientHeight / s) + "px";
+    });
+  }
+  window.addEventListener("resize", fit);
+  /* iframe 是 lazy 的，尺寸要等它们各自加载完再算一次 */
+  window.addEventListener("load", fit);
+  fit();
+
+  /* 总览页自己也可以切深色（Ctrl/⌘ + D）：便于在墨黑底上看浅色稿的边界 */
+  var dark = false;
+  window.addEventListener("keydown", function (e) {
+    if (e.key.toLowerCase() === "d" && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      dark = !dark;
+      document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+    }
+  });
+})();
+</script>
+</body>
+</html>

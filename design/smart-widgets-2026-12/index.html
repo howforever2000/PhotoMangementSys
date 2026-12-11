@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>智慧相册 · 小组件优化效果图</title>
+<style>
+  :root{
+    --bg:#eef1f0; --surface:#f6f8f7; --card:#fff; --ink:#17191d; --muted:#5d676c; --faint:#8a9498;
+    --line:rgba(20,26,29,.12); --brand:#c8912f; --brand-soft:rgba(200,145,47,.14); --brand-ink:#8a5f16;
+    --lime:#82dd2d; --lime-soft:rgba(130,221,45,.14); --shadow:0 1px 2px rgba(16,20,24,.06),0 12px 32px -18px rgba(16,20,24,.3);
+  }
+  :root[data-theme="dark"]{
+    --bg:#090b0c; --surface:#121517; --card:#171b1e; --ink:#eef2f1; --muted:#a9b3b6; --faint:#7c878b;
+    --line:rgba(255,255,255,.12); --brand:#e0b25e; --brand-soft:rgba(224,178,94,.14); --brand-ink:#e0b25e;
+    --lime:#82dd2d; --lime-soft:rgba(130,221,45,.12); --shadow:0 1px 2px rgba(0,0,0,.4),0 16px 40px -20px rgba(0,0,0,.6);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--ink);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;padding:28px 36px 72px}
+  .wrap{max-width:1440px;margin:0 auto}
+  header{display:flex;align-items:flex-end;gap:16px;flex-wrap:wrap;margin-bottom:18px}
+  h1{font-size:22px;letter-spacing:-.02em}
+  .sub{color:var(--muted);font-size:12.5px;margin-top:3px}
+  .spacer{flex:1}
+  .seg{display:inline-flex;padding:3px;border-radius:9px;background:var(--card);box-shadow:inset 0 0 0 1px var(--line)}
+  .seg button{border:0;background:transparent;color:var(--muted);font:inherit;font-size:12px;padding:5px 12px;border-radius:6px;cursor:pointer}
+  .seg button.on{background:var(--brand-soft);color:var(--brand-ink);font-weight:650}
+  .note{font-size:11px;color:var(--faint);font-family:ui-monospace,Consolas,monospace}
+  .grid{display:grid;grid-template-columns:1fr;gap:22px}
+  .board{background:var(--surface);border:1px solid var(--line);border-radius:18px;overflow:hidden;box-shadow:var(--shadow)}
+  .board a{display:block;line-height:0}
+  .board img{width:100%;display:block}
+  footer{margin-top:22px;color:var(--faint);font-size:11.5px}
+  footer code{font-family:ui-monospace,Consolas,monospace;color:var(--brand-ink);background:var(--brand-soft);padding:1px 6px;border-radius:4px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>智慧相册 · 小组件优化效果图</h1>
+      <p class="sub">珍珠玻璃体系 · 13 张部件板 · 浅色 / 深色 · 每板底栏标注保留的跳转与交互</p>
+    </div>
+    <span class="spacer"></span>
+    <span class="note">1440 × 2x</span>
+    <div class="seg" role="group" aria-label="主题">
+      <button type="button" data-theme-btn="light" class="on">浅色</button>
+      <button type="button" data-theme-btn="dark">深色</button>
+    </div>
+  </header>
+
+  <div class="grid" id="grid"></div>
+
+  <footer>
+    逐板 PNG 在 <code>shots/</code>；整页长图 <code>shots/all-light.png</code> / <code>shots/all-dark.png</code>；
+    渲染源 <code>widgets.html</code>，重新导出 <code>node shot-widgets.cjs</code>。
+  </footer>
+</div>
+
+<script>
+(function () {
+  var BOARDS = [
+    ["01", "header", "组件页头 · 分区导航"],
+    ["02", "band", "数据带 · 三种分区口径"],
+    ["03", "library", "概览 · 照片库总览"],
+    ["04", "months", "概览 · 今年月度"],
+    ["05", "albums-faces", "概览 · 相册拼贴 / 人物"],
+    ["06", "place-years", "概览 · 地点 / 拍摄年份"],
+    ["07", "today-recent", "概览 · 那年今日 / 最近导入"],
+    ["08", "category-overview", "内容分类 · 工具条与分类卡"],
+    ["09", "category-detail", "内容分类 · 分类详情"],
+    ["10", "people", "人物 · 人物卡"],
+    ["11", "person-photos", "人物 · 照片页工具条"],
+    ["12", "location", "地点 · 地图 / 卡片"],
+    ["13", "location-photos", "地点 · 照片页工具条"]
+  ];
+  var theme = new URLSearchParams(location.search).get("theme") === "dark" ? "dark" : "light";
+  var grid = document.getElementById("grid");
+
+  grid.innerHTML = BOARDS.map(function (b) {
+    var src = "shots/" + b[0] + "-" + b[1] + "-" + theme + ".png";
+    return '<section class="board"><a href="' + src + '" target="_blank">' +
+      '<img loading="lazy" alt="' + b[2] + '" src="' + src + '"></a></section>';
+  }).join("");
+
+  document.documentElement.setAttribute("data-theme", theme);
+  document.querySelectorAll("[data-theme-btn]").forEach(function (btn) {
+    btn.classList.toggle("on", btn.getAttribute("data-theme-btn") === theme);
+    btn.onclick = function () {
+      theme = btn.getAttribute("data-theme-btn");
+      document.documentElement.setAttribute("data-theme", theme);
+      document.querySelectorAll("[data-theme-btn]").forEach(function (x) {
+        x.classList.toggle("on", x === btn);
+      });
+      grid.querySelectorAll("img").forEach(function (img, i) {
+        img.src = "shots/" + BOARDS[i][0] + "-" + BOARDS[i][1] + "-" + theme + ".png";
+        img.parentNode.href = img.src;
+      });
+    };
+  });
+})();
+</script>
+</body>
+</html>

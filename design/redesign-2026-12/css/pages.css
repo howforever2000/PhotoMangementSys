@@ -1,0 +1,1151 @@
+/* ============================================================
+   页面级版式：四个业务页共享的结构类
+   只放「排布」，不放颜色与控件外观 —— 控件去 components.css，材质去 materials.css。
+   约定：照片永远是主角，卡片只做容器且不做成同尺寸网格。
+   ============================================================ */
+
+.page { padding: var(--page-pad); }
+.stack { display: flex; flex-direction: column; gap: 16px; }
+.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.row-tight { display: flex; align-items: center; gap: 6px; }
+.spacer { flex: 1; }
+
+/* ── 页面头：标题 + 说明 + 右侧读数 / 动作 ───────────────────── */
+.page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px 24px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+}
+.page-head-main { min-width: 0; display: flex; flex-direction: column; }
+.page-head-side { display: flex; align-items: flex-end; gap: 14px; flex-wrap: wrap; }
+.page-title {
+  font-size: 28px;
+  font-weight: 740;
+  line-height: 1.15;
+  letter-spacing: -.03em;
+  text-wrap: balance;
+}
+.page-desc {
+  margin-top: 6px;
+  max-width: 680px;
+  font-size: 13px;
+  color: var(--ink-muted);
+  text-wrap: pretty;
+}
+.page-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.page-head .eyebrow { margin-bottom: 7px; }
+/* A 版有二级导航横带时，页头不再重复上边距 */
+.a-subtabs + .page { padding-top: 22px; }
+
+/* ── 读数带 statband：一排显示级读数，用发丝线分栏，不做卡片 ──── */
+.statband {
+  display: grid;
+  grid-template-columns: repeat(var(--band-cols, 5), minmax(0, 1fr));
+  gap: 0;
+  padding: 4px 4px 2px;
+  border-radius: var(--r-lg);
+}
+.statband .metric { padding: 10px 20px; }
+.statband .metric:first-child { padding-left: 18px; }
+.statband .metric + .metric { border-left: 1px solid var(--line-strong); }
+.statband .metric-foot { display: flex; align-items: center; gap: 6px; }
+/* 读数带右侧挂铭牌时，铭牌自己占位，不再被拉伸 */
+.statband.is-with-plate {
+  display: flex;
+  align-items: stretch;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+.statband.is-with-plate .statband-cells {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(var(--band-cols, 4), minmax(0, 1fr));
+}
+.statband.is-with-plate .spec-plate { align-self: center; }
+
+/* ── Bento：主次布局，12 栅格，卡片尺寸刻意不同 ───────────────── */
+.bento-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 16px;
+}
+.bento {
+  position: relative;
+  min-width: 0;
+  padding: 20px 22px;
+  border-radius: var(--r-xl);
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  box-shadow: var(--edge), var(--e1);
+}
+.bento > :not(.glow-layer) { position: relative; z-index: 1; }
+.bento-hero { grid-column: span 8; grid-row: span 2; display: flex; flex-direction: column; gap: 14px; overflow: hidden; }
+:root[data-theme="dark"] .bento-hero {
+  background:
+    radial-gradient(120% 90% at 0% 0%, rgba(224, 178, 94, .15), transparent 58%),
+    linear-gradient(150deg, #241f16, #1a1c1d 60%, #16191a);
+}
+.bento-side { grid-column: span 4; display: flex; flex-direction: column; justify-content: space-between; gap: 14px; min-height: 176px; }
+.bento-third { grid-column: span 4; }
+.bento-wide { grid-column: span 8; }
+.bento-narrow { grid-column: span 4; }
+.bento-half { grid-column: span 6; }
+.bento-full { grid-column: 1 / -1; }
+.bento-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.bento-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-faint);
+  white-space: nowrap;
+  padding-top: 2px;
+}
+/* 主卡：琥珀到珍珠白的渐变面（琥珀 = 主操作与焦点） */
+.bento-hero {
+  border-color: var(--glass-line);
+  background:
+    radial-gradient(120% 90% at 0% 0%, rgba(200, 145, 47, .18), transparent 58%),
+    radial-gradient(90% 80% at 100% 100%, rgba(255, 255, 255, .9), transparent 60%),
+    linear-gradient(150deg, #f8f1e2, #fbfaf6 55%, #fbfcfb);
+  box-shadow: var(--edge-strong), var(--e2);
+}
+.hero-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.hero-body { flex: 1; display: grid; grid-template-columns: minmax(200px, 250px) minmax(0, 1fr); gap: 20px; align-items: end; }
+.hero-figure { display: flex; flex-direction: column; gap: 12px; padding-bottom: 6px; }
+.hero-readouts {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+  justify-content: start;
+  gap: 4px 22px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-strong);
+}
+.hero-readouts dt { font-size: 11px; color: var(--ink-faint); }
+.hero-readouts dd { margin: 3px 0 0; font-size: 15px; font-weight: 680; font-variant-numeric: tabular-nums; }
+.hero-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* ── split：左筛选 / 右内容，两侧都可有 sticky 头部 ───────────── */
+.split {
+  display: grid;
+  grid-template-columns: 244px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+.split.is-wide-side { grid-template-columns: 300px minmax(0, 1fr); }
+.split-side {
+  position: sticky;
+  top: 0;
+  border-radius: var(--r-lg);
+  padding: 14px 10px;
+  max-height: calc(100dvh - 150px);
+  overflow-y: auto;
+}
+.split-side-head { padding: 2px 8px 10px; }
+.split-main { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+
+/* 侧栏里的分组：标题 + 若干计数行 */
+.side-group + .side-group { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.side-group-title {
+  padding: 4px 10px 8px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: .05em;
+  color: var(--ink-faint);
+}
+.side-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: var(--r-xs);
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  width: 100%;
+  text-align: left;
+  transition: background .15s ease, color .15s ease;
+}
+.side-row:hover { background: var(--hover-bg); color: var(--ink); }
+.side-row.is-active { background: var(--brand-soft); color: var(--ink); font-weight: 640; }
+.side-row .side-label { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.side-row .side-count {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-faint);
+  flex: none;
+}
+
+/* ── 工具栏：页头下方一条，搜索 + 分段 + 视图切换 ─────────────── */
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px 12px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 999px;
+}
+.toolbar .input-shell.is-search { width: 240px; }
+.toolbar .spacer { flex: 1; }
+.toolbar-label { font-size: 12px; color: var(--ink-faint); white-space: nowrap; }
+
+/* ── 照片墙 gallery-grid：主角。列宽随容器自适应，照片不被拉变形 ── */
+.gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(var(--tile, 200px), 1fr));
+  gap: 12px;
+  align-items: start;
+}
+/* 平铺模式：等比方块，最密 */
+.gallery-grid.is-tight { --tile: 148px; gap: 8px; }
+/* 拼贴模式：主次错落，第一张占 2×2 —— 照片墙不能是均质网格。
+   固定 4 列，行高交给 flex：主卡是 flex 列，照片墙 flex:1 撑满剩余高度，
+   这时 grid-auto-rows: minmax(0,1fr) 才有「确定高度」可分，
+   4 张照片正好填满 4×2（主图 2×2 + 竖图 1×2 + 两张 1×1），
+   既不会溢出被切，也不会在卡片底部留一大块空白。 */
+.gallery-grid.is-mosaic {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 10px;
+  flex: 1;
+  min-height: 320px;
+}
+.is-mosaic .tile.is-lead { grid-column: span 2; grid-row: span 2; }
+.is-mosaic .tile.is-tall { grid-row: span 2; }
+/* 拼贴格子已经给了尺寸，图靠 object-fit 填满，不再叠加 aspect-ratio */
+.is-mosaic .tile { aspect-ratio: auto; height: 100%; }
+
+/* 单张照片：容器只做圆角与裁切，不加边框不加阴影，让照片自己发光 */
+.tile {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--r-photo);
+  background: var(--groove-bg);
+  min-width: 0;
+}
+.tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.tile.is-square { aspect-ratio: 1; }
+.tile.is-portrait { aspect-ratio: 3 / 4; }
+.tile.is-wide { aspect-ratio: 16 / 10; }
+/* 悬停时压一层极淡的暗角，让角标文字可读（截图态由 .is-hover 静态展示） */
+.tile::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(to top, rgba(10, 14, 16, .58), transparent 46%);
+  opacity: 0;
+  transition: opacity .22s ease;
+}
+.tile:hover::after, .tile.is-hover::after { opacity: 1; }
+
+.tile-cap {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  color: #f4f7f6;
+  font-size: 11.5px;
+  line-height: 1.35;
+  opacity: 0;
+  transition: opacity .22s ease;
+}
+.tile:hover .tile-cap, .tile.is-hover .tile-cap { opacity: 1; }
+.tile-cap .tile-time {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, .72);
+  flex: none;
+}
+/* 常驻角标：数量、已选、识别标签。永远可见，不靠悬停 */
+.tile-badge {
+  position: absolute;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 21px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: #f2f5f4;
+  background: rgba(16, 20, 24, .56);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+.tile-badge.is-tl { left: 8px; top: 8px; }
+.tile-badge.is-tr { right: 8px; top: 8px; }
+.tile-badge.is-brand { color: var(--on-brand); background: var(--brand); }
+.tile-badge.is-lime { color: #16260a; background: var(--lime); }
+.tile-check {
+  position: absolute;
+  z-index: 2;
+  right: 8px;
+  top: 8px;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid rgba(255, 255, 255, .8);
+  background: rgba(16, 20, 24, .32);
+  color: transparent;
+}
+.tile.is-checked .tile-check { background: var(--brand); border-color: var(--brand); color: var(--on-brand); }
+.tile.is-checked { box-shadow: inset 0 0 0 2px var(--brand); }
+
+/* 相册封面卡：一张大照片 + 下方两行文字，不做「图标+标题+描述」网格 */
+.album-card { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
+.album-cover {
+  position: relative;
+  border-radius: var(--r-md);
+  overflow: hidden;
+  aspect-ratio: 4 / 3;
+  background: var(--groove-bg);
+}
+.album-cover img { width: 100%; height: 100%; object-fit: cover; }
+/* 封面底部压一层深色玻璃条：相册名与数量落在照片上，而不是照片下面 */
+.album-strip {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--r-sm);
+  color: var(--plate-ink);
+  background: rgba(14, 18, 20, .58);
+  backdrop-filter: blur(14px) saturate(1.1);
+  -webkit-backdrop-filter: blur(14px) saturate(1.1);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12);
+}
+.album-strip-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 660;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.album-strip-count {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--plate-soft);
+  flex: none;
+}
+.album-meta { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--ink-soft); }
+.album-meta .spacer { flex: 1; }
+
+/* ── 胶卷条 filmstrip：横向滚动的一排照片，用于「最近」「精选」 ──── */
+.filmstrip {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+  scroll-snap-type: x proximity;
+}
+.filmstrip > * { scroll-snap-align: start; flex: none; }
+.filmstrip .tile { width: var(--strip-w, 132px); height: var(--strip-h, 96px); }
+.filmstrip.is-tall .tile { --strip-w: 104px; --strip-h: 138px; }
+/* 胶卷条末尾的「查看全部」：与照片同高，虚线框 */
+.film-more {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: var(--strip-w, 132px);
+  height: var(--strip-h, 96px);
+  border-radius: var(--r-photo);
+  border: 1px dashed var(--line-strong);
+  color: var(--ink-soft);
+  font-size: 11.5px;
+  flex: none;
+}
+.film-more:hover { color: var(--ink); border-color: var(--brand-line); }
+
+/* ── tool-panel：创意工坊的左侧工具列 + 右侧画布 ─────────────── */
+.tool-panel {
+  display: grid;
+  grid-template-columns: 264px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.tool-list { display: flex; flex-direction: column; gap: 2px; padding: 8px; border-radius: var(--r-lg); }
+.tool-item {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  min-height: 42px;
+  padding: 7px 10px;
+  border-radius: var(--r-sm);
+  text-align: left;
+  transition: background .15s ease, color .15s ease;
+}
+.tool-item:hover { background: var(--hover-bg); }
+.tool-item.is-active { background: var(--brand-soft); }
+.tool-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--r-xs);
+  color: var(--ink-soft);
+  background: var(--hover-bg);
+  flex: none;
+}
+.tool-item.is-active .tool-ico { color: var(--brand); background: var(--brand-soft); }
+.tool-text { flex: 1; min-width: 0; }
+.tool-name { display: block; font-size: 13px; font-weight: 620; color: var(--ink); }
+.tool-sub { display: block; font-size: 11px; color: var(--ink-soft); margin-top: 1px; }
+.tool-go { color: var(--ink-faint); flex: none; }
+.tool-item.is-active .tool-go { color: var(--brand); }
+
+/* 工坊画布：预览区 + 参数列 */
+.work-bench {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 16px;
+  align-items: start;
+}
+.bench-stage {
+  position: relative;
+  border-radius: var(--r-xl);
+  overflow: hidden;
+  background: var(--groove-bg);
+  aspect-ratio: 16 / 10;
+}
+.bench-stage img { width: 100%; height: 100%; object-fit: cover; }
+/* 前后对比：中间一条竖分割线 + 两个角标 */
+.bench-split { position: absolute; inset: 0 auto 0 50%; width: 2px; background: rgba(255, 255, 255, .9); box-shadow: 0 0 0 1px rgba(0, 0, 0, .18); }
+.bench-tag { position: absolute; top: 10px; display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border-radius: 999px; font-size: 11px; font-weight: 650; color: #f2f5f4; background: rgba(14, 18, 20, .56); backdrop-filter: blur(10px); }
+.bench-tag.is-l { left: 10px; }
+.bench-tag.is-r { right: 10px; }
+
+/* 参数列：一组带读数的滑杆（静态图用 --fill 画进度，不用 input） */
+.param-list { display: flex; flex-direction: column; gap: 14px; }
+.param-row { display: flex; flex-direction: column; gap: 6px; }
+.param-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.param-name { font-size: 12px; font-weight: 600; color: var(--ink-muted); }
+.param-value {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  font-weight: 650;
+}
+.param-track { position: relative; height: 4px; border-radius: 999px; background: var(--groove-bg); }
+.param-track i { position: absolute; inset: 0 auto 0 0; width: var(--fill, 50%); border-radius: inherit; background: var(--brand); }
+.param-track b {
+  position: absolute;
+  top: 50%;
+  left: var(--fill, 50%);
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(16, 20, 24, .26), 0 0 0 1px rgba(16, 20, 24, .06);
+}
+
+/* ── 任务行 task-row：扫描 / 转码 / 导出这类带进度的长任务 ─────── */
+.task-list { display: flex; flex-direction: column; }
+.task-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 132px auto;
+  align-items: center;
+  gap: 14px;
+  padding: 13px 4px;
+  border-bottom: 1px solid var(--line);
+}
+.task-row:last-child { border-bottom: 0; }
+.task-main { min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.task-name { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 620; }
+.task-path {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-faint);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.task-progress { display: flex; flex-direction: column; gap: 5px; }
+.task-progress-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.task-pct {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+  color: var(--ink);
+}
+.task-count {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-faint);
+}
+
+/* ── 人物格 person-grid：智慧相册的人物聚类 ──────────────────── */
+.person-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: 14px;
+}
+.person { display: flex; flex-direction: column; align-items: center; gap: 8px; min-width: 0; }
+.person-face {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: var(--r-md);
+  overflow: hidden;
+  background: var(--groove-bg);
+}
+.person-face img { width: 100%; height: 100%; object-fit: cover; }
+.person-face .tile-badge { left: 6px; top: 6px; }
+.person-name { font-size: 12.5px; font-weight: 640; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.person-count {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-faint);
+  margin-top: -4px;
+}
+
+/* ── 语义标签云：检索命中的标签，字号按命中数分档 ─────────────── */
+.chip-cloud { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+.chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--input-bg);
+  font-size: 12.5px;
+  color: var(--ink);
+  white-space: nowrap;
+  transition: border-color .2s ease, background .2s ease;
+}
+.chip:hover { border-color: var(--brand-line); }
+.chip small {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-faint);
+}
+.chip.is-hot { font-size: 14px; font-weight: 660; }
+.chip.is-on { color: var(--on-brand); background: var(--brand); border-color: transparent; }
+.chip.is-on small { color: rgba(33, 24, 5, .6); }
+
+/* ── 键值行 kv-row：详情侧栏里的「属性：值」 ─────────────────── */
+.kv-rows { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 7px 14px; font-size: 12.5px; }
+.kv-rows dt { color: var(--ink-faint); white-space: nowrap; }
+.kv-rows dd { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+.kv-rows dd.is-mono { font-family: var(--font-mono); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+
+/* ── 时间轴分组：照片墙按日期分组时的日期头 ───────────────────── */
+.date-group + .date-group { margin-top: 20px; }
+.date-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 0 2px 10px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 12px;
+}
+.date-head-title { font-size: 15px; font-weight: 680; letter-spacing: -.015em; }
+.date-head-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-faint);
+}
+
+/* ── 相册管理：页内三组筛选 + 封面墙 ─────────────────────────────
+   本页的版式与别的页不同，所以类名都带 albums / wall 前缀，
+   不把通用类改成「这一页专用的样子」。
+
+   高度策略：整页撑满视口（这一页是无壳的，没有外壳给它高度），
+   封面墙吃剩余高度（而不是靠 aspect-ratio 猜行高）。
+   底部 84px 留给批量浮条 —— 浮条 fixed 在 bottom:28、高 59，
+   不预留就会盖住最后一行封面的下半截。
+
+   左栏 260 而不是 244：三组筛选里最长的一行是「全部年份 12」，
+   244 会让「全部年份」折成两行。 */
+.page-albums {
+  display: flex;
+  flex-direction: column;
+  /* 无壳页自己就是整屏：height 必须是「确定值」，封面墙的 1fr 行高才有分母。
+     用 min-height 时高度仍是不定的，1fr 会退化成「按内容撑开」，
+     墙一行能长到 600px 以上，一屏只看得见 2 行（实测踩过）。 */
+  height: 100dvh;
+  overflow: hidden;
+  padding: 0;
+  background:
+    radial-gradient(70% 46% at 50% -10%, var(--ambient-a), transparent 62%),
+    radial-gradient(48% 42% at 100% 100%, var(--ambient-b), transparent 70%),
+    var(--canvas);
+}
+/* 内容收在 1400 内并居中：无壳页没有导航轨占宽度，不限宽的话
+   封面墙一格会到 250px 以上，一屏放不下 12 册。
+   高度不够时滚动条出现在这一层（而不是整页），页头会跟着滚走。 */
+.albums-frame {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 26px 28px 104px;
+}
+.page-albums .stack { flex: 1; min-height: 0; }
+/* 页头压到最小：这一页的预算全给封面墙，墙每少一行就少看 4 册 */
+.page-albums .page-head { margin-bottom: 16px; }
+
+.split.is-albums {
+  grid-template-columns: 260px minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  align-items: stretch;
+}
+.split.is-albums .split-main { min-height: 0; }
+.split.is-albums .split-side { max-height: none; align-self: start; }
+.split-side.is-albums { padding: 12px 10px 10px; }
+.split-side.is-albums .side-group.is-foot {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.split-side.is-albums .side-group.is-foot .btn { justify-content: flex-start; color: var(--ink-soft); }
+
+/* 读数条：一条横带，四组读数（标签 / 数值 / 脚注）用发丝线隔开。
+   刻意不做卡片、也不做四个大数字：这一条的高度要留给封面墙。
+   数值和脚注同基线排，是为了让整条只占 44px 而不是 98px。 */
+.readout-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding: 0 2px;
+  border-radius: var(--r-lg);
+}
+.readout-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  padding: 11px 18px;
+  overflow: hidden;
+}
+.readout-item + .readout-item { border-left: 1px solid var(--line-strong); }
+.readout-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  white-space: nowrap;
+  flex: none;
+}
+.readout-value {
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -.028em;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+  color: var(--ink);
+  white-space: nowrap;
+  flex: none;
+}
+.readout-value small {
+  font-size: 11px;
+  font-weight: 620;
+  letter-spacing: 0;
+  margin-left: 2px;
+  color: var(--ink-soft);
+}
+.readout-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--ink-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.readout-item.is-alert .readout-value { color: var(--red-text); }
+
+/* 封面墙：5 列 × 3 行，吃满内容区剩余高度。
+   行高用 1fr 而不是 aspect-ratio：格子宽度是确定的（158px），
+   页面高度也是确定的（内容区 800px 减去页头/读数条/工具栏），
+   两者取 1fr 让「墙底边」对上「浮条上边」，不会在页面底部留一条空白带。
+
+   但 1fr 必须带下限：窄屏降到 4/3 列时行数变多，纯 1fr 会把每行压到
+   90px 以下，字幕和角标直接重叠（实测 1180px 宽时就是这样）。
+   下限 130px 让墙在放不下时改为整页滚动，而不是把格子压扁。 */
+.album-wall {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-auto-rows: minmax(130px, 1fr);
+  gap: 12px;
+  flex: 1;
+  min-height: 320px;
+}
+.album-wall .tile { aspect-ratio: auto; height: 100%; }
+/* 主格跨 2×2：靠 stretch 吃满两行两列 */
+.album-wall .wall-lead {
+  grid-column: span 2;
+  grid-row: span 2;
+  min-height: 0;
+}
+/* 主格底部是一块更实的深色玻璃：它要同时承载名称、元信息与一个动作 */
+.wall-lead-cap {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 10px;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px 13px;
+  border-radius: var(--r-sm);
+  color: var(--plate-ink);
+  background: rgba(12, 16, 18, .66);
+  backdrop-filter: blur(16px) saturate(1.1);
+  -webkit-backdrop-filter: blur(16px) saturate(1.1);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14);
+}
+.wall-lead-name {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -.015em;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.wall-lead-meta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  color: var(--plate-soft);
+  overflow: hidden;
+  white-space: nowrap;
+}
+.wall-lead-meta .mono { font-size: 11px; }
+.wall-lead-dot { width: 3px; height: 3px; border-radius: 999px; background: currentColor; opacity: .6; flex: none; }
+.wall-lead-acts { display: flex; align-items: center; gap: 8px; }
+.wall-lead-acts .btn-secondary {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+  color: var(--plate-ink);
+  background: rgba(255, 255, 255, .1);
+  border: 1px solid rgba(255, 255, 255, .16);
+  box-shadow: none;
+}
+
+/* 断点必须避开 1440 这个基准宽度：`max-width: 1440px` 会把基准屏本身
+   也降到 4 列，12 册（主格占 4 格 = 15 格）就从 3 行变 4 行，整页被顶出屏。
+   基准屏 5 列 = 3 行；只有真的更窄才降列。 */
+@media (max-width: 1399px) {
+  .album-wall { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 1180px) {
+  .album-wall { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .readout-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .readout-item:nth-child(3) { border-left: 0; }
+  .readout-item:nth-child(n + 3) { border-top: 1px solid var(--line-strong); }
+}
+
+/* ── 小工具类：只做间距与布局微调，不做外观（外观必须在组件类里） ── */
+.u-mt-8 { margin-top: 8px; }
+.u-mt-16 { margin-top: 16px; }
+.u-mt-24 { margin-top: 24px; }
+.u-grow { flex: 1; min-width: 0; }
+
+/* ── bento 内部的小版式（样板页与业务页共用） ──────────────────── */
+.bento-head.is-flush { margin-bottom: 0; }
+.ring-wrap { display: flex; align-items: center; justify-content: center; }
+.hero-readouts.is-2col { grid-template-columns: repeat(2, auto); justify-content: start; }
+
+/* 占比条列表：名称 / 轨道 / 读数三栏 */
+.dist-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 11px; }
+.dist-row { display: grid; grid-template-columns: 60px minmax(0, 1fr) auto; align-items: center; gap: 10px; font-size: 12.5px; }
+.dist-name { color: var(--ink-muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.dist-value { font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* 迷你柱状：每根柱的高度由 --h 传入 */
+.spark-bars { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; align-items: end; height: 96px; }
+.spark-bars .bar-track { height: var(--h, 40%); --fill: 100%; border-radius: 8px 8px 3px 3px; }
+.spark-bars .bar-track i { border-radius: inherit; }
+.spark-labels { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; margin-top: 8px; }
+.spark-labels span { text-align: center; font-family: var(--font-mono); font-size: 10px; color: var(--ink-faint); }
+.spark-labels span.is-peak { color: var(--leaf-text); font-weight: 700; }
+
+/* 控件展台：自适应列，每格一个 field */
+.ctrl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(268px, 1fr)); gap: 22px; }
+
+/* 材质样张：一格一种材质，只展示它自己 */
+.materials-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(178px, 1fr)); gap: 12px; }
+.material-swatch {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 104px;
+  padding: 16px;
+  border-radius: var(--r-lg);
+}
+.material-token { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .08em; color: var(--ink-faint); }
+.material-title { font-size: 13px; font-weight: 660; }
+.material-desc { font-size: 11.5px; color: var(--ink-soft); margin-top: 2px; }
+
+/* 样板页里的密度变体 */
+.gallery-grid.is-thumbs { --tile: 132px; }
+.filmstrip.is-mini { --strip-w: 88px; --strip-h: 66px; }
+
+/* 任务行右侧的速度列 */
+.task-speed { font-family: var(--font-mono); font-size: 11px; font-variant-numeric: tabular-nums; color: var(--ink-faint); white-space: nowrap; }
+
+/* 语义检索行 */
+.search-row { display: flex; align-items: center; gap: 8px; }
+.search-row .input-shell { flex: 1; min-width: 0; }
+
+/* ── 占位：本页尚未实现（后续 worker 会各自补上） ─────────────── */
+.placeholder-page {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  min-height: calc(100dvh - 200px);
+  margin: 20px;
+  padding: 40px;
+  border-radius: var(--r-xl);
+  border: 2px dashed var(--brand-line);
+  background: var(--brand-soft);
+  text-align: center;
+}
+.placeholder-title { font-size: 22px; font-weight: 720; letter-spacing: -.02em; }
+.placeholder-desc { font-size: 13px; color: var(--ink-muted); max-width: 520px; line-height: 1.7; }
+.placeholder-code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 8px 14px;
+  border-radius: var(--r-sm);
+  background: var(--plate-bg);
+  color: var(--plate-ink);
+}
+
+/* ── 窄屏 ───────────────────────────────────────────────────── */
+@media (max-width: 1280px) {
+  .bento-hero { grid-column: 1 / -1; grid-row: auto; }
+  .bento-side, .bento-third, .bento-narrow { grid-column: span 6; }
+  .bento-wide, .bento-half { grid-column: 1 / -1; }
+  .work-bench { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 1080px) {
+  .split, .split.is-wide-side { grid-template-columns: minmax(0, 1fr); }
+  .split-side { position: static; max-height: 300px; }
+  .tool-panel { grid-template-columns: minmax(0, 1fr); }
+  .statband { --band-cols: 3; }
+}
+@media (max-width: 760px) {
+  .page-title { font-size: 22px; }
+  .bento-grid { gap: 12px; }
+  .bento { padding: 16px; border-radius: var(--r-lg); }
+  .bento-side, .bento-third { grid-column: 1 / -1; }
+  .hero-body { grid-template-columns: minmax(0, 1fr); }
+  .statband { --band-cols: 2; }
+  .task-row { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+}
+
+/* ── 扫描入库：页内筛选 + 流水线 + 待扫描清单 ─────────────────────
+   这一页的高度预算极紧（1440×900 扣掉外壳只剩约 800px，再扣页头与读数条
+   只剩 560 左右给「流水线 + 清单」两块）。所以：
+     · 卡片内外距统一压到 16/18（通用 .bento 是 20/22）
+     · 任务行与目录行的行高都按「一屏能同时看见流水线和主操作」定
+     · 装不下时整页滚（外壳 .content 是滚动容器），绝不把主操作裁到屏幕外
+
+   左栏 260 与相册管理页同一宽度：两页的筛选是三组同名同序的行，
+   宽度不一致会让同一个「全部年份 12」在两页之间跳字。 */
+.split.is-scan {
+  grid-template-columns: 260px minmax(0, 1fr);
+  align-items: start;
+}
+.split-side.is-scan { padding: 12px 10px 10px; }
+.split-side.is-scan .side-group.is-foot {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.split-side.is-scan .side-group.is-foot .btn { justify-content: flex-start; color: var(--ink-soft); }
+/* 筛选与任务的关系必须写清楚：否则用户会以为换筛选会把正在跑的任务弄丢 */
+.scan-side-note {
+  padding: 10px 10px 2px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--ink-faint);
+}
+
+/* ── 页面高度链：确定值 → 1fr 才有分母 ────────────────────────────
+   外壳 A 的可滚动区是 .workspace > .content，外壳 B 是 .b-content。
+   .page-scan 必须把自己的高度锁在父级可视区内，否则「清单占剩余高度」
+   退化成「按内容撑开」，清单一多就把底部主操作推到屏外（实测溢出 160px）。
+
+   外层滚动开关可以留着：内容真的放不下时还能滚；
+   但正常 1440×900 下应当无溢出。 */
+.content > .page-scan,
+.b-content > .page-scan {
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
+.page-scan .stack { flex: 1; min-height: 0; }
+/* split 是倒数第二层，也要把高度传下去。
+   ⚠ align-items 必须是 stretch：通用 .split 写的是 start，
+   那就是「每项按自己内容高」，右栏会顶到 896px、清单被整个推到屏幕外
+   （实测溢出 276px）。stretch 之后两项都吃满 grid 行高。 */
+.page-scan .split.is-scan {
+  flex: 1;
+  min-height: 0;
+  align-items: stretch;
+}
+.page-scan .split-main {
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+/* 上排不压缩也不拉伸：它的高度就是五条任务的自然高（主角就是要被看全） */
+.page-scan .bento-grid.is-scan-top {
+  flex: none;
+  grid-auto-rows: min-content;
+}
+/* 下排：清单吃剩余高度。flex:1 + min-height:0 缺一不可
+   （只写 flex:1 时子项默认 min-height:auto，会被内容顶开）。 */
+.page-scan .pending-card {
+  flex: 1;
+  min-height: 140px;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  overflow: hidden;
+}
+.page-scan .pending-card > .bento-head { flex: none; }
+.page-scan .pending-card > .dir-foot { flex: none; }
+/* 列表是唯一的滚动层：表头与一脚都固定，只有行会滚 */
+.page-scan .dir-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+/* 左栏不出视口：它比右栏矮，且筛选越少越不用滚。
+   align-self 用 stretch 会把三组筛选拉变形，所以单独盖回 start。 */
+.split-side.is-scan { max-height: 100%; align-self: start; }
+
+.page-scan .stack { gap: 14px; }
+.page-scan .page-head { margin-bottom: 16px; }
+.page-scan .bento { padding: 16px 18px; }
+.page-scan .bento-head { margin-bottom: 12px; }
+/* 清单区卡片头：一行说完「这是什么 + 多少个 + 搜索」，不做双层板块标题 */
+.page-scan .bento-head.is-compact {
+  align-items: center;
+  margin-bottom: 8px;
+  gap: 10px;
+  flex-wrap: nowrap;
+  min-height: 22px;
+}
+.page-scan .bento-head.is-compact .section-mark-title { font-size: 14px; }
+/* 卡片头内的两组内容都不允许换行：一换行头部就从 22px 变成 99px，
+   直接吃掉清单的一整行（实测）。`min-width:0` 让长文字去 ellipsis。 */
+.page-scan .bento-head.is-compact .row-tight { flex-wrap: nowrap; min-width: 0; }
+.page-scan .bento-head.is-compact .bento-meta { overflow: hidden; text-overflow: ellipsis; }
+/* 搜索框在小区域里降一档高度，否则比行高还高 */
+.page-scan .input-shell.is-search.is-sm { height: 28px; width: 220px; }
+.page-scan .input-shell.is-search.is-sm input { font-size: 12px; }
+
+/* 阶段尺：它是流水线卡片的表头，不是独立控件，所以只借 .ruler 的刻度，
+   上下各留一点呼吸即可（26px 高由 .ruler 自己给）。 */
+.stage-strip { margin: 0 0 10px; }
+
+/* 任务行：比通用 .task-row 收紧一档。
+   五条任务 + 阶段尺 + 卡片头，必须落在约 360px 内，否则一屏看不见清单。 */
+.page-scan .task-row {
+  grid-template-columns: minmax(0, 1fr) 118px auto;
+  gap: 12px;
+  padding: 7px 4px;
+}
+.page-scan .task-name {
+  font-size: 12.5px;
+  gap: 7px;
+  flex-wrap: nowrap;
+  min-width: 0;
+  min-height: 22px;
+}
+/* 目录名比状态标签长得多：让它自己拿 ellipsis，标签不被挤到下一行。
+   这就是「一行 209px」的成因——名字先把标签顶下去了，标签又各自换行。 */
+.page-scan .task-title {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.page-scan .task-name > .tag { flex: none; }
+.page-scan .task-path { font-size: 10.5px; }
+.page-scan .task-progress { gap: 3px; }
+/* 质量卡的读数块与重复清理块之间不要额外空档：卡片只有 4 栏宽、高度又得跟
+   流水线对齐，任何多余间距都会从清单那里抢走一行。 */
+.page-scan .quality-card > .side-group { margin-top: 10px; padding-top: 8px; }
+.page-scan .quality-card .row { gap: 10px; }
+.page-scan .quality-card .metric { gap: 4px; }
+
+/* ── 待扫描清单：勾选 → 选扫描内容 → 开始，一条竖线走完 ──────────
+   每行七列：勾选 / 目录 / 年份 / 张数 / 状态 / 本批待扫 / 箭头。
+   列宽固定，行与表头共用同一份模板，读数才能上下对齐。 */
+.dir-list { display: flex; flex-direction: column; }
+.dir-head,
+.dir-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) 64px 66px 92px 84px 16px;
+  align-items: center;
+  gap: 12px;
+}
+.dir-head {
+  padding: 0 4px 7px;
+  border-bottom: 1px solid var(--line);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  color: var(--ink-faint);
+}
+.dir-row {
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--line);
+  transition: background .15s ease;
+}
+.dir-row:hover { background: var(--hover-bg); }
+.dir-row.is-on { background: var(--brand-soft); }
+.dir-main { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.dir-name {
+  font-size: 12.5px;
+  font-weight: 620;
+  color: var(--ink);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.dir-path {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-faint);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.dir-year {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-soft);
+}
+.dir-count {
+  font-size: 12px;
+  font-weight: 620;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  text-align: right;
+}
+.dir-tag { justify-self: start; }
+.dir-todo {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-soft);
+  text-align: right;
+}
+/* 「本批待扫」在未入库目录上一律用琥珀：它是这一页要动的那一堆 */
+.dir-todo.is-alert { color: var(--brand); }
+.dir-go { color: var(--ink-faint); display: inline-flex; justify-content: flex-end; }
+
+/* 清单一脚：已选读数 + 扫描内容 + 主操作。主操作在最右，靠右读完动作闭合。 */
+.dir-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 12px;
+  flex-wrap: wrap;
+}
+.dir-foot-read { font-size: 11.5px; color: var(--ink-soft); }
+.dir-foot-read b { color: var(--ink); font-weight: 660; font-variant-numeric: tabular-nums; }
+
+/* 本批扫描内容：四类腿的开关态。做成只读胶囊而不是真复选框 ——
+   效果图不接交互，但状态必须可见（四类全开是默认口径）。 */
+.scan-kinds { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.scan-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--ink-soft);
+  border: 1px solid var(--line-strong);
+  background: var(--input-bg);
+}
+.scan-kind.is-on {
+  color: var(--leaf-text);
+  border-color: rgba(130, 221, 45, .38);
+  background: var(--lime-soft);
+}
+
+@media (max-width: 1280px) {
+  .page-scan .bento-wide,
+  .page-scan .bento-narrow { grid-column: 1 / -1; }
+}
+@media (max-width: 1080px) {
+  .split.is-scan { grid-template-columns: minmax(0, 1fr); }
+  .split-side.is-scan { position: static; max-height: none; }
+}
+@media (max-width: 860px) {
+  .dir-head { display: none; }
+  .dir-row {
+    grid-template-columns: 18px minmax(0, 1fr) auto;
+    row-gap: 4px;
+  }
+  .dir-year, .dir-count, .dir-tag, .dir-todo, .dir-go { display: none; }
+}

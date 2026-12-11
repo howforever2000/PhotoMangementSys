@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>栖影 · 单页渲染</title>
+<!--
+  单页渲染器：?page=albums&shell=a&theme=light
+  为什么单独一个文件：截图脚本要能独立打开一整屏，不必背总览页的 iframe 开销；
+  四个业务页 worker 只需要新增 js/pages/<page>.js，不用改这个文件。
+
+  无壳模式（PAGE_META[key].bare = true）：主页在真实产品里是独立路由
+  （src/router/index.ts 的 { path: "/home", component: Home }），不套 AppShell。
+  这类页面直接把 body 塞进 #root，不经过 renderShell —— 否则侧栏的四个入口
+  会和页内的四张卡重复出现两遍。
+-->
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/base.css">
+<link rel="stylesheet" href="css/materials.css">
+<link rel="stylesheet" href="css/components.css">
+<link rel="stylesheet" href="css/pages.css">
+<!-- 两个外壳样式都加载：同一份 DOM 靠类名前缀区分，切 ?shell= 不需要换文件 -->
+<link rel="stylesheet" href="css/shell-a.css">
+<link rel="stylesheet" href="css/shell-b.css">
+</head>
+<body>
+<div id="root"></div>
+
+<!-- 基础设施先就位：图标 → 数据 → 外壳。三者都是普通 script，file:// 下没有 CORS 问题 -->
+<script src="js/icons.js"></script>
+<script src="js/data.js"></script>
+<script src="js/shell.js"></script>
+
+<script>
+(function () {
+  "use strict";
+
+  var q = new URLSearchParams(location.search);
+  var pageKey = q.get("page") || "demo";
+  var variant = q.get("shell") === "b" ? "b" : "a";
+  var theme = q.get("theme") === "dark" ? "dark" : "light";
+
+  /* 主题写在 <html> 上：令牌靠 :root[data-theme="dark"] 切换，不加额外类 */
+  document.documentElement.setAttribute("data-theme", theme);
+  document.title = "栖影 · " + pageKey + " · 外壳" + variant.toUpperCase();
+
+  function render() {
+    var registry = window.PAGES || {};
+    var renderPage = registry[pageKey];
+
+    /* 页面可选地在 window.PAGE_META 里挂标题 / 面包屑 / 二级导航，外壳负责排版。
+       没声明时外壳退回默认标题，业务页不必非得写这一块。 */
+    var meta = (window.PAGE_META && window.PAGE_META[pageKey]) || {};
+    /* demo 是组件样板页，不属于任何业务模块；导航收窄成四个模块后
+       它没有对应的高亮项，这里默认高亮「相册管理」，让截图里的导航不是全灰。 */
+    var active = meta.active || (pageKey === "demo" ? "albums" : pageKey);
+
+    var body = typeof renderPage === "function" ? renderPage({
+      page: pageKey,
+      variant: variant,
+      theme: theme,
+      active: active,
+      meta: meta
+    }) : null;
+
+    /* bare：页面自己就是整屏（主页是独立路由，产品里没有侧栏与顶栏），
+       直接落进 #root。非 bare 的四个业务页照旧交给外壳排版。 */
+    document.getElementById("root").innerHTML = meta.bare
+      ? (body || "")
+      : window.renderShell({
+          variant: variant,
+          theme: theme,
+          active: active,
+          pageKey: pageKey,
+          title: meta.title || "",
+          meta: meta.meta || "",
+          tabs: meta.tabs || null,
+          page: body
+        });
+
+    /* 无壳页没有「外壳 A/B」这回事，标题里不该出现它 */
+    if (meta.bare) {
+      document.title = "栖影 · " + (meta.title || pageKey) + " · " + pageKey;
+    }
+
+    /* 截图脚本用这个标记判断「本页到底实现了没有」，避免靠猜 */
+    window.__PAGE_READY__ = {
+      page: pageKey,
+      implemented: typeof renderPage === "function",
+      shell: variant,
+      theme: theme
+    };
+  }
+
+  /* 只加载当前页的脚本：四个业务页可能还没写，
+     预加载不存在的文件会在 file:// 下留一条资源 404，干扰截图时的控制台巡检。 */
+  var s = document.createElement("script");
+  s.src = "js/pages/" + pageKey + ".js";
+  s.onload = render;
+  /* 文件不存在也照常渲染 —— 外壳会给出显眼的「本页尚未实现」占位 */
+  s.onerror = render;
+  document.head.appendChild(s);
+})();
+</script>
+</body>
+</html>
