@@ -1034,13 +1034,34 @@ const BUILTIN_SOURCES: [&str; 2] = [
     "https://aifasthub.com/models/{repo}/resolve/main/{path}",
 ];
 
-/// GitHub Release 资产的加速前缀（按实测吞吐从快到慢排列，2026-11-19 本机）
+/// GitHub Release 资产的加速前缀（按实测吞吐从快到慢排列）
 ///
 /// 只有 `github.com` / `objects.githubusercontent.com` 的直链才套用；
 /// ModelScope 等其它绝对 URL 原样返回（它们本身就是国内直连快源）。
-const GITHUB_MIRRORS: [&str; 2] = [
+///
+/// 2026-12-11 复测（本机，Range 1 字节，两个真实资产各测一遍）：
+///   ghfast.top               206 / 0.8~1.9s   两资产全通
+///   gh-proxy.com             206 / 1.2~4.2s   两资产全通
+///   ghfile.geekertao.top     206 / 1.5s       两资产全通  ← 本次新增第三源
+///   ghproxy.net              206 / 7.6~8.4s   太慢，不采用
+///   gh.ddlc.top, ghproxy.cxkpro.top  429 限流，不采用
+///   ghproxy.site             200 但返回 HTML（不代理），不采用
+///   gh.llkk.cc, gh.zwy.one   连接超时，不采用
+///   gh.h233.eu.org           403，不采用
+///
+/// 为什么要有第三个：镜像站是第三方公益服务，随时可能限流/下线；同时
+/// 实测 GitHub 直连在国内对 facefusion 这类资产**直接连不上**
+/// （`UND_ERR_CONNECT_TIMEOUT` / 15s 无响应），所谓「直连兜底」在这些
+/// 文件上并不成立 —— 多一个镜像才是真实冗余。分段并行按段轮转分源
+/// （`plan_segments` 用 `urls[i % urls.len()]`），源越多，单点被限流的
+/// 影响面越小。
+///
+/// 排序仍是「实测快 → 慢」：分段路径只改轮转顺序不影响谁先答；
+/// 单流兜底路径取 `order[0]`／`order[1]` 两路竞速，前两个源即快源。
+const GITHUB_MIRRORS: [&str; 3] = [
     "https://ghfast.top/",
     "https://gh-proxy.com/",
+    "https://ghfile.geekertao.top/",
 ];
 
 /// 把 GitHub 绝对直链展开成「加速镜像优先 + 直连兜底」的候选列表。
