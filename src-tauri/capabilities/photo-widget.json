@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "photo-widget",
+  "description": "原图查看小组件（右键菜单「用栖影查看原图」）：仅看图 + 关闭，与主窗口能力隔离",
+  "windows": ["photo-widget"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-close"
+  ]
+}

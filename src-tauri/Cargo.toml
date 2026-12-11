@@ -17,6 +17,17 @@ edition = "2021"
 name = "photo_management_sys_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# 打包/发布必开：让 tauri 走内嵌资源协议（frontendDist）而不是 devUrl。
+#
+# 少了这一条，`cargo build --release` 会**静默**产出一个 dev 模式的可执行文件：
+# tauri 的 build.rs 用「有没有 custom-protocol」判定 dev（tauri-2.11.5 build.rs L256-257），
+# 于是 WebView 去加载 http://localhost:1420 —— 没开 vite 时窗口一片空白 / ERR_CONNECTION_REFUSED，
+# 看起来像「窗口没建出来」，实际是加载了不存在的开发服务器。实测踩过。
+#
+# `npx tauri build` 会自动带上它；手敲 cargo 时需显式 `--features custom-protocol`。
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -31,6 +42,14 @@ windows = { version = "0.61", features = [
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
     "Win32_UI_Shell",
+    # FEAT-250：资源管理器右键菜单 + 单实例转发（注册表 / 互斥量 / 命名管道）。
+    # 均为已有依赖的 feature，不新增 crate，打包体积不增。
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
 ] }
 
 [dependencies]

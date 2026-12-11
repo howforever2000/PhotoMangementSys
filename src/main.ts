@@ -20,6 +20,7 @@ import "./assets/pearl-glass.css";
  *   - "dev-logs" → 开发者视角 · 实时日志（LogWindowApp）
  *   - "dev-data" → 开发者视角 · 数据与路径（DataWindowApp）
  *   - "dev-resources" → 开发者视角 · 资源使用情况（ResourceWindowApp，FEAT-178）
+ *   - "photo-widget" → 原图查看小组件（PhotoWidgetApp，FEAT-250）
  * 副窗口只挂各自组件 + pinia（主题 store 初始化需要），不装 router
  * ——避开登录守卫把副窗口重定向到 /login。
  */
@@ -33,6 +34,9 @@ const winLabel = (() => {
 const isLogWindow = winLabel === "dev-logs";
 const isDataWindow = winLabel === "dev-data";
 const isResourceWindow = winLabel === "dev-resources";
+/* FEAT-250：右键菜单拉起的原图小窗。与主窗口共用 index.html，靠 label 分流；
+   不挂 router / 不初始化数据库相关 store —— 它只显示一张照片。 */
+const isPhotoWidget = winLabel === "photo-widget";
 const isDevWindow = isLogWindow || isDataWindow || isResourceWindow;
 
 /**
@@ -48,7 +52,9 @@ function showFatal(msg: string) {
       ? "数据与路径窗口"
       : isResourceWindow
         ? "资源使用情况窗口"
-        : "主窗口";
+        : isPhotoWidget
+          ? "原图查看窗口"
+          : "主窗口";
   const prefix = isDevWindow ? "[开发者视角] " : "";
   el.innerHTML = "";
   const box = document.createElement("pre");
@@ -63,7 +69,7 @@ let bootError = "";
 /** 根组件是否已挂载成功（挂载成功后再出错不再覆盖界面，避免误伤正常业务） */
 let mounted = false;
 
-if (isDevWindow) {
+if (isDevWindow || isPhotoWidget) {
   window.addEventListener("error", (e) => showFatal(`${e.message}\n@ ${e.filename}:${e.lineno}`));
   window.addEventListener("unhandledrejection", (e) => showFatal(String(e.reason)));
   // 副窗口固定深色：主题 store 只在主窗口把 theme-dark 挂到 body，
@@ -128,6 +134,13 @@ async function bootstrap() {
     } else if (isResourceWindow) {
       const { default: ResourceWindowApp } = await import("./dev/ResourceWindowApp.vue");
       const app = createApp(ResourceWindowApp);
+      app.use(createPinia());
+      app.mount("#app");
+    } else if (isPhotoWidget) {
+      /* FEAT-250：原图查看小组件。仍装 pinia —— PhotoLightbox 内部会建 store；
+         但不装 router（它没有路由，也不该被登录守卫接管）。 */
+      const { default: PhotoWidgetApp } = await import("./components/PhotoWidgetApp.vue");
+      const app = createApp(PhotoWidgetApp);
       app.use(createPinia());
       app.mount("#app");
     } else {

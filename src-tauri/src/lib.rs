@@ -83,6 +83,9 @@ mod vcr_settings;
 mod sys_monitor;
 // BUG-2026-1119-001：子进程统一无窗口口径（发布版弹控制台窗口的根因）
 mod proc_cmd;
+// FEAT-250：资源管理器右键「用栖影查看原图」→ 独立原图小窗（菜单注册 + 单实例转发）
+mod context_menu;
+mod image_viewer;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -311,7 +314,10 @@ fn ensure_dir_writable(dir: &Path) -> std::io::Result<()> {
 /// 为什么留这个开关：受限环境（沙箱 / 只读用户目录 / 便携部署 / 排障）下
 /// app_data_dir 可能写不进去，而库本身是好的。给一个显式入口，
 /// 就能在不改系统权限的前提下把数据挪到可写目录。默认行为完全不变。
-fn resolve_data_dir(app: &tauri::AppHandle) -> PathBuf {
+///
+/// FEAT-250：原图小窗也用这个函数 —— 它只需要一个能落日志的目录，
+/// 不做可写性探测（探测失败会 `exit`，看图进程不该因为目录问题直接退出）。
+pub(crate) fn resolve_data_dir(app: &tauri::AppHandle) -> PathBuf {
     if let Some(raw) = std::env::var_os("PMS_DATA_DIR") {
         let p = PathBuf::from(raw);
         if !p.as_os_str().is_empty() {
@@ -348,10 +354,45 @@ fn fatal_data_dir(dir: &Path, err: &std::io::Error) -> ! {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    /* FEAT-250：先判角色，再决定要不要把整个应用建起来。
+       「把请求转给已有实例」这条分支必须在这里就退出 —— 见 image_viewer.rs 模块头
+       关于 kill_our_orphans 的说明：转发进程若走到 tauri::run()，退出时会把主实例
+       正在用的识别服务一起杀掉。 */
+    let viewer_path = match image_viewer::acquire_launch() {
+        image_viewer::Launch::Main => None,
+        image_viewer::Launch::Viewer(path) => Some(path),
+        image_viewer::Launch::Forwarded => std::process::exit(0),
+    };
+
+    let mut context = tauri::generate_context!();
+    let is_viewer = viewer_path.is_some();
+    if let Some(path) = viewer_path.clone() {
+        /* 看图进程不要主窗口：把配置里的那扇窗口改写成小组件的形态，
+           Tauri 的启动建窗循环（tauri-2.11.5 src/app.rs L2524-2526）就会替我们建出来。
+           主程序完全不受影响 —— 配置本身保持原样。
+
+           待打开路径**必须在这里就记下**：那扇窗口是在 `setup` 之前建的
+           （Tauri 先跑建窗循环、再调用户的 setup），WebView 一加载完就可能调
+           `photo_widget_take_path`。放到 setup 里记，会跟前端抢时序 ——
+           抢输了就是「窗口开了但一直转圈」。 */
+        image_viewer::prepare_viewer_window(context.config_mut());
+        image_viewer::set_pending_path(&path);
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
+        .setup(move |app| {
+            // 跨进程请求的接收端：先挂 AppHandle（启动期排队的请求会被补投），
+            // 再开监听管道。两者都必须早于任何建窗/长任务。
+            image_viewer::attach_app(app.handle().clone());
+            if let Some(path) = viewer_path.clone() {
+                image_viewer::start_viewer_server();
+                image_viewer::run_viewer_mode(app, path)?;
+                return Ok(());
+            }
+            image_viewer::start_main_servers();
+
             // 数据库文件存放于 Tauri 的 app_data_dir
             // Windows: %APPDATA%/com.photomanagementsys.app/photos.db
             let data_dir = resolve_data_dir(app.handle());
@@ -392,6 +433,8 @@ pub fn run() {
             logger::log_info(&format!("旧路径修复: {path_note}"));
             // panic 落盘：任何线程崩溃（含白屏类 WebView 异常之外的原生崩溃）都可在日志追溯
             logger::install_panic_hook();
+            // FEAT-250：注册资源管理器右键菜单（幂等；失败只记日志，绝不阻断启动）
+            context_menu::ensure_context_menu();
             logger::log_info(&format!(
                 "==== APP START v{} pid={} data_dir={} ====",
                 env!("CARGO_PKG_VERSION"),
@@ -780,12 +823,22 @@ pub fn run() {
             ai_cancel_job,
             ai_preview,
             local_models_status,
+            // FEAT-250：原图查看小组件取「待打开的照片」（取一次即清）
+            image_viewer::photo_widget_take_path,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
-        .run(|app, event| {
+        .run(move |app, event| {
             // FEAT-153：点叉/正常退出时终止 Python 服务，不再残留后台占资源
             if let tauri::RunEvent::Exit = event {
+                /* FEAT-250：看图进程**绝不能**跑这段清理。
+                   `shutdown_on_exit` 会读 app_data_dir 里的实例文件，找到的可能是
+                   **主程序正在用的**识别服务，然后 graceful /shutdown + taskkill ——
+                   关掉一个小看图窗，主程序的 AI 功能就哑了。 */
+                if is_viewer {
+                    logger::log_info("==== VIEWER EXIT ====");
+                    return;
+                }
                 vision::shutdown_on_exit(app);
                 ai_service::shutdown();
             }

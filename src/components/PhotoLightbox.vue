@@ -46,6 +46,18 @@ const props = defineProps<{
   archived?: boolean;
   /** FEAT-095：当前照片是否已隐藏 */
   hidden?: boolean;
+  /**
+   * FEAT-250：极简看图模式（资源管理器右键拉起的原图小窗）
+   *
+   * 只留「看图」本身：缩放/平移、上一张/下一张、Esc 关闭。**刻意去掉**信息栏、
+   * 评分/标签/工坊/归档/隐藏/删除、8 向拖边缩放与标题栏拖动。
+   *
+   * 不只是「隐藏按钮」—— 那些能力背后的调用链在小窗里根本没有立足点：
+   * `usePhotoActions` 要 router（小窗没装 router）、`backfill_photo_exif` 与
+   * `ensure_photo_scanned` 要登录会话与数据库（小窗刻意不打开库）。留着按钮就是
+   * 留一堆点了报错的入口，所以从根上不接这些逻辑。
+   */
+  minimal?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -68,8 +80,15 @@ const imgLoading = ref(true);
  * 故保留折叠能力（点标题右侧箭头）。默认展开 —— 需求明确要求信息页要有拍摄时间与地点。
  */
 const metaCollapsed = ref(false);
-/** FEAT-064 / FEAT-150 / FEAT-187：工具按钮送创意工坊（编排集中在 usePhotoActions） */
-const photoActions = usePhotoActions();
+/** FEAT-250：极简模式（原图小窗）。见 props.minimal 的注释 */
+const minimal = computed(() => props.minimal === true);
+/**
+ * FEAT-064 / FEAT-150 / FEAT-187：工具按钮送创意工坊（编排集中在 usePhotoActions）
+ *
+ * FEAT-250：小窗**不接**这套编排 —— `usePhotoActions` 内部要 router（小窗刻意没装
+ * router，免得被登录守卫接管），留着就是一个点了必炸的入口。非小窗行为完全不变。
+ */
+const photoActions = minimal.value ? null : usePhotoActions();
 
 /* ---- 缩放/平移（原图查看，FEAT-181 起与工作台共用 useImageZoom）---- */
 const overlayEl = ref<HTMLElement | null>(null);
@@ -145,11 +164,12 @@ function onKey(e: KeyboardEvent) {
   else if (e.key === "F11") {
     // FEAT-096（R4a）：F11 全屏 / 还原（preventDefault 拦掉浏览器自身全屏，避免全屏后丢失窗口边框）
     e.preventDefault();
-    rs.toggleFullscreen();
+    // FEAT-250：小窗的尺寸由系统窗口决定（原生标题栏 + 拖边），没有内嵌"伪窗口"可全屏
+    if (!minimal.value) rs.toggleFullscreen();
   }
   else if (e.key >= "1" && e.key <= "5") {
-    // FEAT-050：数字键 1-5 快捷打星
-    void setRating(Number(e.key));
+    // FEAT-050：数字键 1-5 快捷打星（小窗不写数据库，见 minimal 说明）
+    if (!minimal.value) void setRating(Number(e.key));
   }
   else if (e.key === "ArrowLeft") prev();
   else if (e.key === "ArrowRight") next();
@@ -278,6 +298,9 @@ watch([photoInfo, histCanvas], () => nextTick(drawHistogram), { deep: false });
 watch(
   () => photo.value.path,
   (p) => {
+    // FEAT-250：小窗只负责「显示这张图」。信息面板 / 评分标签 / EXIF 补全 / AI 扫描
+    // 全都依赖数据库与登录会话，而小窗刻意不打开库、也没有会话 —— 跑了只会刷错误日志。
+    if (minimal.value) return;
     void loadPhotoInfo(p);
     void loadUserMeta(p);
     // FEAT-096：先补 EXIF（纯本地、快、拿得到时间地点 + album_id），
@@ -464,6 +487,8 @@ async function saveTags(next: string[]) {
  */
 function initForCurrentPhoto() {
   const p = photo.value.path;
+  // FEAT-250：小窗不查库、不补 EXIF、不跑 AI（见 props.minimal 说明）
+  if (minimal.value) return;
   void loadPhotoInfo(p);
   void loadUserMeta(p);
   // FEAT-096：EXIF 补全 → AI 扫描（顺序同上）
@@ -576,7 +601,7 @@ function openInWorkshop() {
   const path = photo.value?.path;
   if (!path) return;
   emit("close"); // 先收起灯箱，避免返回时残留遮罩状态
-  photoActions.openInWorkshop([path], "compress");
+  photoActions?.openInWorkshop([path], "compress");
 }
 
 /*
@@ -595,7 +620,8 @@ void initForCurrentPhoto();
   <div
     ref="overlayEl"
     class="lb-overlay"
-    @click.self="emit('close')"
+    :class="{ 'lb-overlay--minimal': minimal }"
+    @click.self="!minimal && emit('close')"
     @touchstart="onTouchStart"
     @touchend="onTouchEnd"
   >
@@ -611,11 +637,11 @@ void initForCurrentPhoto();
     -->
     <div
       class="lb-layout"
-      :class="{ 'meta-collapsed': metaCollapsed, 'lb-fullscreen': rs.fullscreen.value, 'lb-dragging': rs.dragging.value }"
-      :style="rs.sizeStyle.value"
+      :class="{ 'meta-collapsed': metaCollapsed, 'lb-fullscreen': rs.fullscreen.value, 'lb-dragging': rs.dragging.value, 'lb-minimal': minimal }"
+      :style="minimal ? undefined : rs.sizeStyle.value"
     >
-      <!-- 8 向把手（全屏时无可拖的边） -->
-      <template v-if="!rs.fullscreen.value">
+      <!-- 8 向把手（全屏时无可拖的边；FEAT-250 小窗由系统窗口负责缩放） -->
+      <template v-if="!rs.fullscreen.value && !minimal">
         <span
           v-for="h in RESIZE_HANDLES"
           :key="h"
@@ -630,6 +656,7 @@ void initForCurrentPhoto();
 
       <!-- ── 标题栏 ─────────────────────────────────────── -->
       <div
+        v-if="!minimal"
         class="lb-titlebar"
         @pointerdown="rs.titleDown"
         @pointermove="rs.onPointerMove"
@@ -725,7 +752,8 @@ void initForCurrentPhoto();
         </div>
 
         <!-- 信息栏：按「何时 → 何地 → 怎么拍的 → AI 认出了什么 → 文件本身」排序 -->
-        <aside v-if="!metaCollapsed" class="lb-meta">
+        <!-- FEAT-250：小窗不显示信息栏（内容全部来自数据库，小窗没有库） -->
+        <aside v-if="!minimal && !metaCollapsed" class="lb-meta">
           <!-- 何时 -->
           <div class="lb-date">
             <template v-if="meta?.shoot_time">
@@ -839,7 +867,8 @@ void initForCurrentPhoto();
       </div>
 
       <!-- ── 操作栏（流内独立一行，不压照片）─────────────── -->
-      <div class="lb-dock" @click.stop>
+      <!-- FEAT-250：小窗没有评分 / 标签 / 工坊 / 归档 / 删除的立足点（要库、要会话、要路由） -->
+      <div v-if="!minimal" class="lb-dock" @click.stop>
         <div class="lb-stars" title="点击打星，同星再点清除（快捷键 1-5）">
           <button
             v-for="n in 5"
@@ -906,7 +935,7 @@ void initForCurrentPhoto();
       </div>
 
       <!-- 标签编辑面板（浮在操作栏上方，仍在窗口内） -->
-      <div v-if="tagPanelOpen" class="lb-tag-panel" @click.stop>
+      <div v-if="!minimal && tagPanelOpen" class="lb-tag-panel" @click.stop>
         <div v-if="tags.length" class="lb-tag-list">
           <span v-for="t in tags" :key="t" class="lb-tag">
             {{ t }}
@@ -1527,4 +1556,27 @@ void initForCurrentPhoto();
 .lb-layout .rzd-grip-sw { bottom: 0; left: 0; cursor: nesw-resize; }
 .lb-layout .rzd-grip-nw { top: 0; left: 0; cursor: nwse-resize; }
 .lb-layout .rzd-grip-se { bottom: 0; right: 0; cursor: nwse-resize; }
+
+/* ── FEAT-250：极简看图模式（资源管理器右键拉起的小窗）────────────
+ * 系统窗口本身就是「框」（原生标题栏 + 拖边缩放），所以这里不再画内嵌伪窗口：
+ * 遮罩不再需要压暗（小窗没有别的界面要挡），版式直接铺满客户区。
+ * 背景用 #080a0e（与主窗口的 .lb-stage 同一色调），避免大窗里套小窗的观感。
+ */
+.lb-overlay.lb-overlay--minimal {
+  background: #080a0e;
+}
+.lb-layout.lb-minimal {
+  position: absolute;
+  inset: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: #080a0e;
+}
+.lb-layout.lb-minimal .lb-body {
+  /* 没有信息栏，照片区独占整行 */
+  grid-template-columns: 1fr;
+}
+.lb-layout.lb-minimal .lb-stage {
+  padding: 0;
+}
 </style>
