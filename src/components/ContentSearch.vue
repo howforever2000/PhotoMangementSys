@@ -7,6 +7,7 @@ import { useContentStore } from "../stores/content";
 import type { AlbumContentRow, ContentScanFilters, ContentSearchHit } from "../types/content";
 import { useNotify } from "../composables/useNotify";
 import { categoryLabel } from "../utils/categoryLabel";
+import { useBatchReveal } from "../composables/useBatchReveal";
 import PhotoLightbox from "./PhotoLightbox.vue";
 
 const props = defineProps<{
@@ -17,6 +18,9 @@ const props = defineProps<{
 const contentStore = useContentStore();
 const albumStore = useAlbumStore();
 const notify = useNotify();
+
+/** 每批显示多少条结果：24 = 网格一行 6 个 × 4 行，一屏多一点，滚动才有意义 */
+const BATCH_STEP = 24;
 
 const contentKeyword = ref("");
 const contentHits = ref<ContentSearchHit[]>([]);
@@ -110,42 +114,37 @@ const contentFilter = ref<ContentScanFilters>({
 const contentFilterHits = ref<AlbumContentRow[]>([]);
 const contentFilterSearching = ref(false);
 
-// ---- 分页（关键词结果与过滤结果各自独立分页，10 / 20 / 50 每页，默认 10） ----
-const PAGE_SIZES = [10, 20, 50];
-const pageSize = ref(10);
-const keywordPage = ref(1);
-const filterPage = ref(1);
+// ---- 结果分批显示（替代分页器：滚到底自动追加） ----
+// 为什么不再分页：搜图的动作是「往下看，看到就停」，而分页器要先回答
+// 「翻到第几页」，还把「每页多少条」这个纯实现细节摆到界面上让用户调。
+// 两组结果（关键词命中 / 条件过滤）各自独立累计，互不影响。
+const keywordReveal = useBatchReveal({
+  total: () => contentHits.value.length,
+  step: BATCH_STEP,
+  initial: BATCH_STEP,
+});
+const filterReveal = useBatchReveal({
+  total: () => contentFilterHits.value.length,
+  step: BATCH_STEP,
+  initial: BATCH_STEP,
+});
 
-const keywordPageCount = computed(() =>
-  Math.max(1, Math.ceil(contentHits.value.length / pageSize.value)),
+const shownKeywordHits = computed(() =>
+  contentHits.value.slice(0, keywordReveal.shown.value),
 );
-const pagedKeywordHits = computed(() => {
-  const start = (keywordPage.value - 1) * pageSize.value;
-  return contentHits.value.slice(start, start + pageSize.value);
-});
-
-const filterPageCount = computed(() =>
-  Math.max(1, Math.ceil(contentFilterHits.value.length / pageSize.value)),
+const shownFilterHits = computed(() =>
+  contentFilterHits.value.slice(0, filterReveal.shown.value),
 );
-const pagedFilterHits = computed(() => {
-  const start = (filterPage.value - 1) * pageSize.value;
-  return contentFilterHits.value.slice(start, start + pageSize.value);
-});
 
-watch(pageSize, () => { keywordPage.value = 1; filterPage.value = 1; });
-watch(contentHits, () => {
-  if (keywordPage.value > keywordPageCount.value) keywordPage.value = keywordPageCount.value;
-});
-watch(contentFilterHits, () => {
-  if (filterPage.value > filterPageCount.value) filterPage.value = filterPageCount.value;
-});
+/* 哨兵元素用具名模板 ref 绑定：**不在渲染期写 ref.value** ——
+   渲染函数里改响应式状态会在同一帧触发观察器重算，Vue 也会告警。 */
+const keywordSentinel = keywordReveal.sentinelEl;
+const filterSentinel = filterReveal.sentinelEl;
 
-function changeKeywordPage(p: number) {
-  keywordPage.value = Math.min(Math.max(1, p), keywordPageCount.value);
-}
-function changeFilterPage(p: number) {
-  filterPage.value = Math.min(Math.max(1, p), filterPageCount.value);
-}
+/* 换了一批结果（新关键词 / 新过滤条件）→ 必须 reset，
+   否则累计的 shown 会停在旧的大数值上，新结果一进来就整屏铺开。 */
+watch(contentHits, () => keywordReveal.reset());
+watch(contentFilterHits, () => filterReveal.reset());
 
 async function searchPhotoContentWithFilters() {
   contentFilterSearching.value = true;
@@ -264,7 +263,7 @@ async function ensureThumbs(list: { path: string }[]) {
 }
 
 watch(
-  [() => pagedKeywordHits.value, () => pagedFilterHits.value],
+  [() => shownKeywordHits.value, () => shownFilterHits.value],
   ([kw, fl]) => {
     void ensureThumbs([...kw, ...fl]);
   },
@@ -418,7 +417,7 @@ const toneLabelMap: Record<string, string> = {
       </div>
       <div v-else class="cs-grid">
         <figure
-          v-for="hit in pagedKeywordHits"
+          v-for="hit in shownKeywordHits"
           :key="hit.id"
           class="cs-tile"
           :title="hit.path"
@@ -436,14 +435,19 @@ const toneLabelMap: Record<string, string> = {
           <figcaption class="cs-cap">{{ fileName(hit.path) }}</figcaption>
         </figure>
       </div>
-      <div v-if="contentHits.length > pageSize" class="content-pager">
-        <label class="pager-size">每页<select v-model="pageSize"><option v-for="s in PAGE_SIZES" :key="s" :value="s">{{ s }}</option></select>条</label>
-        <div class="pager-nav">
-          <button class="btn-mini" :disabled="keywordPage <= 1" @click="changeKeywordPage(keywordPage - 1)">上一页</button>
-          <span class="pager-info">第 {{ keywordPage }} / {{ keywordPageCount }} 页 · 共 {{ contentHits.length }} 条</span>
-          <button class="btn-mini" :disabled="keywordPage >= keywordPageCount" @click="changeKeywordPage(keywordPage + 1)">下一页</button>
-        </div>
+      <!-- 追加哨兵：滚近即补一批。不足一屏时它也会落在视口内，
+           由 composable 自己判断 hasMore，不必在这里加条件。 -->
+      <div
+        v-if="keywordReveal.hasMore.value"
+        ref="keywordSentinel"
+        class="cs-sentinel"
+        aria-hidden="true"
+      >
+        <span class="cs-sentinel-tip">加载更多…</span>
       </div>
+      <p v-else-if="contentHits.length > BATCH_STEP" class="cs-end">
+        已显示全部 {{ contentHits.length }} 条
+      </p>
     </div>
 
     <!-- 过滤搜索结果 -->
@@ -454,7 +458,7 @@ const toneLabelMap: Record<string, string> = {
       </div>
       <div v-else class="cs-grid">
         <figure
-          v-for="hit in pagedFilterHits"
+          v-for="hit in shownFilterHits"
           :key="hit.id"
           class="cs-tile"
           :title="hit.path"
@@ -475,14 +479,17 @@ const toneLabelMap: Record<string, string> = {
           <figcaption class="cs-cap">{{ fileName(hit.path) }}</figcaption>
         </figure>
       </div>
-      <div v-if="contentFilterHits.length > pageSize" class="content-pager">
-        <label class="pager-size">每页<select v-model="pageSize"><option v-for="s in PAGE_SIZES" :key="s" :value="s">{{ s }}</option></select>条</label>
-        <div class="pager-nav">
-          <button class="btn-mini" :disabled="filterPage <= 1" @click="changeFilterPage(filterPage - 1)">上一页</button>
-          <span class="pager-info">第 {{ filterPage }} / {{ filterPageCount }} 页 · 共 {{ contentFilterHits.length }} 条</span>
-          <button class="btn-mini" :disabled="filterPage >= filterPageCount" @click="changeFilterPage(filterPage + 1)">下一页</button>
-        </div>
+      <div
+        v-if="filterReveal.hasMore.value"
+        ref="filterSentinel"
+        class="cs-sentinel"
+        aria-hidden="true"
+      >
+        <span class="cs-sentinel-tip">加载更多…</span>
       </div>
+      <p v-else-if="contentFilterHits.length > BATCH_STEP" class="cs-end">
+        已显示全部 {{ contentFilterHits.length }} 条
+      </p>
     </div>
     </div>
 
@@ -549,42 +556,24 @@ const toneLabelMap: Record<string, string> = {
   display: block;
 }
 
-/* 分页 */
-.content-pager {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 8px;
-  flex-wrap: wrap;
+/* 追加哨兵（替代分页器）：滚近即补一批。
+   高度给足 56px —— 太矮会在一屏里被一次性跨过，观察器来不及回调。 */
+.cs-sentinel {
+  display: grid;
+  place-items: center;
+  min-height: 56px;
+  margin-top: 10px;
 }
-
-.pager-size {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 12px;
-  color: var(--color-text-2);
+.cs-sentinel-tip {
+  font-size: 11.5px;
+  color: var(--ink-faint, #99a2a5);
 }
-
-.pager-size select {
-  padding: 2px 4px;
-  border: 1px solid var(--color-border, #d0d5dd);
-  border-radius: 4px;
-  font-size: 12px;
-  background: var(--color-surface, #fff);
-  color: var(--color-text);
-}
-
-.pager-nav {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.pager-info {
-  font-size: 12px;
-  color: var(--color-text-2);
+/* 到底了：只在结果确实超过一批时说明，否则「已显示全部 3 条」是废话 */
+.cs-end {
+  margin: 12px 0 2px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--ink-faint, #99a2a5);
 }
 
 .content-search-input-wrap {

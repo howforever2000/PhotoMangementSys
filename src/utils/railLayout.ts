@@ -49,7 +49,19 @@ export const WORKSHOP_NAV_WIDTHS = {
   collapsed: 40,
 } as const;
 
-/** 两页的折叠状态（true = 已收起） */
+/**
+ * 相册详情页左栏（工具切换）的宽度。
+ *
+ * 展开取 216：与 FEAT-243 落地时一致（「照片搜索」的副标题
+ * 「关键词 · EXIF · 影调」在这一档刚好一行放得下，再窄就要省略号）。
+ * 收起取 34：与工作台窄轨同宽 —— 两处「收起来的一栏」必须是同一个东西。
+ */
+export const ALBUM_DETAIL_RAIL_WIDTHS = {
+  expanded: 216,
+  collapsed: 34,
+} as const;
+
+/** 各页的折叠状态（true = 已收起） */
 export interface RailLayout {
   /** 创意工坊落地页：左侧导航收起为图标轨 */
   workshopNav: boolean;
@@ -57,6 +69,13 @@ export interface RailLayout {
   workbenchLeft: boolean;
   /** 工作台：右栏（出片方案）收起为窄轨 */
   workbenchRight: boolean;
+  /**
+   * 相册详情页：左栏（照片浏览 / 搜索 / 扫描）收起为窄轨。
+   *
+   * 为什么按「页」记而不是按「相册」记：折叠是「我想让照片区更宽」这个
+   * 工作习惯，不是某本相册的属性。按相册记会让用户换一本相册就得再收一次。
+   */
+  albumDetailRail: boolean;
 }
 
 /** 默认全展开：老安装（存储里没有这条键）的界面逐像素不变 */
@@ -64,6 +83,7 @@ export const RAIL_LAYOUT_DEFAULTS: RailLayout = {
   workshopNav: false,
   workbenchLeft: false,
   workbenchRight: false,
+  albumDetailRail: false,
 };
 
 /**
@@ -80,6 +100,7 @@ export function normalizeRailLayout(raw: unknown): RailLayout {
     workshopNav: bool(r.workshopNav, RAIL_LAYOUT_DEFAULTS.workshopNav),
     workbenchLeft: bool(r.workbenchLeft, RAIL_LAYOUT_DEFAULTS.workbenchLeft),
     workbenchRight: bool(r.workbenchRight, RAIL_LAYOUT_DEFAULTS.workbenchRight),
+    albumDetailRail: bool(r.albumDetailRail, RAIL_LAYOUT_DEFAULTS.albumDetailRail),
   };
 }
 

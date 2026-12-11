@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch, onMounted } from "vue";
+import { computed, ref, watch, onMounted, nextTick } from "vue";
 import { useRouter } from "vue-router";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { useAlbumStore } from "../stores/album";
@@ -82,20 +82,24 @@ function jumpToParentFolder() {
   router.push({ path: "/albums", query: { sort: "manual", folder: String(fid) } });
 }
 
-/* ---- 规格铭牌：只读参数，且不重复左侧读数带已经给出的数字 ---- */
-function dirName(p: string): string {
-  const parts = p.split(/[\\/]/).filter(Boolean);
-  return parts.length ? parts[parts.length - 1] : p;
-}
+/* ---- 只读事实（首拍 / 创建 / 更新 / 状态）：放在标题下，一条横排 ----
+ *
+ * 为什么不再单独占右列：五条「小标签 + 小数值」竖成一列时，每一行都只有
+ * 两三个字，读者要竖着扫五遍才能拼出「这本相册是什么时候的」。
+ * 横排成一行之后它读起来是一句话，而且**不再和标题抢宽度** ——
+ * 原来那列是 auto 宽、内容定宽，标题区被压得很窄，长相册名只能折行。
+ *
+ * 为什么去掉了「目录」：紧下面那行 `.am-path` 已经把完整路径写出来了，
+ * 而「目录」正是那条路径的最后一段 —— 同一个字符串在同一屏出现两次。
+ * 「状态（已入库）」保留：它是判读结论，不是路径的一部分。 */
 function fmtDate(ts: number | null | undefined): string {
   if (!ts) return "—";
   return new Date(ts * 1000).toLocaleDateString();
 }
-const specRows = computed(() => {
+const factItems = computed(() => {
   const a = props.album;
   const scanned = a.scanned_photo_count > 0;
   return [
-    { k: "目录", v: dirName(a.path || ""), cls: "" },
     { k: "首拍", v: a.shoot_time || "未知", cls: "" },
     { k: "创建", v: fmtDate(a.created_at), cls: "" },
     { k: "更新", v: fmtDate(a.updated_at), cls: "" },
@@ -268,7 +272,12 @@ function startEditTags() {
   editTags.value = [...(props.album.tags ?? [])];
   tagInput.value = "";
   editingTags.value = true;
+  // 打开即聚焦：用户已经表达了「我要加标签」，不该再点一次输入框。
+  // nextTick 等 v-else 分支渲染出 input 之后才拿得到元素。
+  void nextTick(() => tagInputEl.value?.focus());
 }
+/** 标签输入框（就地展开时聚焦用） */
+const tagInputEl = ref<HTMLInputElement | null>(null);
 
 function addTag() {
   const t = tagInput.value.trim();
@@ -303,7 +312,7 @@ const saveTags = trace("saveTags", async () => {
 </script>
 
 <template>
-  <section class="am m-surface">
+  <section class="am">
     <!-- 封面：完整显示（contain，不裁切），点击 = 软件内看原图 -->
     <button
       class="am-cover"
@@ -324,7 +333,10 @@ const saveTags = trace("saveTags", async () => {
     </button>
 
     <div class="am-info">
-      <!-- 标题行：名称 + 地点 / 人物 / 标签（都是身份，不是统计） -->
+      <!-- 标题行：名称 + 地点 / 人物（都是身份，不是统计）。
+           标签**不在这里** —— 它有自己的行（见下方 .am-tags-row）：
+           标签数量不定，混在标题行会把标题挤到换行，且「添加标签」按钮
+           会和标题一起滚动位置，点开编辑器后输入框离按钮很远。 -->
       <div v-if="!editingName" class="am-title-row">
         <h1 class="am-title" title="点击编辑名称" @click="startEditName">
           {{ album.name }}<span class="am-pencil" aria-hidden="true">✏️</span>
@@ -339,10 +351,6 @@ const saveTags = trace("saveTags", async () => {
           @click="startEditPerson"
         >
           👤 {{ bindingPerson?.person_name || "未绑定人物" }}
-        </button>
-        <span v-for="t in album.tags" :key="t" class="tag">🏷 {{ t }}</span>
-        <button class="pbtn pbtn-sm pbtn-ghost" type="button" @click="startEditTags">
-          {{ album.tags.length ? "编辑标签" : "添加标签" }}
         </button>
       </div>
 
@@ -366,6 +374,52 @@ const saveTags = trace("saveTags", async () => {
       <button class="am-path" type="button" title="在文件资源管理器中打开" @click="openAlbumPath(album.path)">
         📁 {{ album.path }}
       </button>
+
+      <!-- 只读事实：标题底下一行说完「哪年拍的 / 什么时候创建 / 入库没有」。
+           与下面的说明、操作同属一列，不再单独占右侧一栏。 -->
+      <dl class="am-facts">
+        <div v-for="r in factItems" :key="r.k" class="fact">
+          <dt>{{ r.k }}</dt>
+          <dd :class="r.cls">{{ r.v }}</dd>
+        </div>
+      </dl>
+
+      <!-- 标签行：标签 + 编辑入口同一行；点开后就地换成输入框，
+           不再跳到页面底部的编辑器区（用户看不到输入框 = 「加不了标签」）。
+           v-if / v-else 而不是两个块：同一时刻只应有一份控件，
+           否则会出现「两个添加按钮」。 -->
+      <div v-if="!editingTags" class="am-tags-row">
+        <span class="am-tags-label">相册标签</span>
+        <span v-for="t in album.tags" :key="t" class="tag">🏷 {{ t }}</span>
+        <span v-if="!album.tags.length" class="am-tag-empty">暂无标签</span>
+        <button class="pbtn pbtn-sm pbtn-ghost" type="button" @click="startEditTags">
+          {{ album.tags.length ? "编辑标签" : "添加标签" }}
+        </button>
+      </div>
+      <div v-else class="am-tags-row is-editing">
+        <span class="am-tags-label">相册标签</span>
+        <input
+          ref="tagInputEl"
+          v-model="tagInput"
+          class="input-sm am-tag-input"
+          placeholder="输入标签后回车（最多 5 个）"
+          maxlength="20"
+          @keydown.enter.prevent="addTag"
+          @keydown.esc="editingTags = false"
+        />
+        <button class="pbtn pbtn-sm pbtn-secondary" :disabled="editTags.length >= 5" @click="addTag">
+          添加
+        </button>
+        <button class="pbtn pbtn-sm pbtn-primary" :disabled="savingTags" @click="saveTags">
+          {{ savingTags ? "保存中…" : "保存" }}
+        </button>
+        <button class="pbtn pbtn-sm pbtn-ghost" @click="editingTags = false">取消</button>
+        <span v-if="editTags.length" class="am-tag-chips">
+          <span v-for="(t, i) in editTags" :key="i" class="tag tag-chip">
+            {{ t }}<button class="tag-del" :title="`移除标签 ${t}`" @click="removeEditTag(i)">×</button>
+          </span>
+        </span>
+      </div>
 
       <!-- 说明 -->
       <div v-if="!editingDesc" class="am-desc-wrap" title="点击编辑说明" @click="startEditDesc">
@@ -406,8 +460,9 @@ const saveTags = trace("saveTags", async () => {
         </button>
       </div>
 
-      <!-- 地点 / 人物 / 标签的编辑器（点对应标签后在这里展开，不撑开标题行） -->
-      <div v-if="editingLocation || editingPerson || editingTags" class="am-editors">
+      <!-- 地点 / 人物的编辑器（点对应标签后就地展开）。
+           标签不在这里 —— 它有自己的一行（.am-tags-row），点开即就地换输入框。 -->
+      <div v-if="editingLocation || editingPerson" class="am-editors">
         <div v-if="editingLocation" class="am-edit-line">
           <span class="am-edit-label">地点</span>
           <input
@@ -440,41 +495,8 @@ const saveTags = trace("saveTags", async () => {
           </button>
           <button class="pbtn pbtn-sm pbtn-ghost" @click="editingPerson = false">取消</button>
         </div>
-
-        <div v-if="editingTags" class="am-tag-editor">
-          <div class="am-edit-line">
-            <span class="am-edit-label">相册标签</span>
-            <input
-              v-model="tagInput"
-              class="input-sm"
-              placeholder="输入标签后回车 / 点添加（最多 5 个）"
-              maxlength="20"
-              @keyup.enter="addTag"
-            />
-            <button class="pbtn pbtn-sm pbtn-ghost" @click="addTag">添加</button>
-            <button class="pbtn pbtn-sm pbtn-primary" :disabled="savingTags" @click="saveTags">
-              保存
-            </button>
-            <button class="pbtn pbtn-sm pbtn-ghost" @click="editingTags = false">取消</button>
-          </div>
-          <div class="am-tag-list">
-            <span v-for="(t, i) in editTags" :key="i" class="tag tag-chip">
-              {{ t }}<button class="tag-del" :title="`移除标签 ${t}`" @click="removeEditTag(i)">×</button>
-            </span>
-            <span v-if="!editTags.length" class="am-tag-empty">暂无标签</span>
-          </div>
-        </div>
       </div>
     </div>
-
-    <!-- 规格铭牌：只读参数，不与左侧读数带重复同一个数 -->
-    <dl class="spec-plate am-spec">
-      <span class="spec-title">SPEC</span>
-      <div v-for="r in specRows" :key="r.k" class="spec-row">
-        <dt>{{ r.k }}</dt>
-        <dd :class="r.cls">{{ r.v }}</dd>
-      </div>
-    </dl>
   </section>
 
   <!-- FEAT-244：挑封面 = 在这本相册的照片网格里挑（复用与人像预览同一套网格语言） -->
@@ -488,15 +510,22 @@ const saveTags = trace("saveTags", async () => {
 </template>
 
 <style scoped>
-/* 身份横带：封面 / 信息 / 铭牌三列。横带而非左栏 —— 256px 左栏会把照片网格
-   从 6 列压到 4 列（FEAT-242 的结论，理由未变）。 */
+/* 身份区：封面 + 信息两列，**平铺、无卡片**。
+   横带而非左栏 —— 256px 左栏会把照片网格从 6 列压到 4 列
+   （FEAT-242 的结论，理由未变）。
+
+   这一版去掉的东西：外层不再是 `.m-surface`（没有边框 / 渐变底 / 阴影），
+   右侧也不再是独立的深色铭牌板。理由是整页已经是「读数带平铺 + 工作窗」，
+   身份区单独套一块玻璃，读起来像「页面上先放了一个盒子，盒子里才是相册」；
+   而 SPEC 那种深色板与旁边的读数带是两套信息语言，同屏并列会互相削弱。 */
 .am {
   display: grid;
-  grid-template-columns: 176px minmax(0, 1fr) auto;
-  gap: 16px;
+  /* 两列：封面 + 信息。原来还有第三列放 SPEC 铭牌，
+     现在那几条并进信息列了 —— 第三列 auto 宽会把标题区挤窄。 */
+  grid-template-columns: 176px minmax(0, 1fr);
+  gap: 20px;
   align-items: start;
-  padding: 14px 18px;
-  border-radius: var(--r-lg);
+  padding: 4px 0 6px;
   color: var(--ink);
 }
 
@@ -544,7 +573,9 @@ const saveTags = trace("saveTags", async () => {
   color: var(--ink-faint);
 }
 .am-cover-empty i {
-  font-size: 9.5px;
+  /* 封面内的空态说明：这是**图内**的一层小字，与页面的正文层级无关，
+     所以不跟随 --ad-fs（跟着正文变大会把「暂无封面」撑出封面框）。 */
+  font-size: 10px;
   font-style: normal;
 }
 .am-cover-hint {
@@ -553,7 +584,8 @@ const saveTags = trace("saveTags", async () => {
   right: 0;
   bottom: 0;
   padding: 5px 0 6px;
-  font-size: 9.5px;
+  /* 与 .am-cover-empty 同一档：都是封面图内的说明层，不属于页面正文 */
+  font-size: 10px;
   color: var(--plate-ink);
   background: linear-gradient(transparent, var(--plate-bg) 45%);
   opacity: 0;
@@ -590,12 +622,21 @@ const saveTags = trace("saveTags", async () => {
   cursor: pointer;
 }
 .am-pencil {
-  font-size: 11px;
+  font-size: var(--ad-fs);
   opacity: 0;
   transition: opacity var(--dur-2) var(--ease-out);
 }
 .am-title:hover .am-pencil {
   opacity: 0.7;
+}
+
+/* 本页所有标签（地点 / 人物 / 相册标签 / 编辑器里的 chips）统一到正文档。
+   来源是三处不同规则：pearl-glass 的 `.pg .tag` 是 12px、全局 `.tag` 13px、
+   本组件内还有 12px —— 同一行里出现三种字号，看起来像三种不同重要性的东西，
+   实际都是同一层「相册身份」。这里在本组件作用域内一次性压平。 */
+.am :deep(.tag),
+.am .tag {
+  font-size: var(--ad-fs);
 }
 
 .tag-btn {
@@ -613,7 +654,9 @@ const saveTags = trace("saveTags", async () => {
   outline-offset: 2px;
 }
 
-/* 路径：等宽字 + 虚线下划线，读成「地址」而不是可点按钮 */
+/* 路径：等宽字 + 虚线下划线，读成「地址」而不是可点按钮。
+   字号与其他正文一致（--ad-fs）：等宽字在**同一字号下**看起来已经小一号，
+   再压到 11px 就会变成「这行是注释」的观感。 */
 .am-path {
   align-self: flex-start;
   max-width: 100%;
@@ -624,8 +667,9 @@ const saveTags = trace("saveTags", async () => {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--ink-soft);
+  font-size: var(--ad-fs);
+  line-height: 1.5;
+  color: var(--ink-muted);
   text-decoration: underline dotted;
   text-underline-offset: 3px;
   cursor: pointer;
@@ -637,11 +681,12 @@ const saveTags = trace("saveTags", async () => {
 .am-desc-wrap {
   cursor: pointer;
 }
+/* 说明与其他正文同字号；只有缩进宽度不同（文案长度不一，行宽要收） */
 .am-desc {
   margin: 0;
   max-width: 680px;
-  font-size: 12.5px;
-  line-height: 1.55;
+  font-size: var(--ad-fs);
+  line-height: 1.5;
   color: var(--ink-muted);
 }
 .am-desc-wrap:hover .am-desc {
@@ -663,7 +708,7 @@ const saveTags = trace("saveTags", async () => {
   box-shadow: var(--edge);
   color: var(--ink);
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--ad-fs);
   line-height: 1.55;
   resize: vertical;
   outline: none;
@@ -691,7 +736,7 @@ const saveTags = trace("saveTags", async () => {
   border-radius: 999px;
   background: none;
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(--ad-fs);
   color: var(--ink-muted);
   cursor: pointer;
   transition: color var(--dur-2) var(--ease-out), border-color var(--dur-2) var(--ease-out);
@@ -717,9 +762,9 @@ const saveTags = trace("saveTags", async () => {
   flex-wrap: wrap;
 }
 .am-edit-label {
-  font-size: 11px;
+  font-size: var(--ad-fs);
   font-weight: 620;
-  color: var(--ink-soft);
+  color: var(--ink-muted);
   min-width: 56px;
 }
 .am-name-input {
@@ -734,7 +779,7 @@ const saveTags = trace("saveTags", async () => {
   box-shadow: var(--edge);
   color: var(--ink);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--ad-fs);
   outline: none;
 }
 .input-sm:focus {
@@ -758,7 +803,7 @@ const saveTags = trace("saveTags", async () => {
   background: none;
   color: inherit;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--ad-fs);
   line-height: 1;
   cursor: pointer;
   opacity: 0.6;
@@ -768,31 +813,88 @@ const saveTags = trace("saveTags", async () => {
   color: var(--red-text);
 }
 .am-tag-empty {
-  font-size: 11.5px;
-  color: var(--ink-faint);
+  font-size: var(--ad-fs);
+  color: var(--ink-muted);
 }
 
-/* ---- 规格铭牌 ---- */
-.am-spec {
-  align-self: start;
-  min-width: 208px;
+/* ---- 标签行：与事实行、说明同一字号；标签与编辑入口同一行 ---- */
+.am-tags-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: var(--ad-fs);
+  line-height: 1.5;
+}
+/* 行首「相册标签」与事实行的标签同款：同字号、弱一档色 */
+.am-tags-label {
+  flex: none;
+  color: var(--ink-muted);
+}
+.am-tag-input {
+  min-width: 200px;
+}
+.am-tag-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+/* ---- 只读事实：标题下一行的横排读数 ----
+   四条「标签 值」用间隔点连起来，读成一句话而不是一张表。
+   与上方路径、下方说明同一列、**同一字号**（--ad-fs）：
+   之前是「9.5px 大写标签 + 11px 值」，同一行里两套字号，
+   读起来前半截像注释、后半截像正文。现在只用字色轻重（--ink-muted）
+   与等宽字来区分，字号保持一致。 */
+.am-facts {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 0;
   margin: 0;
+  font-size: var(--ad-fs);
+  line-height: 1.5;
 }
-.am-spec .spec-title {
-  display: block;
-  margin-bottom: 5px;
+.fact {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+}
+/* 每项之间一个间隔点；首项不加 */
+.fact + .fact::before {
+  content: "·";
+  margin: 0 9px;
+  color: var(--ink-muted);
+  font-size: var(--ad-fs);
+}
+.fact dt {
+  flex: none;
+  font-size: var(--ad-fs);
+  /* 标签与值同字号时靠字色分主次：标签弱一档，值用主色。
+     两者都不压小字号 —— 压字号是上一版「小字一堆」的成因。 */
+  color: var(--ink-muted);
+}
+.fact dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--ad-fs);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-/* ---- 窄屏：铭牌让位，封面缩到 120px ---- */
+/* ---- 窄屏：封面缩到 120px ---- */
 @media (max-width: 1100px) {
   .am {
     grid-template-columns: 120px minmax(0, 1fr);
+    gap: 14px;
   }
   .am-cover {
     width: 120px;
-  }
-  .am-spec {
-    display: none;
   }
   .am-title {
     font-size: 19px;

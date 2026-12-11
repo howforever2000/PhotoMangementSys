@@ -67,10 +67,21 @@ test("写入是读-改-写：写一格不抹掉别的格", () => {
   saveRailLayout({ workbenchLeft: true }, s);
   saveRailLayout({ workbenchRight: true }, s);
   assert.deepEqual(loadRailLayout(s), {
-    workshopNav: false,
+    ...RAIL_LAYOUT_DEFAULTS,
     workbenchLeft: true,
     workbenchRight: true,
   });
+});
+
+test("相册详情页左栏与工作台互不影响（同一条键、四个格子）", () => {
+  const s = mkStorage();
+  saveRailLayout({ albumDetailRail: true }, s);
+  saveRailLayout({ workbenchLeft: true }, s);
+  const got = loadRailLayout(s);
+  assert.equal(got.albumDetailRail, true);
+  assert.equal(got.workbenchLeft, true);
+  assert.equal(got.workbenchRight, false);
+  assert.equal(got.workshopNav, false);
 });
 
 test("写进去的读得回来，且带版本号", () => {
