@@ -2086,6 +2086,7 @@ mod tests {
                     name: "测试相册".into(),
                     path: tmp.to_string_lossy().into_owned(),
                     description: Some("desc".into()),
+                    bind_person_name: None,
                 },
                 1,
             )
@@ -2098,6 +2099,7 @@ mod tests {
                 name: "另一个".into(),
                 path: tmp.to_string_lossy().into_owned(),
                 description: None,
+                bind_person_name: None,
             },
             1,
         );
@@ -2171,6 +2173,7 @@ mod tests {
                     name: "用户A的相册".into(),
                     path: dir_a.to_string_lossy().into_owned(),
                     description: None,
+                    bind_person_name: None,
                 },
                 1,
             )
@@ -2181,6 +2184,7 @@ mod tests {
                     name: "用户B的相册".into(),
                     path: dir_b.to_string_lossy().into_owned(),
                     description: None,
+                    bind_person_name: None,
                 },
                 2,
             )
@@ -2222,6 +2226,7 @@ mod tests {
                     name: "目标".into(),
                     path: dir_target.to_string_lossy().into_owned(),
                     description: None,
+                    bind_person_name: None,
                 },
                 1,
             )
@@ -2232,6 +2237,7 @@ mod tests {
                     name: "源1".into(),
                     path: dir_src1.to_string_lossy().into_owned(),
                     description: None,
+                    bind_person_name: None,
                 },
                 1,
             )
@@ -2242,6 +2248,7 @@ mod tests {
                     name: "源2".into(),
                     path: dir_src2.to_string_lossy().into_owned(),
                     description: None,
+                    bind_person_name: None,
                 },
                 1,
             )
@@ -2311,7 +2318,7 @@ mod tests {
 
         // 用户 1 创建该路径相册
         db.create_album(
-            CreateAlbumInput { name: "用户A相册".into(), path: p.clone(), description: None },
+            CreateAlbumInput { name: "用户A相册".into(), path: p.clone(), description: None, bind_person_name: None },
             1,
         )
         .unwrap();
