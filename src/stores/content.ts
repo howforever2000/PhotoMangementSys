@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { ClassifyProgress } from "../types/photo";
+import { createInflightMap, singleFlight } from "../utils/singleFlight.ts";
 import { useAlbumStore } from "./album";
 import { useOverviewStore } from "./overview";
 import type {
@@ -36,6 +37,23 @@ import type {
 // 三段含义：窗口 label（识别多开）/ 页面会话 id（识别整页重载）/ 调用点（识别哪条入口）。
 // 没有它时，「同一相册扫了两遍」只能看到两条一模一样的请求，无法判断是谁发的。
 const CLIENT_SESSION = Math.random().toString(36).slice(2, 8);
+
+/**
+ * 识别服务「状态类只读命令」的单飞表（BUG-2026-1211-003）
+ *
+ * 这些命令在 Rust 侧都会先走 `vision::ensure_service_ready`，共享一把
+ * `ENSURE_LOCK`。设置面板挂载时 4~7 个分区同时请求，冷启动那 6.6s 全被
+ * 记成「命令 SLOW」，日志刷屏却没有任何调用真的慢（服务本身 8ms）。
+ *
+ * 放在模块级而不是 state：它是纯请求协调设施，不需要响应式，
+ * 也不该被 devtools 当成业务状态展示。
+ */
+const STATUS_INFLIGHT = createInflightMap();
+
+/** 状态类命令统一走单飞：同键飞行中复用，settle 即清位 */
+function statusCall<T>(key: string, run: () => Promise<T>): Promise<T> {
+  return singleFlight(STATUS_INFLIGHT, key, run);
+}
 
 function clientTag(scene: string): string {
   let label = "main";
@@ -258,7 +276,7 @@ export const useContentStore = defineStore("content", {
 
     /** FEAT-136：加速分配现状（每通道 → 设备 + 实际生效） */
     async fetchAccel(): Promise<VcrAccel> {
-      this.accel = await invoke<VcrAccel>("get_vcr_accel");
+      this.accel = await statusCall("get_vcr_accel", () => invoke<VcrAccel>("get_vcr_accel"));
       return this.accel;
     },
 
@@ -289,7 +307,9 @@ export const useContentStore = defineStore("content", {
 
     /** FEAT-051：分类模型候选清单 */
     async fetchVcrModels(): Promise<VcrModelsInfo> {
-      this.vcrModels = await invoke<VcrModelsInfo>("list_vcr_models");
+      this.vcrModels = await statusCall("list_vcr_models", () =>
+        invoke<VcrModelsInfo>("list_vcr_models"),
+      );
       return this.vcrModels;
     },
 
@@ -301,7 +321,9 @@ export const useContentStore = defineStore("content", {
 
     /** 人脸模型档位清单（是否已下载 / 当前生效 / 会话实测） */
     async fetchFaceTiers(): Promise<FaceTiersInfo> {
-      this.faceTiers = await invoke<FaceTiersInfo>("get_face_tier_info");
+      this.faceTiers = await statusCall("get_face_tier_info", () =>
+        invoke<FaceTiersInfo>("get_face_tier_info"),
+      );
       return this.faceTiers;
     },
 
@@ -321,7 +343,9 @@ export const useContentStore = defineStore("content", {
     // ------------------------------------------------------------------
     /** 线程数现状（当前/默认/物理核/可选档） */
     async fetchVcrThreads(): Promise<VcrThreadsInfo> {
-      this.vcrThreads = await invoke<VcrThreadsInfo>("get_vcr_threads");
+      this.vcrThreads = await statusCall("get_vcr_threads", () =>
+        invoke<VcrThreadsInfo>("get_vcr_threads"),
+      );
       return this.vcrThreads;
     },
 
