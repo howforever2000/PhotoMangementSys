@@ -10276,7 +10276,127 @@
       ],
       "created_at": "2026-12-11T16:50:00+08:00",
       "updated_at": "2026-12-11T16:50:00+08:00"
+    },
+    {
+      "id": "FEAT-250",
+      "name": "资源管理器右键「用栖影查看原图」：独立原图小窗（不打开主程序）",
+      "module": "src-tauri/src/image_viewer.rs（新增）、src-tauri/src/context_menu.rs（新增）、src-tauri/src/lib.rs、src-tauri/capabilities/photo-widget.json（新增）、src/components/PhotoWidgetApp.vue（新增）、src/components/PhotoLightbox.vue、src/main.ts、src-tauri/Cargo.toml",
+      "status": "done",
+      "date": "2026-12-11",
+      "purpose": "用户在资源管理器里右键一张照片，希望直接弹出一个小窗口看原图，而不是把整个主程序（数据库、相册列表、识别服务）都拉起来。要求：只打开小组件窗口，主界面不出现。",
+      "implementation": {
+        "启动角色判定": "新增 image_viewer.rs。命令行带 `--viewer <path>` 走轻量看图进程；不带则正常启动主程序。三条分支：① 普通启动抢 MAIN 互斥量，抢到=主程序，抢不到=把「叫到前台」转给已有实例后立即 exit(0)；② --viewer 且主程序在跑 → 把「开小窗」转给主程序（小窗开在主程序进程里，不新起进程）；③ --viewer 且主程序没跑 → 抢 VIEWER 互斥量，抢到=独立看图进程，抢不到=转发给已有看图进程。**看图进程不占 MAIN 锁**，否则小窗开着时双击主程序图标会「点了没反应」。",
+        "零新增依赖的单实例": "用 windows 0.61 已有的 CreateMutexW（命名互斥量判角色）+ CreateNamedPipeW/ConnectNamedPipe/CreateFileW/WriteFile（命名管道转发路径）。Cargo.toml 只加了 Win32_Security / Win32_Storage_FileSystem / Win32_System_IO / Win32_System_Pipes / Win32_System_Registry / Win32_System_Threading 六个 feature，全部来自已有 windows crate，**不新增任何 crate**。管道按角色分开（view.main / view.viewer）：主程序与看图进程可以同时存在，共用一个管道名会让一次右键随机落到其中一方。",
+        "建窗时机（关键坑）": "小组件窗口**不自己 build()**，而是用 prepare_viewer_window() 改写 tauri.conf.json 里那扇窗口的形态（label=photo-widget、标题、980x720、min 420x320、深色背景），交给 Tauri 自己的启动建窗循环创建（tauri-2.11.5 src/app.rs L2524-2526）。实测自己 build 的三条路全部不出窗口：① setup 里主线程 build —— 窗口不出现；② std::thread::spawn 里 build —— 立刻 Err(Runtime(FailedToReceiveMessage))；③ build 后 mem::forget 防 Drop —— 仍然没有窗口。而配置驱动的建窗一切正常。",
+        "右键菜单注册": "新增 context_menu.rs，写 HKCU `Software\\Classes\\SystemFileAssociations\\image\\shell\\LumaPerchViewOriginal`（MUIVerb=用栖影查看原图、Icon=exe、command=REG_SZ `\"<exe>\" --viewer \"%1\"`）。幂等：读回当前值比对，已是最新则静默不写；失败只记 WARN 绝不阻断启动。用 std::env::current_exe()，所以 dev 的 target\\debug 可执行文件也能注册。另有 remove_context_menu() 供卸载/排障（本批次未接线）。",
+        "轻量看图启动": "run_viewer_mode 只做四件事：logger::init（需要数据目录落日志）、install_panic_hook、log VIEWER START、ensure_context_menu（自愈菜单路径）。**刻意跳过**主程序的：数据目录可写性探测、旧目录迁移与路径修复、模型目录解析、VCR_DATA_DIR、crypto::init、数据库打开、会话恢复、缩略图迁移、更新自检。",
+        "退出清理隔离": "RunEvent::Exit 里 `if is_viewer { log VIEWER EXIT; return; }` 必须排在 vision::shutdown_on_exit 之前 —— 那里的 kill_our_orphans() 会 taskkill /F /IM vcr-server.exe 并杀掉命令行含 server.py 的 python，是全机口径清理；关掉一个小看图窗不能把主程序正在用的识别服务一起杀了。转发进程则根本不进 tauri::Builder，直接 exit(0)。",
+        "待打开路径的时序": "路径用「前端主动取」而不是「后端推送」：photo_widget_take_path() 取一次即清。因为窗口是 Tauri 启动循环建的（**早于 setup**），WebView 一加载完就可能来取；因此 set_pending_path 必须在 lib.rs 里、建窗前就调用，放进 setup 会跟前端抢时序（抢输了就是「窗口开了但一直转圈」）。窗口已存在时另发 photo-widget-open 事件换图。",
+        "前端多入口分流": "main.ts 按 getCurrentWindow().label 分流，新增 isPhotoWidget 分支：动态 import PhotoWidgetApp.vue，createApp + createPinia 挂载，**不装 router**（小窗没有路由，也不该被登录守卫接管）；深色底与 dev 副窗口同一口径。新增 capabilities/photo-widget.json：windows=[photo-widget]，permissions=core:default + core:window:allow-close（能力按 label 精确匹配，与主窗口隔离）。",
+        "复用 PhotoLightbox": "PhotoLightbox.vue 新增 minimal prop（默认 false）：隐藏标题栏、信息栏 aside、底部工具 dock、标签面板、8 向缩放手柄、评分/标签/工坊/归档/删除按钮；不接 usePhotoActions（其内部要 useRouter，小窗没装 router）、不查库、不补 EXIF、不跑 AI 扫描、不调 initForCurrentPhoto。保留缩放/平移/翻页/Esc/关闭/loadDisplayable。6 个既有调用点都不传 minimal，所有守卫对新旧调用者均无副作用。"
+      },
+      "highlights": [
+        "零新增 crate：exe 体积 28,484,608 B，比改动前的 28,496,896 B 还小 12KB（复用已有 windows 依赖）。",
+        "主程序启动路径完全不受影响：配置只在看图进程里被改写，主程序读的还是原样。",
+        "独立看图进程冷启动实测 388ms 到「前端拿到图并开始渲染」；窗口可见 62~116ms。",
+        "单实例转发实测：第二个看图进程 29ms 退出（不新起进程），第二个主程序实例 34ms 退出并让首个实例获得焦点。",
+        "主程序在跑时小窗开在**主程序进程内**（实测 980x720 窗口与 1294x838 主窗口并存，主窗口未受影响）。",
+        "看图进程退出不跑 kill_our_orphans，小窗与主程序的识别服务互不干扰。",
+        "菜单注册自愈：装过一次后用户挪动 exe，下次从小窗启动会把菜单自动指回新路径。",
+        "minimal 模式刻意不接需要 DB/会话/router 的能力，因此小窗可以完全脱离数据库与识别服务运行。"
+      ],
+      "tests": [
+        "cargo check --message-format short：0 error，新模块 0 warning（仅 5 条既有 warning）。",
+        "cargo build --release --features custom-protocol：成功。",
+        "npx vue-tsc --noEmit：0 error。",
+        "npm run build：成功（PhotoWidgetApp 独立 chunk 1379B + CSS 415B；PhotoLightbox 27.47KB）。",
+        "npm test：469 tests / 33 suites 全过。",
+        "实机验证（release + custom-protocol）：独立看图进程 —— 只出现 1 个 980x720 窗口「栖影 · 查看原图」，无主窗口，PrintWindow 截图确认照片铺满、无侧栏无标题栏。",
+        "实机验证：主程序在跑时执行 --viewer —— 第二个进程 32ms 退出，主程序进程内多出一个 980x720 小窗，截图确认照片正确渲染。",
+        "实机验证：单实例转发 —— 第二个看图进程 29ms 退出、第二个主程序实例 34ms 退出（日志为空，证明在 logger 初始化前就 exit）。",
+        "实机验证：注册表写入 HKCU\\Software\\Classes\\SystemFileAssociations\\image\\shell\\LumaPerchViewOriginal，MUIVerb/Icon/command 三个值内容正确。",
+        "未验证（需用户在真实机器上确认）：资源管理器右键菜单的实际弹出与点击效果 —— 本沙箱的 %APPDATA% 与注册表写入受限，且 exe 带 Low Mandatory Level 标签。"
+      ],
+      "related_files": [
+        "src-tauri/src/image_viewer.rs",
+        "src-tauri/src/context_menu.rs",
+        "src-tauri/src/lib.rs",
+        "src-tauri/capabilities/photo-widget.json",
+        "src-tauri/Cargo.toml",
+        "src/components/PhotoWidgetApp.vue",
+        "src/components/PhotoLightbox.vue",
+        "src/main.ts"
+      ],
+      "keywords": [
+        "右键菜单",
+        "原图查看",
+        "看图小窗",
+        "photo-widget",
+        "独立进程",
+        "单实例",
+        "命名互斥量",
+        "命名管道",
+        "CreateMutexW",
+        "CreateNamedPipeW",
+        "注册表",
+        "SystemFileAssociations",
+        "custom-protocol",
+        "minimal 模式",
+        "FEAT-250"
+      ],
+      "created_at": "2026-12-11T18:55:00+08:00",
+      "updated_at": "2026-12-11T18:55:00+08:00"
+    },
+    {
+      "id": "FEAT-251",
+      "name": "预览降采样提速：人脸算子先量原图脸宽，够用就整条链降采样",
+      "module": "python/ai_studio/preview.py、python/ai_studio/renderopts.py、python/ai_studio/ops_local.py、python/ai_studio/previewcache.py、python/tests/test_preview_downscale.py（新增）",
+      "status": "done",
+      "date": "2026-12-11",
+      "purpose": "含人脸算子的预览计划一律原分辨率执行：24MP 人像的修脸配方单帧约 16.5s，拖滑杆基本不可用。而这类计划里绝大多数脸在降到 1280 后仍然远超算子闸门，原分辨率执行纯属浪费。",
+      "implementation": {
+        "决策三分支": "`render()` 按计划分三支：① 无「绝对像素闸门」算子 → 降采样执行（原有口径）；② 闸门全是人脸算子（`FACE_OPS`）→ 先在**原图**上检测一次人脸，每张脸「短边 × 缩放系数 ≥ FACE_GATE_PX × FACE_GATE_MARGIN」就整条链降采样，否则保持原分辨率；③ 含 `local_upscale` / `upscale` → 恒原分辨率（它们的绝对像素语义是放大倍数，缩图会直接改结果）。",
+        "闸门口径不抄数": "`FACE_GATE_PX` 直接取 `ops_local._MIN_FACE_PX`(48) / `landmark.MIN_FACE_PX`(40) / `facewarp._MIN_PIXELS`(120) 三者最大值 =120，不在 preview 层另抄一份数字 —— 抄一份就会和算子层漂移。",
+        "余量与短边": "液化判的是 **68 点下颌宽**，比 SCRFD 脸框窄约 0.85~0.95，故取 1.25 余量；闸门比较的是脸框**短边**而不是长边。",
+        "为什么必须在原图上检测": "SCRFD 自身有 24px 下限：缩到 1280 后才 10px 的脸在预览图上根本检不出来，那时「预览图上没脸」既可能是真没脸、也可能是脸小到检不出，两种情况处理方式相反，只有原图检测能区分。检测抛异常一律保守回退原分辨率。",
+        "半径换算（预览不能比出片更狠）": "降采样执行时把 `ctx.res_scale` 下传给算子：`ops_local.smooth_image` 先按 `face_w / scale` 取半径再乘回 `scale`。两个 `radius_for_face` 都带绝对像素夹取（磨皮 2~8px、祛痘 6~28px），直接拿缩小后的脸宽算会改变相对力度（24MP 脸宽 720px：原图占比 1.1%，1280 下变 2.0%）。`scale=1` 时逐字等价，正式出片路径完全不变。",
+        "缓存版本": "`previewcache` 的键里加 `_RENDER_VERSION=2`：缓存按 LRU 活 7 天，不带版本会把旧口径算出来的图当命中返回。改了「同一份计划渲染出什么」就必须 +1。",
+        "已解码原图复用": "问完脸宽后，已解码的 24MP 原图直接交给 `srccache.fitted` 当 loader，省掉一次重复解码（`fitted` 仍按「源文件指纹 + 长边」落缓存）。"
+      },
+      "highlights": [
+        "实测 24MP 人像的修脸配方预览：16.5s → 1.2s。",
+        "小脸（缩后不过闸门）仍回原分辨率 —— 不会出现「预览里磨皮/液化不起作用」的老坑。",
+        "多脸计划里只要**有一张**脸不过闸门就整条链原分辨率，不做「大部分能处理就缩」的取舍。",
+        "`max_edge<=0`（原图口径）不白跑检测；`scale=1` 与正式出片路径行为逐字不变。"
+      ],
+      "tests": [
+        "python -m unittest python.tests.test_preview_downscale：16 tests OK（纯判定，不跑算子链、不需要模型）。",
+        "覆盖四条语义：既有 `_requires_full_res` 口径不变 / 只有人脸闸门可按缩放比换算 / 闸门值必须等于算子层最严值 / 检测失败保守回退。",
+        "手工实测：24MP 人像修脸配方预览 16.5s → 1.2s。"
+      ],
+      "keywords": [
+        "预览提速",
+        "降采样",
+        "人脸闸门",
+        "FACE_OPS",
+        "FACE_GATE_PX",
+        "FACE_GATE_MARGIN",
+        "res_scale",
+        "下颌宽",
+        "previewcache 版本",
+        "修脸配方",
+        "FEAT-251"
+      ],
+      "related_files": [
+        "python/ai_studio/preview.py",
+        "python/ai_studio/renderopts.py",
+        "python/ai_studio/ops_local.py",
+        "python/ai_studio/previewcache.py",
+        "python/tests/test_preview_downscale.py"
+      ],
+      "created_at": "2026-12-11T19:20:00+08:00",
+      "updated_at": "2026-12-11T19:20:00+08:00"
     }
   ],
-  "updated": "2026-12-11T16:50:00+08:00"
+  "updated": "2026-12-11T19:20:00+08:00"
 }
