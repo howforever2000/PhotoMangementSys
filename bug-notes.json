@@ -7866,7 +7866,64 @@
       "lesson": "「验证脚本失败」和「产物真的错」必须能区分开：断言里只要出现「遍历期望项、逐项判缺失」，就必须先确认取证动作本身成功（退出码 + 输出形状），否则空结果会被读成「全部不符」。另外 PowerShell 5.1 与 7 给原生 exe 传对象的展开规则不同（FileInfo→文件名 vs FullName），跨版本脚本一律显式传字符串。",
       "created_at": "2026-12-09T21:25:00+08:00",
       "fixed_at": "2026-12-09T21:25:00+08:00"
+    },
+    {
+      "id": "BUG-2026-1211-001",
+      "title": "扫描分组工具「点不进去」：懒加载 chunk 失效 + 调用处吞掉 router.push 的 reject，表现为点了毫无反应",
+      "status": "fixed",
+      "severity": "high",
+      "symptom": "在 /scan 的任意分区（全局扫描 / 重复清理 / 废片清理 / 入库体检）点「扫描分组工具」tab，按钮能 hover、光标正常，点下去 URL 与页面都不变，无任何提示；而同一排另外三块分区照样能切。重启应用或重新构建前端后恢复正常，过一段时间又复现。",
+      "root_cause": "`/scan/test`（扫描分组工具）是**独立按需 chunk**（router 里 `component: () => import(...)`），而其余四个分区都打包在 ScanHub 同一份 chunk 里 —— 于是 dev server 重启 / 前端资源更新导致旧页面手上的 chunk 名失效时，只有这一块取不到，故障不对称到误导方向（看起来像只有这个按钮坏了）。真正让它「一点反应都没有」的是调用处：ScanHub.pickTab / ScanShell 的 RouterLink 之外，ScanHub 与各分区都用 `.catch(() => {})` 吞掉导航 reject，本意是压掉「重复导航」这种无害错误，同时把「chunk 取不到」一起吞了；router.onError 没有任何订阅者，错误只剩一条没人看的 console 噪声。",
+      "fix": "①新增 utils/routeLoadError.ts：isChunkLoadError 按错误文案特征识别（覆盖 WebView2 / Chromium / Firefox 三种报文，兼容 reject 字符串与 {name,message}）；shouldAutoReload 用 sessionStorage 做 60s 节流；savePendingNav / takePendingNav 记住并补跳目标路径。②router/index.ts 接 router.onError：chunk 类错误首次 → 记目标 + 整页重载，60s 内再失败 → 常驻提示（明确不再重载，防循环）；router.isReady() 后补跳。③非 chunk 类导航失败仍只 console.error，不打扰用户。",
+      "related_files": [
+        "src/router/index.ts",
+        "src/utils/routeLoadError.ts",
+        "src/utils/routeLoadError.test.ts",
+        "src/views/ScanHub.vue",
+        "src/components/scan/ScanShell.vue"
+      ],
+      "log_hint": "app.log 里没有任何后端痕迹（后端根本没被调用）；浏览器 console 能看到 `TypeError: Failed to fetch dynamically imported module: .../TestScan-*.js`，修复后紧跟一条 `[router] 页面组件加载失败`。",
+      "lesson": "①「点某一块没反应，同页其它块正常」先查**这块是不是独立的懒加载 chunk** —— 同一页面里组件打包粒度不同，会造成极不对称的故障，看起来像单个按钮坏了。②`.catch(() => {})` 这类「压掉无害错误」的写法必须与「区分可忽略错误」同时存在：无条件吞掉导航 reject，等于给真故障盖上一层静音。③重载型兜底只做一半是没用的（闪一下还是打不开），必须记目标 + 补跳，并且要有节流，否则从「点了没反应」升级成「无限刷新」。",
+      "created_at": "2026-12-11T15:05:00+08:00",
+      "fixed_at": "2026-12-11T15:05:00+08:00"
+    },
+    {
+      "id": "BUG-2026-1211-002",
+      "title": "分段下载把刚拼好的合并产物当成残留删掉，所有 ≥16MB 的模型下载必然失败（os error 2）",
+      "status": "fixed",
+      "severity": "critical",
+      "symptom": "设置 › 模型管理点「一键下载全部缺失」，本地增强 Real-ESRGAN(69MB) 与本地美颜·人脸解析(93MB) 立刻变成「失败：读取下载文件失败: 系统找不到指定的文件。(os error 2)」；而本地形变(14MB)、文字提取 OCR 识别(10.4MB) 显示「✓ 已下载」。用户直觉是「只有这两个模型坏了」。",
+      "root_cause": "download_segmented 在 fetch_and_concat 返回合并产物后调用 cleanup_partials(dir, spec.name)，清理前缀 `.dl_{模型名}_`；而合并产物文件名是 `.dl_{key}_merged.{ext}`，其中 key = part_key(name, idx) = \"{模型名}_{序号}\" —— 合并产物**落在自己的清理前缀内**，刚拼好就被删。返回给 run() 的 winner 路径已不存在，落位前 validate_model_file 读 metadata 时得到 os error 2。真正修掉的是「清理时机」，不是文件路径或用例长度。",
+      "fix": "删除 download_segmented 内的 cleanup_partials 调用：分片由 fetch_and_concat 合并成功后自行删除；整份残留统一由 run() 在 std::fs::rename(&winner, &dest) **之后**清理 —— 此时 merged 已改名为 dest，dest 不含 .dl_ 前缀，不会命中清理规则。另加三条回归测试钉住命名与时机：merged_segment_file_matches_cleanup_prefix（合并产物必命中前缀）、segment_parts_also_match_cleanup_prefix（分片同因）、cleanup_after_rename_keeps_destination（真实跑 rename → cleanup，断言成品存活、残留清掉）。",
+      "related_files": [
+        "src-tauri/src/model_dl.rs",
+        "src-tauri/src/model_dl_seg.rs"
+      ],
+      "log_hint": "app.log 里只有失败文案，没有额外线索；关键证据在 python/models 目录：残留 .dl_local-gfpgan_0_seg0..3.onnx 与 .dl_local-gfpgan_0_0.onnx 同时存在，说明分段产物一度生成过、随后被清理。",
+      "lesson": "①「某个大小以上才失败」先查该阈值上的分支（这里是 SEG_MIN_BYTES=16MB），不要顺着用户点名的两个模型找差异。②临时文件与最终产物共用一套前缀时，清理函数会命中成品 —— 清理必须发生在「产物已改名离开临时命名空间」之后，这是一条必须用测试钉住的时间线约束，不能靠注释提醒。③性能改造的端到端验证一定要跨过每个分支阈值：f9912a1 当时只拿了 8MB 样本（低于 16MB），恰好绕过分段路径，于是 90 分钟级问题修好了、立刻引入了一个更严重的「大文件全下不了」。",
+      "created_at": "2026-12-11T16:50:00+08:00",
+      "fixed_at": "2026-12-11T16:50:00+08:00"
+    },
+    {
+      "id": "BUG-2026-1211-003",
+      "title": "状态类命令挤在 ENSURE_LOCK 上排队，AOP 计时把排队算成服务耗时，日志刷满假 SLOW",
+      "status": "fixed",
+      "severity": "medium",
+      "symptom": "打开「性能设置」后日志每 2s 出现一组 `[AOP:RET] list_vcr_models END | SLOW | 耗时 6601ms`、`get_vcr_accel ... SLOW | 耗时 6598ms` 等 WARN，用户误判为性能故障。",
+      "root_cause": "这些命令都先调 vision::ensure_service_ready，共享一把 ENSURE_LOCK 做单飞。冷启动 vcr-server 约 6.6s，而设置面板挂载时多个分区同时发起 4~7 条状态请求，全部排在锁上等待。AOP 的 log_call!/log_call_end_with 从命令入口开始计时，把排队等待也计入了「服务耗时」，于是每条都 ≥ SLOW_CALL_MS(1000ms) 被升为 WARN。",
+      "fix": "前端新增 utils/singleFlight.ts，同一命令在飞行中复用同一个 Promise（settle 即清位、失败不缓存），四条只读状态命令（get_vcr_accel / list_vcr_models / get_vcr_threads / get_face_tier_info）统一走 statusCall 包装。排队从 7 条降到 1 条。不做时间窗缓存，避免读到过期读数。",
+      "related_files": [
+        "src/utils/singleFlight.ts",
+        "src/utils/singleFlight.test.ts",
+        "src/stores/content.ts",
+        "src-tauri/src/vision.rs",
+        "src-tauri/src/logger.rs"
+      ],
+      "log_hint": "决定性对照就在同一批日志里：SLOW 6600ms 的命令后面紧跟 `ensure 完成（A段直接命中）| 耗时 8ms` —— 服务本身只花 8ms，慢的是排队。",
+      "lesson": "①同一个 AOP 计时里混进「排队时间」和「服务时间」时，SLOW 告警会失去含义并制造恐慌；看到成批同样数值的 SLOW 且耗时接近某个锁的持有时间，先怀疑串行化而不是真的慢。②前端同时挂载多个分区各发一条状态请求是常见形态，值得在 store 层做单飞 —— 比调大 SLOW 阈值或关掉告警更正确。",
+      "created_at": "2026-12-11T16:50:00+08:00",
+      "fixed_at": "2026-12-11T16:50:00+08:00"
     }
   ],
-  "updated": "2026-12-09T13:25:00.000Z"
+  "updated": "2026-12-11T16:50:00+08:00"
 }

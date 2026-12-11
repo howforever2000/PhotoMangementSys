@@ -10089,7 +10089,194 @@
       "created_at": "2026-12-09T20:05:00+08:00",
       "updated_at": "2026-12-09T20:05:00+08:00",
       "renumber_note": "原登记编号 FEAT-242，因与远端 02edeb2「相册详情·珍珠玻璃视觉稿」撞号，本地落库时重编为 FEAT-245。"
+    },
+    {
+      "id": "FEAT-246",
+      "name": "相册详情页：顶部身份区平铺去卡片 + 左栏极简可折叠 + 搜索无限滚动 + 吸顶页眉导航",
+      "module": "src/views/AlbumDetail.vue、src/components/AlbumMeta.vue、src/components/ContentSearch.vue、src/composables/useBatchReveal.ts、src/utils/railLayout.ts",
+      "status": "done",
+      "purpose": "用户三轮反馈合并：①「不分页，往下滑过程有页眉导航」②「侧边类似相册管理界面不要框框，极简一点，同时优化布局」③「侧边栏可以折叠」④「顶部还是更适合信息铺平且不带卡片，但布局要优化」。核心诉求是同一件事：这一页的信息应该由排版承担层级，而不是靠一层层卡片与分页器分割。",
+      "implementation": {
+        "顶部去卡片": "AlbumMeta 外层去掉 m-surface（边框 + 渐变底 + 阴影）。只读参数不再单独占右列：原「目录 / 首拍 / 创建 / 更新 / 状态」五项竖排小字（读者要竖着扫五遍才能拼出「这是哪一年的相册」），改成标题下方**一行横排事实**（首拍 · 创建 · 更新 · 状态），读成一句话；栅格从三列收敛为两列，标题区不再被 auto 宽的右列挤窄。「目录」一项删除 —— 紧下方 .am-path 已写出完整路径，其最后一段正是它，同屏重复出现两次。窄窗下这行事实随信息列自然换行，不再像旧版把五项直接 display:none 丢掉。",
+        "左栏极简": "去掉 m-surface 与「抬起的玻璃」选中态，改成与相册库页 .side-item 同一套语言：整行可点、选中 = 文字提亮 + 字重 + 底部 1.5px 青柠线（不用整块高亮，一列三项各一块底就成了三个小卡片；也不用左侧竖条，圆角盒子的单侧竖条会被切出弯钩）。栏头「工具」与收起按钮同一行，收起按钮不另占一行。",
+        "左栏折叠": "复用 FEAT-245 的 RailStub / RailCollapseButton 与 utils/railLayout.ts，RailLayout 新增 albumDetailRail 字段（按「页」记而不按「相册」记：折叠是工作习惯，不是某本相册的属性）；宽度常量 ALBUM_DETAIL_RAIL_WIDTHS 展开 216 / 收起 34，用 --ad-rail-w 下发而不是 inline grid-template-columns（inline 会压过 1100px 折单栏的媒体查询）。",
+        "吸顶页眉导航": "面包屑那一行 position:sticky top:54px（= AppHeader 高度），并补齐左右内距与画布底色；左栏那一组面板按钮**真正滚出视野后**才在页眉补一组同样的切换按钮 —— 同一屏里出现两组一模一样的入口，读者会以为它们作用在不同对象上。判据用 IntersectionObserver 观察左栏槽位（rootMargin -54px 遮挡带），不用 scrollY 阈值：读数带高度随窗口宽度变（窄窗两列），固定像素会提前或滞后一整屏。",
+        "搜索无限滚动": "新增 composables/useBatchReveal.ts（按条分批 + 哨兵 IntersectionObserver），替换 ContentSearch 的两个分页器（关键词命中 / 条件过滤各一份独立累计）。每批 24 条 = 网格一行 6 个 × 4 行。换结果必须 reset，否则累计的 shown 停在旧大数值上新结果会整屏铺开；总数变小时把 shown 钳回总数。",
+        "顶栏不透明": "照片会从 AppHeader 的半透明渐变里穿过去，滚动时顶栏上露出缩略图边缘与徽标。本页给顶栏画布底色（其它页面内容短，没暴露过）。",
+        "背景跟随预设皮肤": "**回归修复**：上一版给 .ad-page 铺了不透明 `var(--canvas)`，等于在 App.vue 的背景层（纯色 / 渐变 / 预设皮肤壁纸）之上盖了一张纸 —— 用户在「预设设置」里换的皮肤这一页完全看不见，而相册库页没有 background 所以正常。现在整页不铺底，只保留两处 5~7% 的环境光径向渐变做色温暗示；顶栏改成 canvas 76% 薄纱 + blur(14px)，吸顶面包屑 88% + blur(10px)，既能压住滚过的照片，又不遮壁纸。",
+        "字号统一": "正文只有一个字号 --ad-fs（= --fs-body 12.5px），标题 22px 是唯一例外。原来同一屏混着 9.5 / 10.5 / 11 / 12 / 12.5 / 13 六档：事实行是 9.5px 大写标签 + 11px 值、左栏分组标题 9.5px、副标题 10.5px、标签来自三处不同规则（pearl-glass `.pg .tag` 12px / 全局 `.tag` 13px / 组件内 12px）。现在全部读 --ad-fs，主次只靠字色（--ink / --ink-muted）与等宽字区分；面包屑与 metric-label 是外部组件，在本页作用域内用 :deep 压平，不动公共组件。",
+        "标签就地编辑": "**「不能添加标签」的修复**：标签从标题行拆出独立一行（.am-tags-row），点「添加/编辑标签」后**原地**换成输入框（v-if/v-else 同位置切换），并自动聚焦。旧实现把编辑器渲染在页面底部的 .am-editors 区，点完要往下看才找得到输入框，观感就是「点了没反应」；而且标签混在标题行时数量一多就把标题挤到换行。"
+      },
+      "highlights": [
+        "一屏之内只有一组面板入口：左栏在视口内时页眉不出现切换按钮，左栏滚走后由页眉接管。",
+        "搜索 200 条结果首屏只渲染 24~48 条，滚到底持续追加，收口显示「已显示全部 200 条」，全程无分页器。",
+        "折叠状态跨会话记住，且与创意工坊 / 工作台三个格子互不干扰（同一条 localStorage 键，读-改-写）。",
+        "顶部只读参数从竖排五项收敛为一行事实，栅格三列→两列，标题不再被压窄；左栏从 216 收起成 34 的窄轨后，工作窗宽度 1122 → 1338px。",
+        "对比度：小号标签从 --ink-faint（3.93:1）/--ink-soft（浅色 3.4:1）统一改到 --ink-muted，浅深两档实测 5.77:1 / 9.26:1，均过 AA。"
+      ],
+      "tests": [
+        "npm run test 全量 455 tests OK（railLayout 新增 1 条「相册详情页左栏与工作台互不影响」）。",
+        "npx vue-tsc --noEmit 通过。",
+        "_verify_ad.cjs（Playwright + Tauri stub）24 条断言全绿：左栏无边框无填充、收起出 34px 窄轨且不撑满整列、刷新保持收起、点窄轨可展开、未滚动时页眉不出现切换按钮、滚动后面包屑吸顶 top≈54、滚动后左栏确已出视口且屏幕上只剩一组入口、页眉可切面板、无分页器、首屏只渲染两批以内、滚到底持续追加到 200 并正确收口、1000px 窄窗折单栏、无横向溢出、零页面报错。",
+        "双主题对比度实测：浅色 5.77:1 / 深色 9.26:1（SPEC 标签、左栏未选中项与副标题）。",
+        "impeccable detect --json 对三个改动文件返回空数组。",
+        "_verify_top.cjs（Playwright）22 条断言全绿 ×2 视口（1440 / 1000）：事实行落在信息列内、四条且横排同一行、高度 19px（只占一行）、栅格只剩两列、标题单行不折行、「目录」不再与路径重复、路径仍在、对比度 9.26:1、无报错。",
+        "_verify_three.cjs（Playwright）12 条断言全绿：页面根节点背景透明（皮肤可透出）、全局背景层存在、顶栏半透明且有 blur、正文 6 个字段字号全为 12.5px、标题 22px、无小于 12px 小字、点编辑标签就地展开、输入框自动聚焦、回车加入标签成功、零报错。"
+      ],
+      "keywords": [
+        "相册详情",
+        "FlatMeta",
+        "去卡片",
+        "信息平铺",
+        "左栏折叠",
+        "rail",
+        "RailStub",
+        "无限滚动",
+        "useBatchReveal",
+        "吸顶页眉",
+        "IntersectionObserver",
+        "sticky",
+        "feat246"
+      ],
+      "related_files": [
+        "src/views/AlbumDetail.vue",
+        "src/components/AlbumMeta.vue",
+        "src/components/ContentSearch.vue",
+        "src/composables/useBatchReveal.ts",
+        "src/utils/railLayout.ts",
+        "src/utils/railLayout.test.ts"
+      ],
+      "created_at": "2026-12-10T23:20:00+08:00",
+      "updated_at": "2026-12-11T14:45:00+08:00"
+    },
+    {
+      "id": "FEAT-247",
+      "name": "扫描分组工具结果区改版：三份结果收敛成极简侧栏 + 单面板（一屏不再往下滑）+ 懒加载失败不再静默",
+      "module": "src/views/TestScan.vue、src/components/scan/ScanManifestTable.vue、src/router/index.ts、src/utils/routeLoadError.ts（新增）、src/utils/routeLoadError.test.ts（新增）",
+      "status": "done",
+      "purpose": "用户两条诉求：①「扫描分组工具点不进去」——排查确认不是点击逻辑坏了，而是该页是独立懒加载 chunk，dev server 重启 / 资源更新后 chunk 名失效，router.push 被 reject 而调用处 `.catch(() => {})` 把错误吞掉，表现为能 hover 但点了毫无反应（同模块其它三块都在 ScanHub 同一 chunk 里，所以照样能点，故障极不对称）。②「三个结果直接显示在一页、需要向下滑动，改成无边框极简侧边栏导航三个结果，同时优化排布」。",
+      "implementation": {
+        "懒加载失败可恢复": "新增 utils/routeLoadError.ts：isChunkLoadError 按三种浏览器（WebView2 / Chromium / Firefox）的错误文案特征判定（含 reject 字符串与 {name,message} 形态）；shouldAutoReload 用 sessionStorage 做 60s 节流，首次失败整页重载、窗口内再失败只给常驻提示（防刷新死循环）；savePendingNav / takePendingNav 记住并补跳目标路径 —— 只重载不补跳等于「闪一下还是打不开」。路由层在 router.onError 里接住并 console.error 落痕，router.isReady() 后补跳。",
+        "结果区侧栏化": "TestScan 三份结果（分组预览 / 结果明细 / 识别清单）从「三张全宽卡上下堆叠」改为 .result-dock = 132px 极简左栏 + 单面板。左栏无边框无底色，选中只用一道 2px 竖条 + 琥珀字，每项带张数读数；兜底档（未知年份）挂在左栏底部用告警色，点它直接跳清单。右面板页头 / 滚动体 / 脚条三段定高，三份共用一条脚条（导出预览清单），明细专属控件（缩格子、卡片·分组切换）只在结果明细时出现。默认落「分组预览」——破坏性操作前最该先看它。",
+        "版面保证": "结果区要在**一屏内**成立，所以上方「步骤条 + 任务卡 + 分组规则」≈350px 在有结果时默认收起，留一行摘要（目录 + 读数 + 「分组设置」+「按年·地点组织移动」）；展开态在规则卡页角提供「收起设置」出口（只重载收起无出口会把用户困在设置里）。",
+        "清单表 fill 档": "ScanManifestTable 新增 fill 属性：父级是定高 flex 列时表格自己吃剩余高度、成为唯一滚动区（max-height 内联样式改为仅在非 fill 档下发）。否则两层滚动会让表头 sticky 的参照物错位，表头跟着内容一起滚走。",
+        "实测版面": "1920×1080 / 1600×1000 / 1440×900 / 1280×800 / 1100×760 五档全部 pageScrolls=false；结果面板高度 720 / 640 / 540 / 440 / 243px。窄窗（≤900px）左栏改横排 tab、竖条改底部横条，rail 需显式 flex:none（否则被纵向 flex 压成 0，tab 直接消失）。"
+      },
+      "related_files": [
+        "src/views/TestScan.vue",
+        "src/components/scan/ScanManifestTable.vue",
+        "src/router/index.ts",
+        "src/utils/routeLoadError.ts",
+        "src/utils/routeLoadError.test.ts"
+      ],
+      "keywords": [
+        "扫描分组工具",
+        "点不进去",
+        "懒加载",
+        "chunk 失效",
+        "router.onError",
+        "结果区",
+        "侧边栏",
+        "极简",
+        "一屏",
+        "分组预览",
+        "识别清单",
+        "ScanManifestTable",
+        "fill",
+        "FEAT-247"
+      ],
+      "tests": "vue-tsc 0 错；npm test 465 过（新增 routeLoadError 10 条）；vite build 成功；Playwright 实测五档视口无整页滚动、三栏切换无重叠、窄窗横排成立；生产构建下拦掉 TestScan chunk 复现「点了没反应」→ 首次自动重载 + 补跳、60s 内二次失败只出常驻提示（不重载）。",
+      "created_at": "2026-12-11T15:05:00+08:00",
+      "updated_at": "2026-12-11T15:05:00+08:00"
+    },
+    {
+      "id": "FEAT-248",
+      "name": "模型下载：修复分段下载自删导致的大文件下载全失败 + GitHub 加速源补第三备用镜像",
+      "module": "src-tauri/src/model_dl.rs、src-tauri/src/db/mod.rs（测试夹具）",
+      "status": "done",
+      "purpose": "用户反馈「一键下载全部缺失」时 Real-ESRGAN(69MB) 与本地美颜(93MB) 报「读取下载文件失败: 系统找不到指定的文件。(os error 2)」，而更小的 landmark(14MB) 与 OCR rec(10.4MB) 正常。要求顺带核查所有模型下载路径是否可用并加一个备用镜像。",
+      "implementation": {
+        "根因（自删）": "download_segmented 收尾调 cleanup_partials(dir, spec.name)，清理前缀 `.dl_{模型名}_`；而合并产物名是 `.dl_{key}_merged.onnx`，key = \"{模型名}_{序号}\" —— 成品落在自己的清理前缀内，刚拼好就被当残留删掉。返回给 run() 的路径已不存在，落位前 validate_model_file 读 metadata 即失败。由 f9912a1（2026-11-19 下载提速）引入，当时端到端只验了 8MB 样本（低于 SEG_MIN_BYTES 16MB），恰好没走分段路径，漏掉了。",
+        "影响面": "所有 >= 16MB 的单文件下载全失败：local-esrgan(69MB)、local-gfpgan(340MB)、local-faceparse(93MB)、chinese-clip-fp32(753MB)、face-precise(16.9MB)。低于阈值的走单流路径，不受影响 —— 这与用户看到的「小的能下、大的报错」完全吻合。",
+        "修法": "删掉 download_segmented 里那次提前清理。分片由 fetch_and_concat 自己在合并成功后删除；整份残留统一由 run() 在 rename 落位之后清理 —— 那时成品已改名为 dest（dest 不含 .dl_ 前缀，实测不命中清理规则），删的才是真残留。",
+        "第三条镜像": "GITHUB_MIRRORS 从 2 个扩到 3 个，新增 ghfile.geekertao.top。依据是「直连兜底在 GitHub Release 上并不成立」：实测 facefusion 三个资产直连全部超时（UND_ERR_CONNECT_TIMEOUT / 15s 无响应），两个镜像同时被限流时就没有退路。另候选实测：cdn.gh-proxy.org 通但与已有 gh-proxy.com 同运营方（风险集中）；ghproxy.net 通但 7.6~8.4s 过慢；gh.ddlc.top 与 ghproxy.cxkpro.top 429；ghproxy.site 返回 HTML；gh.llkk.cc 与 gh.zwy.one 超时；gh.h233.eu.org 403。"
+      },
+      "highlights": [
+        "修后本地下载不再有 16MB 断崖：分段路径的成品一定活到落位之后。",
+        "GitHub 候选从「两镜像 + 直连」变成「三镜像 + 直连」，且直连本就不可用 —— 真实冗余从 2 条变 3 条。",
+        "expand_github_mirrors 与 update.rs 共用同一张表，应用内更新的下载一并受益。",
+        "顺带修复 cargo test 在 HEAD 编不过（CreateAlbumInput.bind_person_name 漏补 8 处测试夹具），单测恢复可用。"
+      ],
+      "tests": [
+        "cargo test --lib model_dl 22 passed（新增 3 条回归：merged_segment_file_matches_cleanup_prefix / segment_parts_also_match_cleanup_prefix / cleanup_after_rename_keeps_destination）。",
+        "cargo test --lib 全量 303 passed。",
+        "node 端到端复刻同一命名规则：落位前清 → 确认自删（复现原 bug）；落位后清 → 成品存活 + 残留清掉。",
+        "全部下载路径实测 34 条（Range 1 字节）：ghfast 5/5、gh-proxy 5/5、github 直连 2/5、hf-mirror 8/8、aifasthub 8/8、modelscope 2/2、openvinotoolkit 1/1、离线包 model.zip 3/3。",
+        "三镜像各拉前 64KB 真实数据：全部 206，Content-Range 总长 69,539,503 一致。"
+      ],
+      "keywords": [
+        "模型下载",
+        "os error 2",
+        "分段下载",
+        "cleanup_partials",
+        "合并产物",
+        "自删",
+        "GitHub 镜像",
+        "ghfile.geekertao.top",
+        "GITHUB_MIRRORS",
+        "SEG_MIN_BYTES",
+        "下载路径自检",
+        "FEAT-248"
+      ],
+      "related_files": [
+        "src-tauri/src/model_dl.rs",
+        "src-tauri/src/model_dl_seg.rs",
+        "src-tauri/src/db/mod.rs"
+      ],
+      "created_at": "2026-12-11T16:50:00+08:00",
+      "updated_at": "2026-12-11T16:50:00+08:00"
+    },
+    {
+      "id": "FEAT-249",
+      "name": "性能设置：状态类命令前端单飞，消除满屏假 SLOW 告警",
+      "module": "src/utils/singleFlight.ts（新增）、src/utils/singleFlight.test.ts（新增）、src/stores/content.ts",
+      "status": "done",
+      "purpose": "日志里每 2s 刷一组 `list_vcr_models END | SLOW | 耗时 6601ms` / `get_vcr_accel | SLOW | 耗时 6598ms`，但同一批日志里紧跟着 `ensure 完成（A段直接命中）| 耗时 8ms` —— 告警是假的，用户误以为性能出了问题。",
+      "implementation": {
+        "根因": "这些命令在 Rust 侧都先走 vision::ensure_service_ready，那里用 ENSURE_LOCK 单飞保「探测/收养/重启/启动」只做一次。冷启动 vcr-server 约 6.6s，而设置面板挂载时 ModelGpuSettings / AccelSection / ThreadsSection / FaceTierSection 同时各发一条，4~7 条命令一起挤在锁上排队。AOP 计时从命令入口算起，排队时间全被记进「服务耗时」。",
+        "修法": "前端做单飞（utils/singleFlight.ts）：同键请求在飞行中复用同一个 Promise，settle 即清位，失败不缓存。排队从 7 条降到 1 条。只作用于四条只读状态命令：get_vcr_accel / list_vcr_models / get_vcr_threads / get_face_tier_info；写命令与 benchmark 不参与（并发语义不同）。",
+        "为什么不做时间窗缓存": "这些读数会随后端重建而变，缓存 1s 都可能让用户看到过期值。只合并「飞行中」是零风险的 —— 那时结果本来就没出来。"
+      },
+      "highlights": [
+        "SLOW 告警恢复其本来含义：只报真的慢，不再被排队污染。",
+        "设置面板挂载时的 IPC 并发从 7 条降到 1 条，冷启动瞬间的进程压力同步下降。",
+        "失败不缓存 —— 「点重试没反应」这种坑不会因为合并而出现。"
+      ],
+      "tests": [
+        "npm run test 469 passed（新增 singleFlight 4 条：只发一次 / settle 后重发 / 失败不缓存可重试 / 不同键互不影响）。",
+        "npx vue-tsc --noEmit 通过。"
+      ],
+      "keywords": [
+        "SLOW 告警",
+        "单飞",
+        "singleFlight",
+        "ENSURE_LOCK",
+        "ensure_service_ready",
+        "性能设置",
+        "list_vcr_models",
+        "排队",
+        "AOP 计时",
+        "FEAT-249"
+      ],
+      "related_files": [
+        "src/utils/singleFlight.ts",
+        "src/utils/singleFlight.test.ts",
+        "src/stores/content.ts",
+        "src-tauri/src/vision.rs"
+      ],
+      "created_at": "2026-12-11T16:50:00+08:00",
+      "updated_at": "2026-12-11T16:50:00+08:00"
     }
   ],
-  "updated": "2026-12-10T11:05:00.000Z"
+  "updated": "2026-12-11T16:50:00+08:00"
 }
