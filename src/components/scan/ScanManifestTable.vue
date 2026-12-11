@@ -29,8 +29,17 @@ const props = withDefaults(
     root?: string;
     /** 每页渲染的行数；超出则滚动 */
     maxHeight?: number;
+    /**
+     * 撑满父容器高度（父级是定高 flex 列时用）
+     *
+     * 扫描分组工具的结果面板就是这种父级：面板自身定高、内部自己滚。
+     * 这一档下表格拿 `flex:1 + min-height:0`，滚动条只有一条（在表格里），
+     * 表头 sticky 才继续有效 —— 若让外层滚，sticky 的参照物就变了，
+     * 表头会跟着内容一起滚走。
+     */
+    fill?: boolean;
   }>(),
-  { root: "", maxHeight: 420 },
+  { root: "", maxHeight: 420, fill: false },
 );
 
 /** 地点筛选（与页面上的地点 chip 联动；空 = 全部） */
@@ -73,7 +82,7 @@ function togglePlace(key: string) {
 </script>
 
 <template>
-  <div class="mt-wrap">
+  <div class="mt-wrap" :class="{ 'is-fill': fill }">
     <!-- 地点筛选 chip（可点读数；与页面其它 chip 同款语义） -->
     <div v-if="placeOptions.length > 1" class="mt-chips" role="group" aria-label="按地点筛选清单">
       <button
@@ -97,7 +106,7 @@ function togglePlace(key: string) {
       </button>
     </div>
 
-    <div class="mt-scroll" :style="{ maxHeight: `${maxHeight}px` }">
+    <div class="mt-scroll" :style="fill ? undefined : { maxHeight: `${maxHeight}px` }">
       <table class="mt-table">
         <thead>
           <tr>
@@ -135,6 +144,15 @@ function togglePlace(key: string) {
   flex-direction: column;
   gap: 8px;
   min-width: 0;
+}
+/* 撑满档：表格自己吃剩余高度并成为唯一滚动区（表头 sticky 才有参照物） */
+.mt-wrap.is-fill {
+  flex: 1;
+  min-height: 0;
+}
+.mt-wrap.is-fill .mt-scroll {
+  flex: 1;
+  min-height: 0;
 }
 
 /* ---- 地点筛选 chip ---- */

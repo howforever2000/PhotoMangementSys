@@ -78,13 +78,40 @@ const viewMode = ref<"time" | "place">("time");
 const error = ref("");
 /** 性能设置弹窗 */
 const perfOpen = ref(false);
-/** 「扫描结果明细」卡是否展开（默认展开，用户核识别率用的主入口） */
-const detailOpen = ref(true);
+
+/**
+ * 上方「流程 + 任务 + 分组规则」三块是否展开
+ *
+ * ⚠️ 这一条是版面契约，不是装饰：结果区改成「侧栏 + 单面板」后必须在
+ * 一屏内成立，而上面三块（步骤条 106 + 任务卡 112 + 规则卡 134 ≈ 350px）
+ * 是固定高度。1440×900 实测：全展开时结果面板只剩 208px，1280×800 只剩
+ * 108px，到 1100×760 直接被压成 0 —— 结果区等于没显示出来。
+ *
+ * 所以**有结果时默认收起**（结果才是此刻的主角），留一个摘要条提供
+ * 目录 + 读数 + 唯一主操作（组织移动），要改设置再点开。
+ * 无结果时不收起：那时用户正需要规则与步骤引导。
+ */
+const setupOpen = ref(true);
 
 /** 扫描结果（来自 store，脱离组件存活） */
 const photos = computed(() => task.photos);
 /** 运行中（后端权威状态） */
 const running = computed(() => task.running);
+
+/**
+ * 结果出现 / 清空时联动上方设置区的开合
+ *
+ * ⚠️ 必须定义在 `photos` 之后：`watch(..., { immediate: true })` 会在 setup 阶段
+ * 立刻求值一次，写在 `photos` 之前会踩 TDZ（ReferenceError: Cannot access
+ * 'photos' before initialization）—— 那是整页白屏级别的错误，不是少个折叠。
+ */
+watch(
+  () => photos.value.length,
+  (n) => {
+    setupOpen.value = n === 0;
+  },
+  { immediate: true },
+);
 /** 进度（优先实时事件，回落快照） */
 const progress = computed(() => task.progress);
 /** 状态条文案（含「后台执行中」提示） */
@@ -557,6 +584,53 @@ const manifestStat = computed(() => manifestStats(manifestRows.value, stats.valu
  */
 const folderTree = computed(() => buildFolderTree(manifestRows.value));
 
+/* ══════════════════════════════════════════════════════════════════════════
+   结果区：三份结果收敛成「一条极简侧栏 + 一块结果面板」
+   ──────────────────────────────────────────────────────────────────────────
+   改版前三份结果（分组预览 / 结果明细 / 识别清单）是三张全宽卡**上下堆叠**，
+   一页放不下：用户在 1440×900 里要往下滚近两屏才能看到清单，而且三块各自
+   带页头、各自带脚条，读数重复、动作分散。
+
+   现在改成左窄栏导航 + 右侧单面板：
+     · 左栏只管「看哪一份」，带张数读数与兜底档提醒（未知年份用告警色）；
+     · 右面板只渲染当前那一份，**内部**滚动 —— 页面本身不再需要往下滑；
+     · 三份共用一个面板标题行 + 一条脚条（导出/收起），动作不再各写一遍。
+   ══════════════════════════════════════════════════════════════════════════ */
+
+/** 结果区分栏：三份结果各是一块（默认「分组结果预览」——破坏性操作前最该先看它） */
+type ResultTab = "preview" | "detail" | "manifest";
+const resultTab = ref<ResultTab>("preview");
+
+const RESULT_TABS: { key: ResultTab; label: string; hint: string }[] = [
+  { key: "preview", label: "分组预览", hint: "将要创建的两级文件夹" },
+  { key: "detail", label: "结果明细", hint: "逐张缩略图，核对地点识别率" },
+  { key: "manifest", label: "识别清单", hint: "逐张一行：地址 / 年份 / 地点 / 待移动目录" },
+];
+
+/** 侧栏每一项的读数（数字就是「这一份里有多少东西」） */
+const resultTabCount = computed<Record<ResultTab, string>>(() => ({
+  preview: folderTree.value.length ? `${manifestStat.value.folderCount} 个` : "—",
+  detail: stats.value.total ? `${stats.value.total} 张` : "—",
+  manifest: manifestRows.value.length ? `${manifestRows.value.length} 行` : "—",
+}));
+
+/** 当前结果的标题行读数（右面板页头用，随分栏切换） */
+const resultPanelMeta = computed(() => {
+  if (resultTab.value === "preview") {
+    return `${folderTree.value.length} 年 · ${manifestStat.value.folderCount} 个目标文件夹`;
+  }
+  if (resultTab.value === "detail") {
+    return `共 ${stats.value.total} 张 · 有时间 ${stats.value.withTime} · GPS ${stats.value.withGps} · 有地点 ${stats.value.withPlace}`;
+  }
+  return `${manifestRows.value.length} 张 · 每行一张照片的识别结果与待移动目录`;
+});
+
+/** 切分栏：切到「结果明细」时把视图切到卡片墙（那一栏的本义是看图） */
+function pickResult(key: ResultTab) {
+  resultTab.value = key;
+  if (key === "detail" && viewMode.value !== "time") viewMode.value = "time";
+}
+
 /**
  * 导出识别清单 → 复制到剪贴板（FEAT-239：逐张明细，替掉旧的年份·地点汇总）
  *
@@ -796,6 +870,12 @@ const organizePreview = computed(() => {
     </template>
 
     <section class="tool-body">
+      <!-- ═══ 上方设置区（步骤条 + 任务卡 + 分组规则）═══════════════════════
+           有结果时默认收起，只留下面那条摘要 —— 否则结果面板在 1440×900
+           只剩 208px、1280×800 只剩 108px（实测），一屏内根本放不下结果。
+           收起不是隐藏功能：摘要条里带着目录、读数与唯一主操作，
+           点「分组设置」随时展开回完整形态。 -->
+      <div class="setup-zone" :class="{ 'is-collapsed': !setupOpen }">
       <!-- ═══ ① 步骤条：一行四步 + 当前步说明 ════════════════════════════
            主操作不再各自占一行：四个步骤的入口都收进左卡脚条，
            这里只负责「现在在哪一步、为什么」。 -->
@@ -890,6 +970,17 @@ const organizePreview = computed(() => {
               <span class="card-meta">只读扫描 · 不写库 · 不动文件</span>
             </div>
             <div class="ch-side">
+              <!-- 收起：有结果时才出现。展开态会把结果区挤到 240px，
+                   必须留一个明确的出口，否则用户进了设置就回不去看结果。 -->
+              <button
+                v-if="photos.length && setupOpen"
+                class="dp-mini"
+                type="button"
+                title="收起设置，把高度还给结果"
+                @click="setupOpen = false"
+              >
+                收起设置
+              </button>
               <button
                 v-if="task.snapshot.status !== 'idle' && !running"
                 class="iconbtn"
@@ -1051,43 +1142,36 @@ const organizePreview = computed(() => {
           </div>
         </section>
 
-        <!-- 下：最终文件夹树（将要创建的两级文件夹）—— 全宽 -->
-        <section class="dp-card" aria-label="分组结果预览">
-          <div class="dp-card-head">
-            <div class="ch-main">
-              <span class="card-title">分组结果预览</span>
-              <span class="card-meta">
-                {{ folderTree.length }} 年 · {{ manifestStat.folderCount }} 个目标文件夹
-              </span>
-            </div>
-            <div class="ch-side">
-              <span v-if="photos.length" class="dp-tag is-on">待确认</span>
-              <span v-else class="dp-tag">未扫描</span>
-            </div>
-          </div>
+        <!-- 结果三份不再堆在这条规则横条下面：它们改由下方的「侧栏 + 单面板」承担，
+             规则卡只负责「怎么分组」（目录 / 递归 / 预览方式 / 主操作）。 -->
+      </div>
 
-          <!-- 文件夹树：年 → 地点两级（从清单行推导，与清单同源） -->
-          <ScanFolderTree :tree="folderTree" class="folder-tree" />
-
-          <div class="foot-bar">
-            <span class="foot-read">
-              {{
-                photos.length
-                  ? "预览与实际移动一致 · 全部照片都会被移动"
-                  : "扫描后这里会显示将要创建的文件夹"
-              }}
-            </span>
-            <span class="foot-sp" />
-            <button
-              class="dp-mini"
-              :disabled="!photos.length"
-              title="复制识别清单到剪贴板（可粘贴到文本文件或 Excel 保存）"
-              @click="exportPreviewList"
-            >
-              导出预览清单
-            </button>
-          </div>
-        </section>
+      <!-- 收起态摘要：一行说清「扫的是哪、现在什么状态、下一步做什么」。
+           位置在设置区之后，展开状态下不出现（避免同一件事说两遍）。 -->
+      <div v-if="!setupOpen" class="setup-summary slip">
+        <span class="ss-dir" :title="dirPath">{{ dirPath || "未选择目录" }}</span>
+        <span class="ss-sep" aria-hidden="true" />
+        <span class="ss-stat">
+          <b>{{ stats.total }}</b> 张 · <b>{{ manifestStat.folderCount }}</b> 个文件夹 ·
+          <b>{{ stats.withPlace }}</b> 张有地点
+        </span>
+        <span class="ss-sp" />
+        <button class="ss-toggle" type="button" @click="setupOpen = true">
+          分组设置
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M6 9.5 12 15.5 18 9.5" />
+          </svg>
+        </button>
+        <button
+          class="btn btn-danger-soft btn-sm"
+          :disabled="running || !photos.length || !dirPath"
+          title="按「年份/地点」建两级文件夹并移动照片（破坏性，执行前会二次确认）"
+          @click="organizePhotos"
+        >
+          按年·地点组织移动
+        </button>
+      </div>
       </div>
 
       <!-- ④ 移动报告 -->
@@ -1118,173 +1202,221 @@ const organizePreview = computed(() => {
         </details>
       </div>
 
-      <!-- ⑤ 结果区：卡片墙（pageDesign 改版）—— 看图核对识别率，
-           地点 chip 筛选 + 格子缩放 + 灯箱大图；按月分组视图保留为次选 -->
-      <div v-if="photos.length" class="dp-card results-card">
-        <div class="dp-card-head">
-          <div class="ch-main">
-            <span class="card-title">扫描结果明细</span>
-            <span class="card-meta">
-              共 {{ stats.total }} 张 · 有时间 {{ stats.withTime }} · GPS {{ stats.withGps }} · 有地点 {{ stats.withPlace }}
-            </span>
-          </div>
-          <div class="ch-side">
-            <!-- 格子缩放（Ctrl+滚轮同步；双击滑条恢复默认，与 PhotoGrid 同款） -->
-            <PhotoZoomBar
-              v-if="viewMode === 'time'"
-              ref="zoomBarRef"
-              v-model="cellSize"
-              :min="96"
-              :max="320"
-              :disabled="!photos.length"
-              @reset="resetCell"
-            />
-            <span class="seg-mini" role="group" aria-label="明细分组方式">
-              <button type="button" :class="{ 'is-on': viewMode === 'time' }" @click="viewMode = 'time'">卡片</button>
-              <button type="button" :class="{ 'is-on': viewMode === 'place' }" @click="viewMode = 'place'">分组</button>
-            </span>
-            <button class="dp-mini" type="button" @click="detailOpen = !detailOpen">
-              {{ detailOpen ? "收起" : "展开" }}
-            </button>
-          </div>
-        </div>
-
-        <!-- 地点筛选 chip（解析后才有地点可筛；chip = 可点读数，计数 tabular-nums） -->
-        <div v-if="stats.withPlace > 0 && placeChips.length > 1" class="place-chips" role="group" aria-label="按地点筛选">
+      <!-- ═══ ⑤ 结果区：极简侧栏 + 单面板 ═══════════════════════════════════
+           三份结果（分组预览 / 结果明细 / 识别清单）以前是三张全宽卡上下堆叠，
+           一页放不下、要往下滑近两屏。现在左栏只负责「看哪一份」，右面板只渲染
+           当前那一份并在内部滚动 —— 页面本身不再需要滚动。
+           侧栏无边框无底色：选中只靠一道 2px 竖条 + 琥珀字，把注意力留给结果。 -->
+      <section v-if="photos.length" class="result-dock" aria-label="扫描结果">
+        <nav class="rd-rail" aria-label="结果分栏">
           <button
-            class="pc-chip"
-            :class="{ 'is-on': placeFilter === '' }"
-            @click="placeFilter = ''"
+            v-for="t in RESULT_TABS"
+            :key="t.key"
+            type="button"
+            class="rd-item"
+            :class="{ 'is-on': resultTab === t.key }"
+            :aria-current="resultTab === t.key ? 'true' : undefined"
+            :title="t.hint"
+            @click="pickResult(t.key)"
           >
-            <span class="pc-label">全部</span>
-            <span class="pc-n">{{ stats.total }}</span>
+            <span class="rd-label">{{ t.label }}</span>
+            <span class="rd-n">{{ resultTabCount[t.key] }}</span>
           </button>
-          <span class="pc-sp" />
-          <button
-            v-for="c in placeChips"
-            :key="c.key"
-            class="pc-chip"
-            :class="{ 'is-on': placeFilter === c.key, 'is-unknown': c.key === PLACE_UNKNOWN }"
-            :title="c.key === PLACE_UNKNOWN ? '无 GPS 或反查未命中的照片' : `只看「${c.label}」的照片`"
-            @click="togglePlaceFilter(c.key)"
-          >
-            <span class="pc-label">{{ c.label }}</span>
-            <span class="pc-n">{{ c.count }}</span>
-          </button>
-        </div>
 
-        <div v-if="detailOpen" class="results-scroll">
-          <!-- 卡片墙（默认）：缩略图 + 时间 + 地点，整卡点开灯箱 -->
-          <template v-if="viewMode === 'time'">
-            <div
-              class="photo-grid"
-              :style="{ gridTemplateColumns: `repeat(auto-fill, minmax(${cellSize}px, 1fr))` }"
-              @wheel="onGridWheel"
-            >
-              <div
-                v-for="p in visiblePhotos"
-                :key="p.path"
-                :ref="(el) => setCardEl(p.path, el)"
-                class="ph-card"
-                :title="`${p.file_name}\n${fmtTime(p)}\n${fmtCoord(p)}\n点击看大图`"
-                @click="openPreview(p.path)"
-              >
-                <span class="ph-thumb">
-                  <img v-if="thumbSrc(p.path)" :src="thumbSrc(p.path)" alt="" loading="lazy" />
-                  <span v-else class="ph-noimg">{{ p.file_name.slice(0, 1).toUpperCase() }}</span>
-                  <span v-if="p.place" class="ph-place">{{ p.place }}</span>
-                </span>
-                <span class="ph-main">
-                  <span class="ph-name" :title="p.path">{{ p.file_name }}</span>
-                  <span class="ph-time">{{ fmtTime(p) }}</span>
-                </span>
-              </div>
+          <!-- 兜底档提醒：挂在侧栏底部，它是「该去补什么」而不是第四份结果 -->
+          <span class="rd-rail-sp" />
+          <button
+            v-if="manifestStat.unknownYear > 0"
+            type="button"
+            class="rd-warn"
+            title="这些照片没有拍摄时间，会进「未知年份」文件夹"
+            @click="pickResult('manifest')"
+          >
+            <span class="rd-warn-dot" aria-hidden="true" />
+            未知年份 {{ manifestStat.unknownYear }} 张
+          </button>
+          <span v-else class="rd-ok">时间 / 地点两档均可对上</span>
+        </nav>
+
+        <div class="rd-panel">
+          <header class="rd-head">
+            <div class="rd-head-main">
+              <h2 class="rd-title">{{ RESULT_TABS.find((t) => t.key === resultTab)?.label }}</h2>
+              <span class="rd-meta">{{ resultPanelMeta }}</span>
             </div>
-            <p v-if="!visiblePhotos.length" class="group-empty">没有符合当前地点筛选的照片</p>
-          </template>
+            <div class="rd-head-side">
+              <!-- 结果明细专属控件：缩格子 / 卡片·分组切换（其它两栏用不到，不占位） -->
+              <template v-if="resultTab === 'detail'">
+                <PhotoZoomBar
+                  v-if="viewMode === 'time'"
+                  ref="zoomBarRef"
+                  v-model="cellSize"
+                  :min="96"
+                  :max="320"
+                  :disabled="!photos.length"
+                  @reset="resetCell"
+                />
+                <span class="seg-mini" role="group" aria-label="明细分组方式">
+                  <button type="button" :class="{ 'is-on': viewMode === 'time' }" @click="viewMode = 'time'">卡片</button>
+                  <button type="button" :class="{ 'is-on': viewMode === 'place' }" @click="viewMode = 'place'">分组</button>
+                </span>
+              </template>
+              <span v-else-if="resultTab === 'preview'" class="dp-tag is-on">待确认</span>
+              <span v-else class="dp-tag is-on">与实际移动一致</span>
+            </div>
+          </header>
 
-          <!-- 分组视图（次选）：按年·月表格 / 按地点表格（原表格保留，核对数字用） -->
-          <div v-else class="group-list">
-            <template v-if="viewMode === 'place' && placeFilter">
-              <p class="group-empty">
-                当前筛选：<b>{{ placeFilter === PLACE_UNKNOWN ? "未识别" : placeFilter }}</b> ·
-                {{ visiblePhotos.length }} 张（切回「卡片」看图）
-              </p>
+          <!-- 三份结果共用一个滚动容器：每份自己内部滚，页面不再变长 -->
+          <div class="rd-body">
+            <!-- ① 分组预览：年 → 地点两级文件夹（从清单行推导，与清单同源） -->
+            <ScanFolderTree v-if="resultTab === 'preview'" :tree="folderTree" class="folder-tree" />
+
+            <!-- ② 结果明细：地点 chip 筛选 + 卡片墙 / 分组表 -->
+            <template v-else-if="resultTab === 'detail'">
+              <div v-if="stats.withPlace > 0 && placeChips.length > 1" class="place-chips" role="group" aria-label="按地点筛选">
+                <button
+                  class="pc-chip"
+                  :class="{ 'is-on': placeFilter === '' }"
+                  @click="placeFilter = ''"
+                >
+                  <span class="pc-label">全部</span>
+                  <span class="pc-n">{{ stats.total }}</span>
+                </button>
+                <span class="pc-sp" />
+                <button
+                  v-for="c in placeChips"
+                  :key="c.key"
+                  class="pc-chip"
+                  :class="{ 'is-on': placeFilter === c.key, 'is-unknown': c.key === PLACE_UNKNOWN }"
+                  :title="c.key === PLACE_UNKNOWN ? '无 GPS 或反查未命中的照片' : `只看「${c.label}」的照片`"
+                  @click="togglePlaceFilter(c.key)"
+                >
+                  <span class="pc-label">{{ c.label }}</span>
+                  <span class="pc-n">{{ c.count }}</span>
+                </button>
+              </div>
+
+              <!-- 卡片墙（默认）：缩略图 + 时间 + 地点，整卡点开灯箱 -->
+              <template v-if="viewMode === 'time'">
+                <div
+                  class="photo-grid"
+                  :style="{ gridTemplateColumns: `repeat(auto-fill, minmax(${cellSize}px, 1fr))` }"
+                  @wheel="onGridWheel"
+                >
+                  <div
+                    v-for="p in visiblePhotos"
+                    :key="p.path"
+                    :ref="(el) => setCardEl(p.path, el)"
+                    class="ph-card"
+                    :title="`${p.file_name}\n${fmtTime(p)}\n${fmtCoord(p)}\n点击看大图`"
+                    @click="openPreview(p.path)"
+                  >
+                    <span class="ph-thumb">
+                      <img v-if="thumbSrc(p.path)" :src="thumbSrc(p.path)" alt="" loading="lazy" />
+                      <span v-else class="ph-noimg">{{ p.file_name.slice(0, 1).toUpperCase() }}</span>
+                      <span v-if="p.place" class="ph-place">{{ p.place }}</span>
+                    </span>
+                    <span class="ph-main">
+                      <span class="ph-name" :title="p.path">{{ p.file_name }}</span>
+                      <span class="ph-time">{{ fmtTime(p) }}</span>
+                    </span>
+                  </div>
+                </div>
+                <p v-if="!visiblePhotos.length" class="group-empty">没有符合当前地点筛选的照片</p>
+              </template>
+
+              <!-- 分组视图（次选）：按年·月表格 / 按地点表格（核对数字用） -->
+              <div v-else class="group-list">
+                <template v-if="viewMode === 'place' && placeFilter">
+                  <p class="group-empty">
+                    当前筛选：<b>{{ placeFilter === PLACE_UNKNOWN ? "未识别" : placeFilter }}</b> ·
+                    {{ visiblePhotos.length }} 张（切回「卡片」看图）
+                  </p>
+                </template>
+                <template v-for="g in groupByTime()" :key="g.year">
+                  <section v-for="m in g.months" :key="g.year + m.month" class="group">
+                    <h3 class="group-title">
+                      {{ g.year }} · {{ m.month }}
+                      <span class="group-n">{{ m.photos.length }} 张</span>
+                    </h3>
+                    <table class="photo-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">文件名</th>
+                          <th scope="col">拍摄时间</th>
+                          <th scope="col">GPS 坐标</th>
+                          <th scope="col">地点</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr v-for="p in m.photos" :key="p.path">
+                          <td class="p-name" :title="p.path">{{ p.file_name }}</td>
+                          <td class="p-time">{{ p.shoot_time ?? "—" }}</td>
+                          <td class="p-coord">{{ fmtCoord(p) }}</td>
+                          <td class="p-place">{{ p.place ?? "—" }}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </section>
+                </template>
+                <section v-if="viewMode === 'place'" class="group">
+                  <h3 class="group-title">📍 按地点 <span class="group-n">{{ groupByPlace().length }} 个地点</span></h3>
+                  <table class="photo-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">地点</th>
+                        <th scope="col">张数</th>
+                        <th scope="col">代表文件</th>
+                        <th scope="col">GPS 坐标示例</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="g in groupByPlace()" :key="g.place">
+                        <td class="p-name">{{ g.place }}</td>
+                        <td class="p-time">{{ g.photos.length }}</td>
+                        <td class="p-coord" :title="g.photos[0].path">{{ g.photos[0].file_name }}</td>
+                        <td class="p-place">{{ fmtCoord(g.photos[0]) }}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </section>
+                <p v-if="!groupByTime().length" class="group-empty">没有符合当前地点筛选的照片</p>
+              </div>
             </template>
-            <template v-for="g in groupByTime()" :key="g.year">
-              <section v-for="m in g.months" :key="g.year + m.month" class="group">
-                <h3 class="group-title">
-                  {{ g.year }} · {{ m.month }}
-                  <span class="group-n">{{ m.photos.length }} 张</span>
-                </h3>
-                <table class="photo-table">
-                  <thead>
-                    <tr>
-                      <th scope="col">文件名</th>
-                      <th scope="col">拍摄时间</th>
-                      <th scope="col">GPS 坐标</th>
-                      <th scope="col">地点</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr v-for="p in m.photos" :key="p.path">
-                      <td class="p-name" :title="p.path">{{ p.file_name }}</td>
-                      <td class="p-time">{{ p.shoot_time ?? "—" }}</td>
-                      <td class="p-coord">{{ fmtCoord(p) }}</td>
-                      <td class="p-place">{{ p.place ?? "—" }}</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </section>
-            </template>
-            <section v-if="viewMode === 'place'" class="group">
-              <h3 class="group-title">📍 按地点 <span class="group-n">{{ groupByPlace().length }} 个地点</span></h3>
-              <table class="photo-table">
-                <thead>
-                  <tr>
-                    <th scope="col">地点</th>
-                    <th scope="col">张数</th>
-                    <th scope="col">代表文件</th>
-                    <th scope="col">GPS 坐标示例</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="g in groupByPlace()" :key="g.place">
-                    <td class="p-name">{{ g.place }}</td>
-                    <td class="p-time">{{ g.photos.length }}</td>
-                    <td class="p-coord" :title="g.photos[0].path">{{ g.photos[0].file_name }}</td>
-                    <td class="p-place">{{ fmtCoord(g.photos[0]) }}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </section>
-            <p v-if="!groupByTime().length" class="group-empty">没有符合当前地点筛选的照片</p>
+
+            <!-- ③ 识别清单：逐张一行（地址 / 年份 / 经纬度 / 地点 / 待移动目录） -->
+            <ScanManifestTable
+              v-else
+              :rows="manifestRows"
+              :root="dirPath"
+              fill
+              class="manifest-table"
+            />
           </div>
-        </div>
-      </div>
 
-      <!-- ⑦ 识别清单（全宽，最末）：逐张一行 —— 地址 / 年份 / 经纬度 / 地点 / 待移动目录。
-           放在最下面是因为它是**核对用**的明细（几千行），不该跟上面的
-           规则卡/文件夹预览/卡片墙抢同一屏空间；用户想核对时往下滚即可。 -->
-      <div v-if="photos.length" class="dp-card manifest-card">
-        <div class="dp-card-head">
-          <div class="ch-main">
-            <span class="card-title">识别清单</span>
-            <span class="card-meta">
-              {{ manifestRows.length }} 张 · 每行一张照片的识别结果与待移动目录
+          <!-- 三份共用一条脚条：左边说清当前这份的语义，右边是导出 -->
+          <footer class="rd-foot">
+            <span class="foot-read">
+              {{
+                resultTab === "preview"
+                  ? "预览与实际移动一致 · 全部照片都会被移动"
+                  : resultTab === "detail"
+                    ? "点任意缩略图看大图核对地点；Ctrl+滚轮缩放格子"
+                    : "每行即将创建的目录与后端组织移动逐字一致"
+              }}
             </span>
-          </div>
-          <div class="ch-side">
-            <span class="dp-tag is-on">与实际移动一致</span>
-          </div>
+            <span class="foot-sp" />
+            <button
+              class="dp-mini"
+              :disabled="!manifestRows.length"
+              title="复制识别清单到剪贴板（可粘贴到文本文件或 Excel 保存）"
+              @click="exportPreviewList"
+            >
+              导出预览清单
+            </button>
+          </footer>
         </div>
-
-        <ScanManifestTable
-          :rows="manifestRows"
-          :root="dirPath"
-          class="manifest-table"
-        />
-      </div>
+      </section>
 
       <!-- ⑥ 空态：未开始 / 扫到 0 张，两种原因文案不同 -->
       <EmptyState
@@ -1357,25 +1489,306 @@ const organizePreview = computed(() => {
 }
 
 /* ---- 正文容器 ----
-   ⚠️ **不要写 `flex: 1` + `min-height: 0`**（FEAT-239 修掉的踩坑）：
-   本层是 .scan-body（flex 列 + overflow-y:auto）里的**内容块**。写 flex:1 会让
-   它被压成 .scan-body 的高度，于是里面的卡片（.dp-card 默认 overflow:visible）
-   各自被压扁、内容溢出画到下一张卡上 —— 表现为「分组规则」标题与上方任务卡的
-   「解析地名 完成」叠字、结果卡只有 28px 高却盖住下面的清单卡。
+   本层是 .scan-body（flex 列 + overflow-y:auto）里的**内容块**，按自然高度
+   排版（flex: none），滚动交给 .scan-body。
 
-   正确做法：正文块按**自然高度**排版（flex: none），滚动交给 .scan-body。
-   这样每张卡都拿到自己的真实高度，页面自然往下延伸。 */
+   例外：结果区（.result-dock）要吃掉剩余高度 —— 它是「左栏 + 单面板」结构，
+   面板内部自己滚，页面整体不该跟着变长。所以 .tool-body 在有结果时是
+   flex 列容器，由 .result-dock 的 flex:1 拿剩余高度；没有结果时
+   （空态）按自然高度，不让 EmptyState 被拉伸成半屏空白。 */
 .tool-body {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  flex: none;
+  /* flex: 1 1 auto 而不是 flex: none：本层要从 .scan-body 手里拿到**确定的高度**，
+     结果区才能靠 flex-grow 吃满剩余空间（不用 `:has()` 去改父组件的 overflow，
+     那种写法在展开设置时会连滚动一起掐掉）。
+
+     ⚠️ FEAT-239 的教训是「卡片被压扁」，但那个坑的前提是**子项没有自己的下限**。
+     现在两个子项都有：.setup-zone 是 flex:none（内容多高就多高）、
+     .result-dock 有 min-height。所以这里给 min-height:0 才安全，而且必需 ——
+     不给的话本层按 min-content 撑住，1280×800 实测整页会溢出 6px、滚动条乱闪。 */
+  flex: 1 1 auto;
   min-height: 0;
 }
 
 /* 直接子卡片一律不参与压缩（内容多高卡就多高） */
 .tool-body > .dp-card {
   flex: none;
+}
+
+/* ---- 上方设置区（步骤条 + 任务卡 + 分组规则）----
+   三块同属「怎么扫描 / 怎么分组」，收起时一起收，展开时一起展开 ——
+   分开放折叠会让人不知道该点哪个。收起态只留 `.setup-summary` 那一行。 */
+.setup-zone {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: none;
+  min-height: 0;
+}
+.setup-zone.is-collapsed > *:not(.setup-summary) {
+  display: none;
+}
+
+/* 收起态摘要：目录 + 读数 + 主操作，一行读完。
+   它不是「折叠标题栏」，是「结果区上方唯一还需要存在的那条信息」。 */
+.setup-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.ss-dir {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  color: var(--fg-2);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.ss-sep {
+  width: 1px;
+  height: 13px;
+  background: var(--rule);
+  flex: none;
+}
+.ss-stat {
+  font-size: 11.5px;
+  color: var(--fg-2);
+  white-space: nowrap;
+  flex: none;
+}
+.ss-stat b {
+  color: var(--fg);
+  font-weight: 660;
+  font-variant-numeric: tabular-nums;
+}
+.ss-sp {
+  flex: 1;
+  min-width: 8px;
+}
+.ss-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--rule);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fg-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  flex: none;
+}
+.ss-toggle:hover {
+  color: var(--fg);
+  background: var(--hover);
+}
+.ss-toggle svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* ---- 结果区：极简侧栏 + 单面板 ----
+   版面契约（这是本改版的核心，改前必须读）：
+     .result-dock  左窄栏 + 右面板，吃掉 .tool-body 的剩余高度
+     .rd-rail      132px，**无边框无底色**：只靠一道 2px 竖条标当前项
+     .rd-panel     右侧唯一实体，页头 / 滚动体 / 脚条三段，高度写死为三段之和
+
+   为什么左栏不要卡片外框：三张全宽卡叠在一起时，页面上有 5 层框
+   （面板 → 卡 → 树节点 → 行），读者要在框里找内容。侧栏改成「没有框」，
+   层级立刻少一层，结果本身才成为页面的主体。 */
+.result-dock {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  gap: 14px;
+  /* 吃掉 .tool-body 的剩余高度；min-height 是「结果区至少还得能用」的下限。
+     250 的来历：1100×760 时读数条折成 3 行（236px），留给结果区的只有 299px，
+     扣掉收起态摘要条 44 + 间距 12 后是 243 —— 取 250 会让整页溢出 7px（滚动条
+     闪一下）；取 240 就完全落在一屏内。窗口最小 960×600 时由 .scan-body 接管滚动。 */
+  flex: 1 1 auto;
+  min-height: 240px;
+  align-items: stretch;
+}
+
+/* ---- 左栏 ---- */
+.rd-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  padding: 2px 0;
+}
+.rd-item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 10px 8px 12px;
+  border: 0;
+  border-radius: 0 8px 8px 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+  color: var(--fg-2);
+  transition: color 0.16s ease, background 0.16s ease;
+}
+.rd-item:hover {
+  color: var(--fg);
+  background: var(--hover);
+}
+/* 当前项：一道竖条 + 琥珀字。竖条贴左沿（不是整块描边）——
+   它表达的是「读到这一行」，不是「这是一个按钮」。 */
+.rd-item.is-on {
+  color: var(--brand-ink);
+  background: var(--brand-soft);
+}
+.rd-item.is-on::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--brand);
+}
+.rd-label {
+  font-size: 12.5px;
+  font-weight: 620;
+  white-space: nowrap;
+}
+.rd-item.is-on .rd-label {
+  font-weight: 680;
+}
+.rd-n {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+  white-space: nowrap;
+}
+.rd-rail-sp {
+  flex: 1;
+  min-height: 8px;
+}
+/* 兜底档提醒：告警色 + 圆点，点它直接跳到清单（那里逐张写明去向） */
+.rd-warn {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--c-danger);
+  font-size: 11px;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+}
+.rd-warn:hover {
+  background: var(--hover);
+}
+.rd-warn-dot {
+  width: 5px;
+  height: 5px;
+  margin-top: 5px;
+  border-radius: 999px;
+  background: currentColor;
+  flex: none;
+}
+.rd-ok {
+  padding: 7px 10px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--fg-2);
+  opacity: 0.75;
+}
+
+/* ---- 右面板 ---- */
+.rd-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  overflow: hidden;
+}
+.rd-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 40px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--rule);
+  flex-wrap: wrap;
+}
+.rd-head-main {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  min-width: 0;
+}
+.rd-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 680;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  color: var(--fg);
+}
+.rd-meta {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.rd-head-side {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  white-space: nowrap;
+}
+/* 滚动体：三份结果共用，各自内部滚（这里是全页唯一滚动区，页面不再变长） */
+.rd-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rd-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  border-top: 1px solid var(--rule);
+  background: color-mix(in srgb, var(--c-fg) 2.4%, transparent);
+  flex-wrap: wrap;
 }
 
 /* 空态允许收缩（EmptyState 自带 72px 大 padding，矮窗下不收会把
@@ -1737,22 +2150,20 @@ const organizePreview = computed(() => {
   height: 14px;
 }
 
-/* ---- 文件夹树（置下全宽卡） ----
+/* ---- 文件夹树（结果面板内的一份） ----
    树自带内部滚动（.ft-tree overflow-y:auto），外层只给 flex:1 + min-height。
-   全宽后每行能同时放下「地名 + 完整路径 + 张数」，路径不再被截断。 */
+   ⚠️ min-height 是「树至少还能读」的底线，也决定结果面板的自然高度。
+   实测（1440×900 / 1280×800）：给 240 时 1280×800 下整页溢出 6px，滚动条会闪；
+   给 180 就不再溢出，且仍能看到 4 个地点行。不足部分由 .rd-body 自己滚动。 */
 .folder-tree {
   flex: 1;
-  min-height: 320px;
+  min-height: 180px;
   min-width: 0;
 }
 
-/* ---- 底部：识别清单（全宽卡） ----
-   清单是**核对用**的明细（几千行），放在最下面独占一整行；
-   它自带内部滚动（ScanManifestTable 的 .mt-scroll 有 max-height）。 */
-.manifest-card {
-  flex: none;
-  min-height: 0;
-}
+/* ---- 识别清单（结果面板内的一份） ----
+   清单是**核对用**的明细（几千行），在侧栏第三项里独占整个面板；
+   它自带内部滚动（fill 档：.mt-scroll 吃剩余高度），表头 sticky 才有效。 */
 .manifest-table {
   min-width: 0;
 }
@@ -2047,17 +2458,9 @@ const organizePreview = computed(() => {
   font-family: var(--font-mono, ui-monospace, monospace);
 }
 
-/* ---- 明细表卡 ---- */
-.results-scroll {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  max-height: 520px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-/* ---- 分组与表格 ---- */
+/* ---- 分组与表格 ----
+   注意：三份结果的滚动都由 .rd-body 统一承担，这里不再各写一层 max-height
+   （两层滚动会让滚轮「先滚里面那层、再滚外面那层」，用户以为卡住了）。 */
 .group-list {
   display: flex;
   flex-direction: column;
@@ -2330,7 +2733,10 @@ const organizePreview = computed(() => {
   font-size: 13.5px;
 }
 
-/* ---- 窄屏 ---- */
+/* ---- 窄屏 ----
+   结果区在窄窗不能维持「132px 左栏 + 右面板」：留给结果只剩 500 多像素，
+   缩略图卡与清单表都会被挤成一列。这里改成**横排 tab 在上、面板在下**，
+   导航语义不变（还是三选一），只是从竖排换成横排。 */
 @media (max-width: 900px) {
   .step-title {
     display: none;
@@ -2349,6 +2755,62 @@ const organizePreview = computed(() => {
   }
   .dp-card {
     padding: 12px;
+  }
+
+  .result-dock {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .rd-rail {
+    /* 横排时它是一条「按钮带」，高度由内容定死 —— 不加 flex: none 会被
+       纵向 flex 容器压成 0（实测 rail h=0，tab 直接消失）。 */
+    flex: none;
+    flex-direction: row;
+    align-items: center;
+    gap: 4px;
+    padding: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .rd-rail::-webkit-scrollbar {
+    display: none;
+  }
+  .rd-item {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 6px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    flex: none;
+  }
+  /* 横排时竖条没有意义：改用底部横条（与 ScanShell 分区 tab 同一语言） */
+  .rd-item.is-on::before {
+    left: 8px;
+    right: 8px;
+    top: auto;
+    bottom: 0;
+    width: auto;
+    height: 2px;
+  }
+  /* 兜底提醒在横排里挂到最右，不再占一行 */
+  .rd-rail-sp {
+    min-height: 0;
+  }
+  .rd-warn,
+  .rd-ok {
+    padding: 4px 8px;
+    white-space: nowrap;
+    flex: none;
+  }
+  .rd-head {
+    padding: 6px 10px;
+  }
+  .rd-body {
+    padding: 8px;
+  }
+  .folder-tree {
+    min-height: 200px;
   }
 }
 </style>
