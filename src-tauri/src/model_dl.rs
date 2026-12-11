@@ -864,8 +864,13 @@ async fn download_segmented(
         crate::model_dl_seg::fetch_and_concat(client, plan, dir, key, ext, cancel, on_bytes).await?;
     // 收尾补报一次，避免最后一小段没赶上节流窗口
     emit_progress(app, spec, base_bytes + counter.get());
-    // 合并完成后清掉所有分片与续传元数据（清理键与单流路径共用同一前缀）
-    cleanup_partials(dir, &spec.name);
+    // 这里**绝不能**再调 cleanup_partials（BUG-2026-1211-002）：
+    // 合并产物名是 `.dl_{key}_merged.{ext}`，而 `key = "{模型名}_{序号}"`，
+    // 清理前缀 `.dl_{模型名}_` 一定会把它自己命中 —— 刚拼好的整份文件被当成
+    // 残留删掉，调用方 `run()` 拿到的路径已经不存在，落位前 `validate_model_file`
+    // 读 metadata 直接报 `读取下载文件失败: 系统找不到指定的文件。(os error 2)`。
+    // 分片由 `fetch_and_concat` 自己在合并成功后删除；整份残留统一由
+    // `run()` 在 `rename` 落位**之后**清理（那时成品已改名为 dest，不会被误删）。
     Ok(merged)
 }
 
@@ -1939,5 +1944,87 @@ mod tests {
         let dup: Vec<String> = ["x", "y", "x"].iter().map(|s| s.to_string()).collect();
         assert_eq!(dedup_urls(dup), vec!["x", "y"]);
         assert!(dedup_urls(Vec::new()).is_empty());
+    }
+
+    /// 分段下载的**合并产物必须活到落位之后**（BUG-2026-1211-002 回归守卫）。
+    ///
+    /// 事故形态：`download_segmented` 收尾调 `cleanup_partials(dir, &spec.name)`，
+    /// 而合并产物名 `.dl_{key}_merged.onnx` 的 `key` 以模型名开头 ⇒ 命中自己的
+    /// 清理前缀 ⇒ 刚拼好就被删 ⇒ 落位前校验读 metadata 报 `os error 2`。
+    ///
+    /// 这条测试不碰网络：直接把「清理前缀」与「分段产物名」两个命名规则对上，
+    /// 断言它们必然相交。只要相交，`download_segmented` 里就不能有任何
+    /// cleanup 调用 —— 谁改了命名规则，这条会立刻红。
+    #[test]
+    fn merged_segment_file_matches_cleanup_prefix() {
+        let dir = std::path::Path::new("models");
+        let key = part_key("local-esrgan", 0);
+        let merged = dir.join(format!(".dl_{key}_merged.onnx"));
+        let name = merged.file_name().unwrap().to_string_lossy().to_string();
+        let prefix = format!(".dl_{}_", "local-esrgan");
+        assert!(
+            name.starts_with(&prefix),
+            "合并产物 {name} 必须落在清理前缀 {prefix} 内 —— \
+             正因如此它只能在落位(rename)之后清理，绝不能在 download_segmented 里清"
+        );
+    }
+
+    /// 分片同样命中清理前缀（与合并产物同因）：分段路径自身不得清理。
+    #[test]
+    fn segment_parts_also_match_cleanup_prefix() {
+        let dir = std::path::Path::new("models");
+        let key = part_key("local-gfpgan", 0);
+        let part = crate::model_dl_seg::part_path(dir, &key, "onnx", 0);
+        let name = part.file_name().unwrap().to_string_lossy().to_string();
+        assert!(
+            name.starts_with(&format!(".dl_{}_", "local-gfpgan")),
+            "分片 {name} 落在清理前缀内，说明分段产物与单流分片共用清理口径"
+        );
+    }
+
+    /// 落位**之后**的清理不会误删成品 —— 这是 `run()` 里那次 cleanup 的安全前提。
+    ///
+    /// 与上一条合起来构成完整的时间线约束：
+    ///   · 落位前（`download_segmented` 内）清 → 删掉自己刚拼好的 merged（事故）
+    ///   · 落位后（`run()` 里 rename 完）清 → merged 已改名成 dest，删的是真残留（正确）
+    #[test]
+    fn cleanup_after_rename_keeps_destination() {
+        // 用 target/ 而不是 std::env::temp_dir()：本机沙箱下测试进程
+        // 对 %TEMP% 的 create_dir_all 会回 `os error 5 拒绝访问`，
+        // 而 target/ 一定可写且随 cargo clean 一起清掉。
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("test-scratch")
+            .join(format!(
+                "cleanup-verify-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0)
+            ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base)
+            .unwrap_or_else(|e| panic!("创建测试目录失败 base={base:?} err={e}"));
+
+        let name = "local-esrgan";
+        let key = part_key(name, 0);
+        // 落位前的现场：合并产物 + 残留分片
+        let merged = base.join(format!(".dl_{key}_merged.onnx"));
+        let stray = base.join(format!(".dl_{key}_seg0.onnx"));
+        std::fs::write(&merged, b"weights").unwrap();
+        std::fs::write(&stray, b"part").unwrap();
+        // 落位：合并产物改名成正式文件名（run() 里的那一步）
+        let dest = base.join("local").join("real_esrgan_x4.onnx");
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::rename(&merged, &dest).unwrap();
+        // 落位后的清理
+        cleanup_partials(&base, name);
+
+        assert!(dest.is_file(), "成品必须存活：{dest:?}");
+        assert!(!stray.exists(), "残留分片必须被清掉：{stray:?}");
+        assert!(!merged.exists(), "merged 已 rename，不应再以原名存在");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
