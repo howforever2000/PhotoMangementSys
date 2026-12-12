@@ -10580,7 +10580,72 @@
       ],
       "created_at": "2026-12-12T21:29:20+08:00",
       "updated_at": "2026-12-12T21:29:20+08:00"
+    },
+    {
+      "id": "FEAT-255",
+      "name": "人物库按账号隔离（persons/faces 加 user_id + 扫描链路透传 + 存量迁移）",
+      "module": "src-tauri/src/persons.rs、python/vcr/persistence/person_store.py、python/vcr/services/{face_service,pipeline}.py、python/server.py",
+      "status": "done",
+      "date": "2026-12-12",
+      "purpose": "同事账号（test）登录后能看到 hao 的全部 948 个人物与人物照片。根因是 persons.db 无账号维度，且脸入库时也没有账号上下文 —— 因此做数据级隔离，而不是只在读取层过滤。",
+      "implementation": {
+        "数据模型": "persons / faces 各加 `user_id INTEGER NOT NULL DEFAULT 0`（Python `_init_schema` 与 Rust `ensure_user_columns` 双向幂等补列 + 索引）。**P 编号仍全局递增**：pid 全库唯一后，photo_content_scan.person_ids、avatar_{pid}.jpg / cover_{pid}.jpg 缓存命名、textdesc 的真名映射都不需要账号维度。",
+        "匹配口径": "`PersonStore.match(emb, user_id)` 只在该账号的质心集合里比对；`register(emb, path, bbox, user_id, ...)` 新建人物也归属该账号。`user_id=0` 的历史行**不参与任何账号的匹配**（宁可多建一簇，也不把别人的脸认成自己的）。向量维度不一致时跳过而不是抛错（128/512 两档混库时防 500）。",
+        "模型登记按账号": "meta key 从全局 `emb_model` 改为 `emb_model:u{uid}`（全局 key 保留作旧库回退）。换模型后只影响该账号的重建/扫描，一个账号重建过不会阻断另一个账号扫描；`/persons/emb_model` 支持 user_id 查询参数，宿主扫描预检按账号判定。",
+        "扫描链路透传": "`/classify_batch` 与 `/classify` 请求体加 `user_id`；pipeline._gpu_channels → face_service.assign → store.register 一路带到落库点。Rust 侧 `vision::classify_paths / classify_album / classify_single / prepare_for_batches / ensure_face_channel_ready` 全部新增 user_id 参数（扫描命令从 session 取）。",
+        "读取与写入收口": "宿主 list_persons / list_persons_in_album / list_person_photos / get_person_photos / get_person_cover(_bulk) 全部要求 session；rename / merge / delete / move_faces 在 SQL 里带 `AND user_id`（merge 前置校验两人同账号）；绑定注入（album_person_map）按「本账号相册」过滤；规则层 `list_photo_paths_by_person(user_id, pid)` 补 user_id 条件；textdesc 的真名映射按账号取。",
+        "按账号重建": "`reset_registry(user_id)` 只删本账号的 persons/faces/该账号照片上的 face_overrides 与该账号的 emb_model 登记，返回被删 pid 列表供精准清头像缓存（不再全库清 948 张封面）；`face_rebuild_mark_from_content(user_id)` 只登记本账号照片。",
+        "存量迁移": "`persons::migrate_user_scope(albums)`（幂等，meta `user_scope_v1`）：照片路径按最长相册前缀定账号；人物取所属脸最多的账号，`face_count` 按实际行数校正；同一 P 编号被多账号共用 → 给人少的账号新建编号（质心用该组脸重算）并返回拆分明细，由 lib.rs 调 `sync_person_ids_for_paths` 改写 photos.db；无主脸跟随人物、无脸人物归兜底账号（最早账号）；把旧全局 `emb_model` 复制给每个有人的账号。"
+      },
+      "highlights": [
+        "真实库副本实测迁移：persons=948 / faces=21457 全部归到账号 1，账号 2 得到 0；二次启动 already=true（幂等）；耗时 5.2s、只在首次启动发生一次。",
+        "P 编号保持全局唯一 → avatar/cover 缓存命名、photo_content_scan.person_ids、textdesc 全都不用改，改动面大幅收敛。",
+        "破坏性操作全部带账号：test 点「重建人物库」不再能清掉 hao 的 948 个人物 + 21457 张脸（原本是无 WHERE 的 DELETE 全表）。",
+        "模型登记按账号：一个账号换模型重建后，另一个账号的扫描不会被模型闸门误拦。"
+      ],
+      "tests": [
+        "python/tests/test_person_store_user_scope.py 8 条：同脸两账号各建 P 编号、同账号二次扫描合并、user_id=0 不参与匹配、跨账号改名/合并/删除均拒绝、按账号重建只清自己、模型登记按账号、历史行在 emb_model_info 里可见、老库自动补列。",
+        "src-tauri persons::tests 新增 3 条：owner_of_path 最长前缀判归属（含大小写/目录边界）、迁移按相册分配并写 per-user 模型登记 + 幂等、跨账号共用 P 编号拆分为新人物质心指向自己那组脸。",
+        "cargo test --lib：319 条全绿（含 12 ignored）；python tests（.venv-vcr）：424 passed，5 failed 均为 test_ov_runtime_discovery 的环境相关旧失败（与本次改动无关）。",
+        "npx vue-tsc --noEmit 无错误。"
+      ],
+      "keywords": [
+        "多账号隔离",
+        "persons.db",
+        "user_id",
+        "人物库",
+        "人脸聚类",
+        "质心匹配",
+        "迁移",
+        "user_scope_v1",
+        "emb_model:u",
+        "classify_batch",
+        "person_ids",
+        "重建人物库",
+        "FEAT-255",
+        "BUG-2026-1212-001"
+      ],
+      "related_files": [
+        "src-tauri/src/persons.rs",
+        "src-tauri/src/vision.rs",
+        "src-tauri/src/content.rs",
+        "src-tauri/src/textdesc.rs",
+        "src-tauri/src/album.rs",
+        "src-tauri/src/lib.rs",
+        "src-tauri/src/avatar.rs",
+        "src-tauri/src/db/content.rs",
+        "src-tauri/src/db/mod.rs",
+        "python/vcr/persistence/person_store.py",
+        "python/vcr/services/face_service.py",
+        "python/vcr/services/pipeline.py",
+        "python/vcr/schemas.py",
+        "python/server.py",
+        "python/tests/test_person_store_user_scope.py",
+        "src/components/PersonGallery.vue"
+      ],
+      "created_at": "2026-12-12T21:46:55+08:00",
+      "updated_at": "2026-12-12T21:46:55+08:00"
     }
   ],
-  "updated": "12/12/2026 21:29:20"
+  "updated": "2026-12-12T21:46:55+08:00"
 }

@@ -105,8 +105,11 @@ pub fn real_name(id: &str, name: &str) -> Option<String> {
 }
 
 /// 人物 id → 真名映射（只含有真名的人物；人物库缺失 → 空表，不影响主流程）
-fn person_name_map() -> HashMap<String, String> {
-    crate::persons::list_persons()
+///
+/// 带 `user_id`：人物库是全账号共库，描述只应写入**本账号**给人物起的真名
+/// （否则 test 的描述里会冒出 hao 起的「妈妈」）。
+fn person_name_map(user_id: i64) -> HashMap<String, String> {
+    crate::persons::list_persons(user_id)
         .unwrap_or_default()
         .into_iter()
         .filter_map(|p| real_name(&p.id, &p.name).map(|n| (p.id, n)))
@@ -559,7 +562,7 @@ pub async fn rebuild_text_index(
         person_name_in_desc(&db)
     };
     let name_map: HashMap<String, String> = if include_names {
-        person_name_map()
+        person_name_map(user_id)
     } else {
         HashMap::new()
     };

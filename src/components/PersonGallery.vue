@@ -838,13 +838,14 @@ const vFocus: Directive<HTMLElement> = {
     <!-- 加载失败 -->
     <div v-else-if="loadError" class="pg-state pg-error">
       读取失败：{{ loadError }}
-      <p class="pg-hint">请确认项目目录下存在 python/data/persons.db（执行过人脸识别扫描）。</p>
+      <p class="pg-hint">人物库是本地 SQLite（应用数据目录下的 vcr-data/persons.db），可尝试重启应用后再打开本页。</p>
     </div>
 
     <!-- 空状态 -->
     <div v-else-if="!persons.length" class="pg-state">
       <p>暂无已识别的人物。</p>
       <p class="pg-hint">进入任意相册 → 「综合扫描」（勾选人脸识别）后，识别到的人物会自动登记在此。</p>
+      <p class="pg-hint">人物按账号隔离：这里只显示当前登录账号相册里识别出的人。</p>
     </div>
 
     <!-- 人物卡片网格（FEAT-124：照片裁切封面 + 文字嵌入） -->

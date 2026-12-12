@@ -7923,7 +7923,36 @@
       "lesson": "①同一个 AOP 计时里混进「排队时间」和「服务时间」时，SLOW 告警会失去含义并制造恐慌；看到成批同样数值的 SLOW 且耗时接近某个锁的持有时间，先怀疑串行化而不是真的慢。②前端同时挂载多个分区各发一条状态请求是常见形态，值得在 store 层做单飞 —— 比调大 SLOW 阈值或关掉告警更正确。",
       "created_at": "2026-12-11T16:50:00+08:00",
       "fixed_at": "2026-12-11T16:50:00+08:00"
+    },
+    {
+      "id": "BUG-2026-1212-001",
+      "title": "相册人物没按账号隔离：test 账号能看到 hao 的全部 948 个人物",
+      "status": "fixed",
+      "severity": "high",
+      "symptom": "登录 test 账号进入「智慧相册 → 人物」看到 948 个人物、卡片封面全是 hao 的照片；概览「近期人物」、照片栅格的人物名/人物筛选、人物详情照片同样串号。日志里 list_persons 无论哪个账号都返回 n=948。",
+      "root_cause": "persons.db 从设计上就是**全账号共用**的一张库：persons / faces 两张表都没有 user_id，人脸在扫描时由 Python `PersonStore.register()` 直接写全局库、按全局质心匹配；宿主侧 list_persons / list_person_photos / get_person_photos / list_person_photos 规则层查询（`list_photo_paths_by_person` 只 `WHERE person_ids LIKE`）也都不带账号条件。于是账号只隔离了相册（photos.db），人物库完全没隔离。",
+      "fix": "做**数据级**隔离而非只在读取层过滤：①persons / faces 加 `user_id`（幂等 ALTER，索引 idx_persons_user / idx_faces_user_person），P 编号仍全局递增（pid 全库唯一，photos.db 的 person_ids 与 avatar_{pid}.jpg 缓存命名都不必带账号维度）；②Python `PersonStore` 的 match/register/list/merge/rename/delete/rebuild 全部按 user_id 收口，模型登记改成按账号（`emb_model:u{uid}`）；③`/classify_batch` 请求体加 user_id，pipeline → face_service.assign → register 一路透传，Rust vision 侧从扫描命令带过来；④宿主 commands 全部加 session：list_persons / list_persons_in_album / list_person_photos / get_person_photos / get_person_cover(_bulk) / rename / merge / delete / move_faces，破坏性操作在 SQL 里带 `AND user_id`；⑤「重建人物库」改成只清本账号（原本是无 WHERE 全库 DELETE + 全库清头像缓存 + 全库清 person_ids）；⑥启动时一次性迁移：按「照片路径 → 相册 → 账号」回填存量 user_id，跨账号共用的 P 编号自动拆分（质心用该组脸重算并把 photos.db 的 person_ids 换成新编号），meta 打 `user_scope_v1` 幂等标记。",
+      "related_files": [
+        "src-tauri/src/persons.rs",
+        "src-tauri/src/vision.rs",
+        "src-tauri/src/content.rs",
+        "src-tauri/src/textdesc.rs",
+        "src-tauri/src/album.rs",
+        "src-tauri/src/lib.rs",
+        "src-tauri/src/db/content.rs",
+        "src-tauri/src/db/mod.rs",
+        "python/vcr/persistence/person_store.py",
+        "python/vcr/services/face_service.py",
+        "python/vcr/services/pipeline.py",
+        "python/vcr/schemas.py",
+        "python/server.py",
+        "src/components/PersonGallery.vue"
+      ],
+      "log_hint": "修复前：任何账号 `[AOP:RET] list_persons END | 耗时 12ms | OK | n=948`。修复后：`list_persons END | OK | user=2 n=0`、`user=1 n=948`；首次启动另有 `[persons] 已按账号归属：persons=948 faces=21457 无主脸=0 兜底账号=1 拆分数=0`。",
+      "lesson": "①「账号隔离」不能只查一个入口：这次真正漏的是**写入侧**（人脸入库根本不带账号），只在前端/命令层加过滤会留下「两个账号共用同一簇 → 改名/合并/删除互相影响」的隐患。②pid 保持全局唯一是省掉大量缓存/关联改造的关键决策：一旦改成按账号从 P001 重编，avatar_{pid}.jpg、photo_content_scan.person_ids 全部要带账号维度，改动面翻倍。③存量数据的归属只能从「照片路径 → 相册 → 账号」推导，必须做成启动时一次性幂等迁移，且跨账号共用的簇要拆而不是硬塞给某个账号。",
+      "created_at": "2026-12-12T21:46:55+08:00",
+      "fixed_at": "2026-12-12T21:46:55+08:00"
     }
   ],
-  "updated": "2026-12-11T16:50:00+08:00"
+  "updated": "2026-12-12T21:46:55+08:00"
 }

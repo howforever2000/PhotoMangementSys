@@ -1,21 +1,31 @@
 """持久层：人物注册表（SQLite）
 
 表结构：
-  persons(id TEXT PK, name TEXT, centroid BLOB, face_count INT, created_at TEXT)
+  persons(id TEXT PK, name TEXT, centroid BLOB, face_count INT, created_at TEXT,
+          user_id INT)
     centroid: 512 维归一化均值向量（float32 小端，ArcFace 嵌入）
+    user_id : 该人物**归属的账号**（BUG-2026-1212-001 账号隔离）。
+              match() 只在该账号的人物里比质心 —— 两个账号的照片互不参与
+              对方的聚类；persons.id 仍用**全局**递增的 P 编号（不按账号
+              重新从 P001 开始），这样 pid 在全库唯一，photos.db 的
+              person_ids、头像/封面缓存文件名都不必带账号维度。
   faces(id INTEGER PK AUTOINCREMENT, person_id TEXT, photo_path TEXT,
-        bbox TEXT, embedding BLOB, created_at TEXT)
+        bbox TEXT, embedding BLOB, created_at TEXT, user_id INT)
+    user_id : 登记这张脸时**扫描方**的账号（与所属人物的 user_id 一致；
+              仅用于归属审计与按账号清理，查询按 person_id 即可）
   meta(key TEXT PK, value TEXT)
     emb_model：登记本库嵌入向量所用的 ArcFace 模型文件名。**换模型即换向量
     空间**：register() 发现不匹配会直接报错（而不是静默把新向量与旧质心
     余弦后随机归簇/全部新建），由宿主引导用户重建人物库。
 
 职责：
-  - match(embedding) → 与各 person 质心做余弦相似度，≥FACE_SIM 返回最相近者
-  - register(embedding, photo, bbox) → 命中则并入，否则新建 P 编号
+  - match(embedding, user_id) → 与该账号的 person 质心做余弦相似度，
+    ≥FACE_SIM 返回最相近者（跨账号绝不匹配）
+  - register(embedding, photo, bbox, user_id) → 命中则并入，否则新建 P 编号
   - emb_model_info() → 宿主扫描前预检（registered vs active）
-  - rebuild() → 备份后清空全库（换模型/修复错乱后的显式动作）
-  - merge/rename/list/delete 供前端管理人物
+  - rebuild(user_id) → 备份后清空**该账号**的人物（换模型/修复错乱）
+    user_id=None 时清全库（仅限单账号的老语义 / 排障脚本）
+  - merge/rename/list/delete 供前端管理人物（均按 user_id 收口）
 仅 Python 侧使用，与 Rust 相册库完全解耦（独立 persons.db）。
 """
 import json
@@ -53,7 +63,8 @@ class PersonStore:
                     name TEXT NOT NULL,
                     centroid BLOB NOT NULL,
                     face_count INTEGER NOT NULL DEFAULT 1,
-                    created_at TEXT NOT NULL)"""
+                    created_at TEXT NOT NULL,
+                    user_id INTEGER NOT NULL DEFAULT 0)"""
             )
             conn.execute(
                 """CREATE TABLE IF NOT EXISTS faces (
@@ -62,7 +73,25 @@ class PersonStore:
                     photo_path TEXT NOT NULL,
                     bbox TEXT NOT NULL,
                     embedding BLOB NOT NULL,
-                    created_at TEXT NOT NULL)"""
+                    created_at TEXT NOT NULL,
+                    user_id INTEGER NOT NULL DEFAULT 0)"""
+            )
+            # BUG-2026-1212-001：老库补 user_id 列（幂等）。默认 0 = 尚未归属任何
+            # 账号，由宿主启动时的一次性迁移按「相册目录 → 账号」回填；那次迁移
+            # 落地前 register() 会忽略 user_id=0 的行（宁可少认，不跨账号乱认）。
+            for table in ("persons", "faces"):
+                cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+                if "user_id" not in cols:
+                    conn.execute(
+                        f"ALTER TABLE {table} ADD COLUMN user_id INTEGER NOT NULL DEFAULT 0"
+                    )
+            # 按账号列人物 / 按账号列人脸都要走 user_id 前缀，避免全表扫
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_persons_user ON persons(user_id, id)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_faces_user_person "
+                "ON faces(user_id, person_id)"
             )
             # FEAT-237d：人脸 5 点关键点。历史库没有这列，用 ALTER 幂等补上。
             #
@@ -137,41 +166,87 @@ class PersonStore:
         want = list(config.face_rec_models()) + list(config.face_det_models())
         return [m for m in want if not os.path.isfile(os.path.join(config.MODEL_DIR, m))]
 
-    def _emb_model(self, conn: sqlite3.Connection) -> str | None:
+    def _emb_model(self, conn: sqlite3.Connection, user_id: int | None = None) -> str | None:
+        """登记过的嵌入模型名。
+
+        读取顺序：该账号的 key（``emb_model:u{uid}``）→ 全局旧 key（``emb_model``，
+        单账号时代的口径）→ None。
+
+        为什么按账号分开记：换模型 = 换向量空间。两个账号可以处在不同空间
+        （一个重建过、一个没重建），用一个全局 key 表达不了；于是用户 A 重建后
+        会把用户 B 的旧质心一起判为「模型不匹配」而阻断扫描。
+        """
+        if user_id is not None:
+            row = conn.execute(
+                "SELECT value FROM meta WHERE key=?", (f"emb_model:u{user_id}",)
+            ).fetchone()
+            if row is not None:
+                return row[0]
         row = conn.execute("SELECT value FROM meta WHERE key='emb_model'").fetchone()
         return row[0] if row is not None else None
 
-    def emb_model_info(self) -> dict:
-        """宿主扫描前预检用：登记模型 vs 当前将加载的模型 + 人物数 + 模型文件就绪情况。"""
+    @staticmethod
+    def _set_emb_model(conn: sqlite3.Connection, user_id: int, model: str) -> None:
+        conn.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
+            (f"emb_model:u{user_id}", model),
+        )
+
+    def emb_model_info(self, user_id: int | None = None) -> dict:
+        """宿主扫描前预检用：登记模型 vs 当前将加载的模型 + 人物数 + 模型文件就绪情况。
+
+        persons 计数默认是**全库**（模型一致性是库级契约，任何账号换模型都会
+        让所有人的旧质心失效）；传 user_id 时只报该账号的人物数（界面展示用）。
+        """
         with self._conn() as conn:
-            registered = self._emb_model(conn)
-            n = conn.execute("SELECT COUNT(*) FROM persons").fetchone()[0]
+            registered = self._emb_model(conn, user_id)
+            if user_id is None:
+                n = conn.execute("SELECT COUNT(*) FROM persons").fetchone()[0]
+            else:
+                n = conn.execute(
+                    "SELECT COUNT(*) FROM persons WHERE user_id=?", (user_id,)
+                ).fetchone()[0]
+            unmigrated = conn.execute(
+                "SELECT COUNT(*) FROM persons WHERE user_id=0"
+            ).fetchone()[0]
         active = self._active_rec_model()
         missing = self.missing_face_models()
         return {
             "registered": registered,
             "active": active,
             "persons": n,
+            "unmigrated": unmigrated,
             "ready": active is not None and not missing,
             "missing": missing,
             "model_dir": config.MODEL_DIR,
             "tier": config.active_face_tier(),
         }
 
-    def rebuild(self) -> dict:
-        """备份后清空全库（换模型 / 修复错乱的显式动作，宿主二次确认后调用）。
+    def rebuild(self, user_id: int | None = None) -> dict:
+        """备份后清空人物（换模型 / 修复错乱的显式动作，宿主二次确认后调用）。
 
-        备份文件与库同目录（persons.db.bak-YYYYmmdd-HHMMSS）；清库后 meta 一并
-        清空，下次 register 会写入当前激活模型——期间宿主预检（registered=None）
-        放行，行为与全新安装一致。
+        - `user_id` 给定（正常路径）：只清**该账号**的 persons/faces 与该账号照片
+          上的 face_overrides，其他账号的人物毫发无损；同时删掉该账号的
+          `emb_model:u{uid}` 登记，下次 register 写入当前激活模型→宿主预检
+          （registered=None）放行，行为与该账号全新安装一致。全局旧 key 不动
+          （其他账号还在用它）。
+        - `user_id=None`：清全库（单账号时代的老语义 / 排障脚本）。
+
+        备份文件与库同目录（persons.db.bak-YYYYmmdd-HHMMSS），失败不删原库。
         """
         stamp = time.strftime("%Y%m%d-%H%M%S")
         backup = f"{self.db_path}.bak-{stamp}"
         # 先统计（库为空也允许重建），再 checkpoint 合入 wal，最后物理备份 ——
         # wal_checkpoint(TRUNCATE) 不能在自身写事务内执行，顺序必须这样
+        scope_sql = "" if user_id is None else "WHERE user_id=?"
+        scope_args: tuple = () if user_id is None else (int(user_id),)
         with self._conn() as conn:
-            persons = conn.execute("SELECT COUNT(*) FROM persons").fetchone()[0]
-            faces = conn.execute("SELECT COUNT(*) FROM faces").fetchone()[0]
+            persons = conn.execute(
+                f"SELECT COUNT(*) FROM persons {scope_sql}", scope_args
+            ).fetchone()[0]
+            faces = conn.execute(
+                f"SELECT COUNT(*) FROM faces {scope_sql}", scope_args
+            ).fetchone()[0]
         conn = self._conn()
         try:
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -183,9 +258,22 @@ class PersonStore:
         with self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
-                conn.execute("DELETE FROM faces")
-                conn.execute("DELETE FROM persons")
-                conn.execute("DELETE FROM meta")
+                if user_id is None:
+                    conn.execute("DELETE FROM faces")
+                    conn.execute("DELETE FROM persons")
+                    conn.execute("DELETE FROM meta")
+                else:
+                    # 覆盖记录按照片路径存，先把该账号的路径圈出来再清
+                    conn.execute(
+                        "DELETE FROM face_overrides WHERE photo_path IN "
+                        "(SELECT photo_path FROM faces WHERE user_id=?)",
+                        (int(user_id),),
+                    )
+                    conn.execute("DELETE FROM faces WHERE user_id=?", (int(user_id),))
+                    conn.execute("DELETE FROM persons WHERE user_id=?", (int(user_id),))
+                    conn.execute(
+                        "DELETE FROM meta WHERE key=?", (f"emb_model:u{int(user_id)}",)
+                    )
                 conn.commit()
             except Exception:
                 conn.rollback()
@@ -193,6 +281,8 @@ class PersonStore:
         return {"backup": backup, "persons": persons, "faces": faces}
 
     def _next_id(self, conn: sqlite3.Connection) -> str:
+        # P 编号用**全库**递增（不按账号从 P001 重编）：pid 全局唯一 → photos.db 的
+        # person_ids、avatar_{pid}.jpg / cover_{pid}.jpg 缓存名都不必带账号维度。
         row = conn.execute("SELECT MAX(CAST(SUBSTR(id,2) AS INTEGER)) AS m FROM persons").fetchone()
         n = (row["m"] or 0) + 1
         return f"P{n:03d}"
@@ -240,19 +330,40 @@ class PersonStore:
                 ).rowcount
         return n
 
-    def _person_exists(self, pid: str) -> bool:
+    def _person_exists(self, pid: str, user_id: int | None = None) -> bool:
         with self._conn() as conn:
-            return conn.execute("SELECT 1 FROM persons WHERE id=?", (pid,)).fetchone() is not None
+            if user_id is None:
+                return (
+                    conn.execute("SELECT 1 FROM persons WHERE id=?", (pid,)).fetchone()
+                    is not None
+                )
+            return (
+                conn.execute(
+                    "SELECT 1 FROM persons WHERE id=? AND user_id=?", (pid, int(user_id))
+                ).fetchone()
+                is not None
+            )
 
 
     # ------------------------------------------------------------------
-    def match(self, emb: np.ndarray) -> tuple[str | None, float]:
-        """返回 (person_id, sim) 或 (None, 0)。只与质心比较。"""
+    def match(self, emb: np.ndarray, user_id: int = 0) -> tuple[str | None, float]:
+        """返回 (person_id, sim) 或 (None, 0)。只与**该账号**的质心比较。
+
+        user_id=0 的行是尚未按账号归属的历史数据（宿主启动迁移前）；故意
+        不让它们参与其他账号的匹配 —— 宁可多建一个簇，也不能把自己的人
+        认成别人的那个人（漏归能手工合并，错归会污染两个账号的名字/封面）。
+        """
         with self._conn() as conn:
-            rows = conn.execute("SELECT id, centroid FROM persons").fetchall()
+            rows = conn.execute(
+                "SELECT id, centroid FROM persons WHERE user_id=?", (int(user_id),)
+            ).fetchall()
         best_id, best_sim = None, 0.0
         for r in rows:
             centroid = self._from_blob(r["centroid"])
+            if centroid.shape != emb.shape:
+                # 向量空间防混的兵底：不同模型档位的质心维度不同（128 / 512），
+                # 直接点积会抛 ValueError 把整批变 500。跳过而不是崩。
+                continue
             sim = float(np.dot(emb, centroid) / (np.linalg.norm(emb) * np.linalg.norm(centroid) + 1e-9))
             if sim > best_sim:
                 best_sim, best_id = sim, r["id"]
@@ -263,12 +374,16 @@ class PersonStore:
         emb: np.ndarray,
         photo_path: str,
         bbox: str,
+        user_id: int = 0,
         *,
         allow_new: bool = True,
         update_centroid: bool = True,
         kps: str | None = None,
     ) -> tuple[str | None, float]:
         """匹配或新建人物，返回 (person_id, sim)。
+
+        user_id：本次扫描的账号。只在该账号的人物里做质心匹配，新建人物也归属
+        该账号（BUG-2026-1212-001 账号隔离）。
 
         allow_new/update_centroid 是给“边缘质量脸”（极端侧脸/小脸/轻模糊）用的：
         它们是真脸，并入已有簇无害，但**不能用来新建人物、也不该更新质心**——
@@ -277,6 +392,7 @@ class PersonStore:
 
         allow_new=False 且未匹配上 → 返回 (None, sim)，**不入库**（宁可不标号）。
         """
+        user_id = int(user_id or 0)
         emb = np.asarray(emb, dtype=np.float32)
         norm = np.linalg.norm(emb)
         if norm > 0:
@@ -288,12 +404,14 @@ class PersonStore:
         override = self.lookup_override(photo_path, bbox)
         if override == NO_PERSON:
             return None, 0.0
-        if override is not None and not self._person_exists(override):
+        if override is not None and not self._person_exists(override, user_id):
+            # 覆盖指向的是别的账号的人物（或已被删）→ 当没覆盖，回退质心匹配。
+            # 不报错：照片被导到另一个账号是合法操作。
             override = None
         if override is not None:
             person_id, sim = override, 1.0
         else:
-            person_id, sim = self.match(emb)
+            person_id, sim = self.match(emb, user_id)
         if person_id is None and not allow_new:
             return None, sim
         now = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -307,24 +425,22 @@ class PersonStore:
             )
         with self._conn() as conn:
             # 向量空间防混（换模型后旧质心与新嵌入不可比，混聚 = 静默错挂）：
-            # 已有登记但模型不匹配 → 直接报错，由宿主引导重建人物库。
-            # 库为空/meta 缺失（全新安装或刚重建）→ 记下当前模型后正常登记。
-            registered = self._emb_model(conn)
+            # 该账号已有登记但模型不匹配 → 直接报错，由宿主引导重建人物库。
+            # 无登记（全新安装 / 刚重建）→ 记下当前模型后正常登记。
+            registered = self._emb_model(conn, user_id)
             if registered is not None and registered != active:
                 raise RuntimeError(
                     f"人脸识别模型已切换（{registered} → {active}），"
                     "旧人物库的向量与新模型不可比；请在「人物」页执行「重建人物库」后重新扫描"
                 )
             if registered is None:
-                conn.execute(
-                    "INSERT OR REPLACE INTO meta(key, value) VALUES('emb_model', ?)",
-                    (active,),
-                )
+                self._set_emb_model(conn, user_id, active)
             if person_id is None:
                 person_id = self._next_id(conn)
                 conn.execute(
-                    "INSERT INTO persons(id, name, centroid, face_count, created_at) VALUES(?,?,?,1,?)",
-                    (person_id, person_id, self._to_blob(emb), now),
+                    "INSERT INTO persons(id, name, centroid, face_count, created_at, user_id) "
+                    "VALUES(?,?,?,1,?,?)",
+                    (person_id, person_id, self._to_blob(emb), now, user_id),
                 )
             else:
                 row = conn.execute(
@@ -347,37 +463,53 @@ class PersonStore:
                         (row["face_count"] + 1, person_id),
                     )
             conn.execute(
-                "INSERT INTO faces(person_id, photo_path, bbox, embedding, created_at, kps) "
-                "VALUES(?,?,?,?,?,?)",
-                (person_id, photo_path, bbox, self._to_blob(emb), now, kps),
+                "INSERT INTO faces(person_id, photo_path, bbox, embedding, created_at, kps, user_id) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (person_id, photo_path, bbox, self._to_blob(emb), now, kps, user_id),
             )
         return person_id, sim
 
     # ------------------------------------------------------------------
-    def list_persons(self) -> list[dict]:
-        """列出全部人物。
+    def list_persons(self, user_id: int | None = None) -> list[dict]:
+        """列出人物（传 `user_id` 时只返回该账号的人物）。
 
         `face_count` 是**脸数**（faces 行数）；`photo_count` 是**去重照片数**
         （同一人出现在同一张照片的多张脸上只算一张）。两者语义不同，
         展示「N 张照片」必须用 photo_count（BUG-2026-1208-001）。
         """
+        where = "" if user_id is None else "WHERE p.user_id = ?"
+        args: tuple = () if user_id is None else (int(user_id),)
         with self._conn() as conn:
             rows = conn.execute(
-                "SELECT p.id, p.name, p.face_count, p.created_at, "
+                "SELECT p.id, p.name, p.face_count, p.created_at, p.user_id, "
                 "COALESCE(f.cnt, 0) AS photo_count "
                 "FROM persons p "
                 "LEFT JOIN (SELECT person_id, COUNT(DISTINCT photo_path) AS cnt "
                 "           FROM faces GROUP BY person_id) f ON f.person_id = p.id "
-                "ORDER BY p.id"
+                f"{where} "
+                "ORDER BY p.id",
+                args,
             ).fetchall()
         return [dict(r) for r in rows]
 
-    def merge(self, target: str, source: str) -> bool:
-        """把 source 的人脸与计数并入 target，删除 source。"""
+    def merge(self, target: str, source: str, user_id: int | None = None) -> bool:
+        """把 source 的人脸与计数并入 target，删除 source。
+
+        传 `user_id` 时两人必须都属于该账号，否则拒绝（跨账号合并会把别人的
+        人拖进自己的库里，质心也跟着被污染）。
+        """
         with self._conn() as conn:
-            t = conn.execute("SELECT centroid, face_count FROM persons WHERE id=?", (target,)).fetchone()
-            s = conn.execute("SELECT centroid, face_count FROM persons WHERE id=?", (source,)).fetchone()
+            t = conn.execute(
+                "SELECT centroid, face_count, user_id FROM persons WHERE id=?", (target,)
+            ).fetchone()
+            s = conn.execute(
+                "SELECT centroid, face_count, user_id FROM persons WHERE id=?", (source,)
+            ).fetchone()
             if t is None or s is None or target == source:
+                return False
+            if user_id is not None and (
+                int(t["user_id"]) != int(user_id) or int(s["user_id"]) != int(user_id)
+            ):
                 return False
             tc = self._from_blob(t["centroid"]) * t["face_count"]
             sc = self._from_blob(s["centroid"]) * s["face_count"]
@@ -393,13 +525,26 @@ class PersonStore:
             conn.execute("DELETE FROM persons WHERE id=?", (source,))
         return True
 
-    def rename(self, person_id: str, name: str) -> bool:
+    def rename(self, person_id: str, name: str, user_id: int | None = None) -> bool:
+        """改名；传 `user_id` 时只改属于该账号的人物。"""
+        sql = "UPDATE persons SET name=? WHERE id=?" + (
+            "" if user_id is None else " AND user_id=?"
+        )
+        args: tuple = (name, person_id) if user_id is None else (name, person_id, int(user_id))
         with self._conn() as conn:
-            cur = conn.execute("UPDATE persons SET name=? WHERE id=?", (name, person_id))
+            cur = conn.execute(sql, args)
             return cur.rowcount > 0
 
-    def delete(self, person_id: str) -> bool:
+    def delete(self, person_id: str, user_id: int | None = None) -> bool:
+        """删人物（连带 faces / 覆盖）；传 `user_id` 时只删属于该账号的。"""
         with self._conn() as conn:
+            if user_id is not None:
+                owned = conn.execute(
+                    "SELECT 1 FROM persons WHERE id=? AND user_id=?",
+                    (person_id, int(user_id)),
+                ).fetchone()
+                if owned is None:
+                    return False
             conn.execute("DELETE FROM faces WHERE person_id=?", (person_id,))
             # 人物被删 = 放弃这组聚类，覆盖记录一并清掉，让这些脸能被重新聚类。
             conn.execute("DELETE FROM face_overrides WHERE person_id=?", (person_id,))

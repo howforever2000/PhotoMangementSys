@@ -513,6 +513,43 @@ pub fn run() {
                 }
             };
             logger::log_info("数据库初始化完成");
+            // BUG-2026-1212-001：persons.db 按账号归属的一次性迁移（幂等）。
+            // 必须在任何人物命令/扫描之前：否则旧库的人物 user_id=0，既谁都看不到，
+            // 又会被新扫描当成「全新库」重新聚类一遍（948 人变两套）。
+            // 跨库口径：相册→账号的映射从 photos.db 读，persons 模块不反向依赖 db。
+            {
+                let albums = database.list_album_paths_all_users().unwrap_or_default();
+                match persons::migrate_user_scope(&albums) {
+                    Ok(rep) if !rep.already => {
+                        logger::log_info(&format!(
+                            "[persons] 已按账号归属：persons={} faces={} 无主脸={} 兜底账号={} 拆分数={}",
+                            rep.persons,
+                            rep.faces,
+                            rep.orphan_faces,
+                            rep.fallback_user,
+                            rep.splits.len()
+                        ));
+                        // 跨账号共用的 P 编号被拆开 → 把 photos.db 里那一侧的
+                        // person_ids 换成新编号，否则照片徒标/人物筛选会指向另一账号。
+                        for s in &rep.splits {
+                            let _ = database.sync_person_ids_for_paths(
+                                &s.paths,
+                                Some(&s.old_pid),
+                                Some(&s.new_pid),
+                            );
+                            logger::log_info(&format!(
+                                "[persons] 拆分跨账号人物 {} → {}（账号 {}，照片 {} 张）",
+                                s.old_pid,
+                                s.new_pid,
+                                s.user_id,
+                                s.paths.len()
+                            ));
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => logger::log_error("persons", &format!("账号归属迁移失败（可重试）: {e}")),
+                }
+            }
             // 记住登录表（R2）：登录时写入 3 天 token，启动时恢复免密登录
             if let Err(e) = session::init_schema(database.conn()) {
                 logger::log_error("session", &format!("记住登录表初始化失败: {e}"));

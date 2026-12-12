@@ -543,21 +543,26 @@ pub async fn classify_album(
     batch_size: usize,
     app: &tauri::AppHandle,
     cancel: Option<Arc<AtomicBool>>,
+    user_id: i64,
 ) -> Result<Vec<VisionResult>, String> {
     let photos = collect_images(dir)?;
-    classify_paths(&photos, batch_size, app, cancel).await
+    classify_paths(&photos, batch_size, app, cancel, user_id).await
 }
 
 /// 对显式路径列表批量识别（FEAT-SEM：供增量扫描跳过已入库照片后传入）
+///
+/// `user_id`：本轮扫描的账号。Python 侧用它把人脸落库限制在该账号的人物库里
+/// （BUG-2026-1212-001 人物账号隔离）——漏传 = 往别人的脸库里写脸。
 pub async fn classify_paths(
     paths: &[String],
     batch_size: usize,
     app: &tauri::AppHandle,
     cancel: Option<Arc<AtomicBool>>,
+    user_id: i64,
 ) -> Result<Vec<VisionResult>, String> {
     let client = build_client()?;
-    prepare_for_batches(&client, app, true).await?;
-    classify_paths_prepared(&client, paths, batch_size, app, cancel).await
+    prepare_for_batches(&client, app, true, user_id).await?;;
+    classify_paths_prepared(&client, paths, batch_size, app, cancel, user_id).await
 }
 
 /// 建 HTTP 客户端（与 `classify_paths` 同参数，给「预检一次 + 跑多批」的调用方用）
@@ -578,9 +583,10 @@ pub(crate) async fn prepare_for_batches(
     client: &reqwest::Client,
     app: &tauri::AppHandle,
     wait_models: bool,
+    user_id: i64,
 ) -> Result<(), String> {
     ensure_service_ready(client, app, wait_models).await?;
-    ensure_face_channel_ready(client).await
+    ensure_face_channel_ready(client, user_id).await
 }
 
 /// 已预检过的批量识别：**不再做 ensure**，其余行为与 `classify_paths` 完全一致
@@ -679,6 +685,7 @@ pub(crate) async fn classify_paths_prepared(
     batch_size: usize,
     app: &tauri::AppHandle,
     cancel: Option<Arc<AtomicBool>>,
+    user_id: i64,
 ) -> Result<Vec<VisionResult>, String> {
     let photos = paths.to_vec();
     if photos.is_empty() {
@@ -704,7 +711,7 @@ pub(crate) async fn classify_paths_prepared(
         let t_chunk = std::time::Instant::now();
         let raw = client
             .post(format!("{}/classify_batch", vcr_base()))
-            .json(&serde_json::json!({ "paths": chunk }))
+            .json(&serde_json::json!({ "paths": chunk, "user_id": user_id }))
             .send()
             .await
             .map_err(|e| format!("调用识别服务失败: {e}"))?;
@@ -822,16 +829,20 @@ pub fn walk_image_paths(dir: &str) -> Result<Vec<std::path::PathBuf>, String> {
 /// - 走 /classify_batch 但只传 1 个 path（仍受服务是否就绪控制）
 /// - 复用 parse_item 避免重复代码
 /// - 失败 / 服务不可用时返回 error 项（不是抛错），让上层仍能落库
-pub async fn classify_single(path: &str, app: &tauri::AppHandle) -> Result<VisionResult, String> {
+pub async fn classify_single(
+    path: &str,
+    app: &tauri::AppHandle,
+    user_id: i64,
+) -> Result<VisionResult, String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))?;
     ensure_service_ready(&client, app, true).await?;
-    ensure_face_channel_ready(&client).await?;
+    ensure_face_channel_ready(&client, user_id).await?;
     let resp: serde_json::Value = client
         .post(format!("{}/classify_batch", vcr_base()))
-        .json(&serde_json::json!({ "paths": [path] }))
+        .json(&serde_json::json!({ "paths": [path], "user_id": user_id }))
         .send()
         .await
         .map_err(|e| format!("调用识别服务失败: {e}"))?
@@ -872,7 +883,13 @@ pub async fn classify_single(path: &str, app: &tauri::AppHandle) -> Result<Visio
 /// 本函数把两类静默失败提前变成显式报错：
 ///   ① 模型文件缺失/加载失败 → POST /face/warmup 主动触发惰性加载，必要时轮询等待
 ///   ② 登记向量与新模型不可比 → GET /persons/emb_model（换模型必须重建人物库）
-pub(crate) async fn ensure_face_channel_ready(client: &reqwest::Client) -> Result<(), String> {
+///
+/// `user_id`：本次扫描的账号。模型口径按账号判定（每个账号可能处在不同向量
+/// 空间：一个重建过、一个没重建），因此预检必须带账号。
+pub(crate) async fn ensure_face_channel_ready(
+    client: &reqwest::Client,
+    user_id: i64,
+) -> Result<(), String> {
     // ① 触发人脸通道加载并轮询到就绪（r50 冷加载数秒，给 60s 上限）
     let t0 = std::time::Instant::now();
     let deadline = t0 + Duration::from_secs(60);
@@ -917,6 +934,7 @@ pub(crate) async fn ensure_face_channel_ready(client: &reqwest::Client) -> Resul
     // ② 向量库模型口径一致（旧质心与新嵌入不可比，混聚 = 静默错挂）
     let info: serde_json::Value = client
         .get(format!("{}/persons/emb_model", vcr_base()))
+        .query(&[("user_id", user_id)])
         .send()
         .await
         .map_err(|e| format!("人物库模型预检失败: {e}"))?

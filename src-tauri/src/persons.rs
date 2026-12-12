@@ -76,10 +76,18 @@ fn open_db() -> Result<Option<rusqlite::Connection>, String> {
     // 没有 busy handler 时，任何写冲突都立刻返回 "database is locked"（人工改挂、
     // 改名这些操作会直接报错）。5s 已足以覆盖一次正常写事务。
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    // 结构自愈：老库可能还没有 user_id 列（启动迁移未跑到 / 直接跑单测 / 旧版本建的库）。
+    // 读路径也补一次，避免“no such column: user_id”这种一查就报错的形态。
+    if let Err(e) = ensure_user_columns(&conn) {
+        crate::logger::log_warn(&format!("[persons] 补 user_id 列失败（读路径继续）: {e}"));
+    }
     Ok(Some(conn))
 }
 
-/// 列出全部人物：**已命名的人物排在前面**，组内按**去重照片数**降序、id 升序稳定排序。
+/// 列出**该账号**的人物：**已命名的人物排在前面**，组内按**去重照片数**降序、id 升序稳定排序。
+///
+/// 账号隔离（BUG-2026-1212-001）：`user_id` 是必须参数，不是可选项 ——
+/// persons.db 是全账号共库，漏传就等于把别人的私人人物推到该账号首屏。
 ///
 /// 「未命名」判定与前端 `displayName()` 同口径：name 为空 / 空白 / 等于 id（P001 这类
 /// 自动编号）。为什么要把命名的人提前：人名墙是给用户找人的，900 多个 Pxxx 聚类占满
@@ -90,7 +98,7 @@ fn open_db() -> Result<Option<rusqlite::Connection>, String> {
 /// 照片数口径：一次子查询聚合 `COUNT(DISTINCT photo_path)`，与 `list_person_photos`
 /// 的清单**同源**（一张照片里多张脸只算一张）。用派生表一次扫描 faces 全表聚合，
 /// 不依赖 faces 表上是否存在索引（索引由 Python 侧 `_init_schema` 建，见 BUG-2026-1208-001）。
-pub fn list_persons() -> Result<Vec<PersonEntry>, String> {
+pub fn list_persons(user_id: i64) -> Result<Vec<PersonEntry>, String> {
     let Some(conn) = open_db()? else {
         return Ok(Vec::new());
     };
@@ -101,12 +109,13 @@ pub fn list_persons() -> Result<Vec<PersonEntry>, String> {
              FROM persons p \
              LEFT JOIN (SELECT person_id, COUNT(DISTINCT photo_path) AS cnt FROM faces GROUP BY person_id) f \
                     ON f.person_id = p.id \
+             WHERE p.user_id = ?1 \
              ORDER BY CASE WHEN p.name IS NULL OR TRIM(p.name) = '' OR p.name = p.id THEN 1 ELSE 0 END ASC, \
                       photo_count DESC, p.id ASC",
         )
         .map_err(|e| format!("查询人物失败: {e}"))?;
     let rows = stmt
-        .query_map([], |r| {
+        .query_map(rusqlite::params![user_id], |r| {
             Ok(PersonEntry {
                 id: r.get(0)?,
                 name: r.get(1)?,
@@ -152,6 +161,7 @@ pub fn list_person_photos(pid: &str) -> Result<Vec<String>, String> {
     let Some(conn) = open_db()? else {
         return Ok(Vec::new());
     };
+    // persons.id 全库唯一（P 编号不按账号重编）→ 按 pid 取脸天然不会跨账号。
     let mut stmt = conn
         .prepare("SELECT DISTINCT photo_path FROM faces WHERE person_id = ?1 ORDER BY created_at ASC, id ASC")
         .map_err(|e| format!("查询人物照片失败: {e}"))?;
@@ -174,18 +184,20 @@ pub fn list_person_photos(pid: &str) -> Result<Vec<String>, String> {
 /// - `photo_count` = 相册内**去重后的照片数**（一张脸多次/一图多脸都只算一图）；
 /// - `face_count` = 相册内的人脸行数（脸数语义，与全局 `persons.face_count` 同口径）。
 /// 只返回在当前相册中出现（计数>0）的人物，按相册内照片数降序。
-pub fn list_persons_in_album(album_path: &str) -> Result<Vec<PersonEntry>, String> {
+pub fn list_persons_in_album(user_id: i64, album_path: &str) -> Result<Vec<PersonEntry>, String> {
     if album_path.trim().is_empty() {
         return Ok(Vec::new());
     }
     let Some(conn) = open_db()? else {
         return Ok(Vec::new());
     };
+    // faces 先按账号收口：归属靠相册目录前缀已经足够，但两道条件同时满足才能
+    // 保证「别账号的照片目录偶然与我的相册同前缀」这类脏数据不会漏进来。
     let mut stmt = conn
-        .prepare("SELECT person_id, photo_path FROM faces")
+        .prepare("SELECT person_id, photo_path FROM faces WHERE user_id = ?1")
         .map_err(|e| format!("查询人脸失败: {e}"))?;
     let pairs: Vec<(String, String)> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_map(rusqlite::params![user_id], |r| Ok((r.get(0)?, r.get(1)?)))
         .map_err(|e| format!("查询人脸失败: {e}"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("读取人脸行失败: {e}"))?;
@@ -205,12 +217,12 @@ pub fn list_persons_in_album(album_path: &str) -> Result<Vec<PersonEntry>, Strin
         return Ok(Vec::new());
     }
 
-    // 补充人物显示名（persons 表）；只在当前相册出现过的人物才返回
+    // 补充人物显示名（persons 表）；只在当前相册且属本账号的人物才返回
     let mut stmt2 = conn
-        .prepare("SELECT id, name, created_at FROM persons")
+        .prepare("SELECT id, name, created_at FROM persons WHERE user_id = ?1")
         .map_err(|e| format!("查询人物失败: {e}"))?;
     let rows = stmt2
-        .query_map([], |r| {
+        .query_map(rusqlite::params![user_id], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -242,7 +254,10 @@ pub fn list_persons_in_album(album_path: &str) -> Result<Vec<PersonEntry>, Strin
 }
 
 /// 重命名人物（自定义命名；空名回退为编号本身）
-pub fn rename_person(pid: &str, name: &str) -> Result<(), String> {
+/// 重命名人物（自定义命名；空名回退为编号本身）
+///
+/// 只改属本账号的人物：`user_id` 进 WHERE，别账号的 pid 即使被构造出来也改不动。
+pub fn rename_person(user_id: i64, pid: &str, name: &str) -> Result<(), String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return Err("名称不能为空".into());
@@ -255,8 +270,8 @@ pub fn rename_person(pid: &str, name: &str) -> Result<(), String> {
     let effective: &str = if final_name == pid { pid } else { final_name.as_str() };
     let n = conn
         .execute(
-            "UPDATE persons SET name = ?1 WHERE id = ?2",
-            rusqlite::params![effective, pid],
+            "UPDATE persons SET name = ?1 WHERE id = ?2 AND user_id = ?3",
+            rusqlite::params![effective, pid, user_id],
         )
         .map_err(|e| format!("重命名失败: {e}"))?;
     if n == 0 {
@@ -268,7 +283,8 @@ pub fn rename_person(pid: &str, name: &str) -> Result<(), String> {
 /// 合并人物：source 并入 target（质心加权平均 + faces 迁移 + 删除 source）
 ///
 /// 复刻 python `PersonStore.merge` 的数学逻辑（float32 小端 128 维向量）。
-pub fn merge_persons(target: &str, source: &str) -> Result<(), String> {
+/// 两个人物必须都属于 `user_id`：跨账号合并会把别人的质心/人脸拖进自己的库。
+pub fn merge_persons(user_id: i64, target: &str, source: &str) -> Result<(), String> {
     if target == source {
         return Err("不能合并到自身".into());
     }
@@ -276,17 +292,21 @@ pub fn merge_persons(target: &str, source: &str) -> Result<(), String> {
         return Err(format!("人物注册表不存在: {}", persons_db_path().display()));
     };
 
-    fn read_centroid(conn: &rusqlite::Connection, pid: &str) -> Result<(Vec<u8>, i64), String> {
+    fn read_centroid(
+        conn: &rusqlite::Connection,
+        pid: &str,
+        user_id: i64,
+    ) -> Result<(Vec<u8>, i64), String> {
         conn.query_row(
-            "SELECT centroid, face_count FROM persons WHERE id = ?1",
-            rusqlite::params![pid],
+            "SELECT centroid, face_count FROM persons WHERE id = ?1 AND user_id = ?2",
+            rusqlite::params![pid, user_id],
             |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?)),
         )
         .map_err(|_| format!("人物不存在: {pid}"))
     }
 
-    let (t_blob, t_count) = read_centroid(&conn, target)?;
-    let (s_blob, s_count) = read_centroid(&conn, source)?;
+    let (t_blob, t_count) = read_centroid(&conn, target, user_id)?;
+    let (s_blob, s_count) = read_centroid(&conn, source, user_id)?;
 
     // float32 小端向量加权平均 + L2 归一化（无外部依赖，手写运算）
     fn weighted_average(t: &[u8], tc: i64, s: &[u8], sc: i64) -> Option<Vec<u8>> {
@@ -326,8 +346,11 @@ pub fn merge_persons(target: &str, source: &str) -> Result<(), String> {
             rusqlite::params![target, source],
         )
         .map_err(|e| format!("迁移人脸失败: {e}"))?;
-        conn.execute("DELETE FROM persons WHERE id = ?1", rusqlite::params![source])
-            .map_err(|e| format!("删除源人物失败: {e}"))?;
+        conn.execute(
+            "DELETE FROM persons WHERE id = ?1 AND user_id = ?2",
+            rusqlite::params![source, user_id],
+        )
+        .map_err(|e| format!("删除源人物失败: {e}"))?;
         Ok(())
     })();
     match r {
@@ -340,13 +363,28 @@ pub fn merge_persons(target: &str, source: &str) -> Result<(), String> {
 }
 
 /// 删除人物：连同其全部 faces 行一并删除（直写 persons.db，离线可用）
-pub fn delete_person(pid: &str) -> Result<(), String> {
+///
+/// 只删属本账号的人物：pid 被构造也删不掉别人的。
+pub fn delete_person(user_id: i64, pid: &str) -> Result<(), String> {
     let Some(conn) = open_db()? else {
         return Err(format!("人物注册表不存在: {}", persons_db_path().display()));
     };
     conn.execute_batch("BEGIN IMMEDIATE")
         .map_err(|e| e.to_string())?;
     let r = (|| {
+        // 先验归属：否则 SQL 会先把 faces 删了才发现 persons 行不属本账号
+        let owned: Option<i64> = conn
+            .query_row(
+                "SELECT user_id FROM persons WHERE id = ?1",
+                rusqlite::params![pid],
+                |r| r.get(0),
+            )
+            .ok();
+        match owned {
+            Some(uid) if uid == user_id => {}
+            Some(_) => return Err(format!("人物不属于当前账号: {pid}")),
+            None => return Err(format!("人物不存在: {pid}")),
+        }
         conn.execute("DELETE FROM faces WHERE person_id = ?1", rusqlite::params![pid])
             .map_err(|e| format!("删除人脸失败: {e}"))?;
         let n = conn
@@ -457,7 +495,7 @@ fn rec_model_dim(rec: &str) -> usize {
 ///   `_next_id` 同款口径生成，避免与自动聚类编号冲突）。
 ///
 /// 命名失败不阻断建相册：返回 Err 由命令层降级为「绑定跳过 + 提示」。
-pub fn ensure_person_named(name: &str) -> Result<String, String> {
+pub fn ensure_person_named(user_id: i64, name: &str) -> Result<String, String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return Err("人物名称不能为空".into());
@@ -467,12 +505,13 @@ pub fn ensure_person_named(name: &str) -> Result<String, String> {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    // FEAT-118：同名人物直接复用（重命名人物后绑定仍指向同一 id，不产生重复占位行）
+    // FEAT-118：**同一账号内**同名人物直接复用（重命名人物后绑定仍指向同一 id，
+    // 不产生重复占位行）；跨账号同名不能复用 —— 那会把 A 的“妈妈”绑到 B 的相册里。
     if path.is_file() {
         if let Ok(conn) = rusqlite::Connection::open(&path) {
             if let Ok(pid) = conn.query_row(
-                "SELECT id FROM persons WHERE name = ?1 ORDER BY created_at LIMIT 1",
-                rusqlite::params![final_name],
+                "SELECT id FROM persons WHERE name = ?1 AND user_id = ?2 ORDER BY created_at LIMIT 1",
+                rusqlite::params![final_name, user_id],
                 |r| r.get::<_, String>(0),
             ) {
                 return Ok(pid);
@@ -482,6 +521,10 @@ pub fn ensure_person_named(name: &str) -> Result<String, String> {
     let existed = path.is_file();
     let conn = rusqlite::Connection::open(&path).map_err(|e| format!("打开人物注册表失败: {e}"))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    if existed {
+        // 旧库：先补 user_id 列（幂等），否则下面的同名查询会报 no such column
+        ensure_user_columns(&conn)?;
+    }
     if !existed {
         // 全新 persons.db：结构必须与 python/vcr/persistence/person_store.py
         // `_init_schema` 逐字段一致（Python 打开时会 IF NOT EXISTS，兼容即可，
@@ -493,14 +536,16 @@ pub fn ensure_person_named(name: &str) -> Result<String, String> {
                  name TEXT NOT NULL,
                  centroid BLOB NOT NULL,
                  face_count INTEGER NOT NULL DEFAULT 1,
-                 created_at TEXT NOT NULL);
+                 created_at TEXT NOT NULL,
+                 user_id INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE IF NOT EXISTS faces (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
                  person_id TEXT NOT NULL,
                  photo_path TEXT NOT NULL,
                  bbox TEXT NOT NULL,
                  embedding BLOB NOT NULL,
-                 created_at TEXT NOT NULL);
+                 created_at TEXT NOT NULL,
+                 user_id INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE IF NOT EXISTS meta (
                  key TEXT PRIMARY KEY,
                  value TEXT NOT NULL);
@@ -511,17 +556,21 @@ pub fn ensure_person_named(name: &str) -> Result<String, String> {
                  created_at TEXT NOT NULL,
                  PRIMARY KEY (photo_path, bbox));
              CREATE INDEX IF NOT EXISTS idx_faces_person_photo ON faces(person_id, photo_path);
+             CREATE INDEX IF NOT EXISTS idx_persons_user ON persons(user_id, id);
+             CREATE INDEX IF NOT EXISTS idx_faces_user_person ON faces(user_id, person_id);
              COMMIT;",
         )
         .map_err(|e| format!("初始化人物库失败: {e}"))?;
         let rec = active_rec_model_name();
+        // 模型登记按账号存（emb_model:u{uid}）：不同账号可能处在不同向量空间
+        // （一个换模型后重建过、一个没重建），一个全局 key 表达不了。
         conn.execute(
-            "INSERT OR REPLACE INTO meta(key, value) VALUES('emb_model', ?1)",
-            rusqlite::params![rec],
+            "INSERT OR REPLACE INTO meta(key, value) VALUES(?1, ?2)",
+            rusqlite::params![format!("emb_model:u{user_id}"), rec],
         )
         .map_err(|e| format!("登记人脸模型标记失败: {e}"))?;
     }
-    // P 编号生成（与 Python _next_id 同口径：MAX(CAST(SUBSTR(id,2) AS INTEGER))+1）
+    // P 编号生成（与 Python _next_id 同口径：全库 MAX+1，pid 全局唯一）
     let next: i64 = conn
         .query_row(
             "SELECT COALESCE(MAX(CAST(SUBSTR(id, 2) AS INTEGER)), 0) + 1 FROM persons WHERE id LIKE 'P%'",
@@ -532,12 +581,14 @@ pub fn ensure_person_named(name: &str) -> Result<String, String> {
     let pid = format!("P{next:03}");
     let now = chrono_like_now();
     conn.execute(
-        "INSERT INTO persons(id, name, centroid, face_count, created_at) VALUES(?1, ?2, ?3, 0, ?4)",
+        "INSERT INTO persons(id, name, centroid, face_count, created_at, user_id) \
+         VALUES(?1, ?2, ?3, 0, ?4, ?5)",
         rusqlite::params![
             pid,
             final_name,
             zero_centroid_blob(rec_model_dim(&active_rec_model_name())),
-            now
+            now,
+            user_id
         ],
     )
     .map_err(|e| format!("登记人物失败: {e}"))?;
@@ -559,16 +610,26 @@ fn chrono_like_now() -> String {
 /// 人物 id 是否真实存在（persons.db 有行）；库不存在 → false。
 ///
 /// FEAT-118：bind_album_person_cmd 换绑校验用，防手滑把不存在的 id 写进绑定行。
-pub fn person_exists(pid: &str) -> bool {
+/// 带 `user_id`：只认属本账号的人物（否则能把别人的私人人物绑到自己的相册上，
+/// 就像把它拉进自己的人物墙）。
+pub fn person_exists(pid: &str, user_id: i64) -> bool {
     let Some(conn) = open_db().ok().flatten() else {
         return false;
     };
     conn.query_row(
-        "SELECT 1 FROM persons WHERE id = ?1",
-        rusqlite::params![pid],
+        "SELECT 1 FROM persons WHERE id = ?1 AND user_id = ?2",
+        rusqlite::params![pid, user_id],
         |_| Ok(()),
     )
     .is_ok()
+}
+
+/// 校验人物存在且属于 `user_id`（命令层入口用；不通过就报可行动的错误）。
+pub fn ensure_person_owned(pid: &str, user_id: i64) -> Result<(), String> {
+    if person_exists(pid, user_id) {
+        return Ok(());
+    }
+    Err(format!("人物不存在或不属于当前账号: {pid}"))
 }
 
 /// 人物名（persons.db 有行则取 name）；库不存在 / 无此行 → None。
@@ -801,7 +862,9 @@ pub struct FaceMoveOutcome {
 /// 1. 移出此人：`to_pid=None, new_name=None`
 /// 2. 移到已有的人：`to_pid=Some("P003")`
 /// 3. 移到新建的人：`new_name=Some("李四")`
+/// - `user_id`：本账号。新建出来的人物归属该账号，且只允许改挂本账号人物名下的脸。
 pub fn move_faces(
+    user_id: i64,
     from_pid: &str,
     to_pid: Option<&str>,
     new_name: Option<&str>,
@@ -821,6 +884,19 @@ pub fn move_faces(
     let Some(conn) = open_db()? else {
         return Err(format!("人物注册表不存在: {}", persons_db_path().display()));
     };
+    // 0) 归属校验：改挂别人的脸 = 把自己的脸拖进别人的簇，必须先拦住
+    let owned: Option<i64> = conn
+        .query_row(
+            "SELECT user_id FROM persons WHERE id = ?1",
+            rusqlite::params![from_pid],
+            |r| r.get(0),
+        )
+        .ok();
+    match owned {
+        Some(uid) if uid == user_id => {}
+        Some(_) => return Err(format!("人物不属于当前账号: {from_pid}")),
+        None => return Err(format!("人物不存在: {from_pid}")),
+    }
 
     // 1) 取出要动的人脸行（顺带确认目标人物存在）
     let mut rows: Vec<(i64, String, String, Vec<u8>)> = Vec::new();
@@ -855,7 +931,11 @@ pub fn move_faces(
     }
     if let Some(t) = to_pid {
         let exists: bool = conn
-            .query_row("SELECT 1 FROM persons WHERE id = ?1", rusqlite::params![t], |_| Ok(()))
+            .query_row(
+                "SELECT 1 FROM persons WHERE id = ?1 AND user_id = ?2",
+                rusqlite::params![t, user_id],
+                |_| Ok(()),
+            )
             .is_ok();
         if !exists {
             return Err(format!("目标人物不存在: {t}"));
@@ -883,8 +963,9 @@ pub fn move_faces(
             };
             let seed = blob_to_vec(&rows[0].3).ok_or_else(|| "人脸向量损坏".to_string())?;
             conn.execute(
-                "INSERT INTO persons(id, name, centroid, face_count, created_at) VALUES(?1,?2,?3,0,?4)",
-                rusqlite::params![pid, name, vec_to_blob(&seed), now_string()],
+                "INSERT INTO persons(id, name, centroid, face_count, created_at, user_id) \
+                 VALUES(?1,?2,?3,0,?4,?5)",
+                rusqlite::params![pid, name, vec_to_blob(&seed), now_string(), user_id],
             )
             .map_err(|e| format!("新建人物失败: {e}"))?;
         }
@@ -1093,11 +1174,23 @@ pub fn persons_with_sig() -> Result<Vec<(String, Option<String>)>, String> {
         .collect())
 }
 
-/// 清空人物库（备份后）并返回 (备份路径, 人物数, 人脸数)。
+/// 重建结果：(备份路径, 人物数, 人脸数, 被清掉的 pid 列表)。
+#[derive(Debug, Clone, Default)]
+pub struct ResetReport {
+    pub backup: String,
+    pub persons: i64,
+    pub faces: i64,
+    /// 本次删掉的人物 id（调用方用它精准清头像/封面缓存，不去扫别账号的）
+    pub pids: Vec<String>,
+}
+
+/// 清空**该账号**的人物（备份后）并返回报告。
 ///
 /// 换模型/修复错乱后的**显式动作**（宿主二次确认后调用）：不做任何自动清库。
-/// 用 SQLite 自己的备份 API（VACUUM INTO 需要目标不存在；这里用 backup 更稳）。
-pub fn reset_registry() -> Result<(String, i64, i64), String> {
+/// 账号隔离（BUG-2026-1212-001）：只删 `user_id` 匹配的行 —— 以前这里是无 WHERE
+/// 的全表 DELETE，test 账号点一下能把 hao 的 948 个私人人物全清掉。
+/// 备份仍整库做（回滚靠它，而不是只备份自己那部分）。
+pub fn reset_registry(user_id: i64) -> Result<ResetReport, String> {
     let path = persons_db_path();
     if !path.is_file() {
         return Err(format!("人物注册表不存在: {}", path.display()));
@@ -1109,23 +1202,57 @@ pub fn reset_registry() -> Result<(String, i64, i64), String> {
     let backup = path.with_file_name(format!("persons.db.bak-{stamp}"));
     std::fs::copy(&path, &backup).map_err(|e| format!("备份人物库失败: {e}"))?;
     let conn = rusqlite::Connection::open(&path).map_err(|e| format!("打开人物注册表失败: {e}"))?;
-    let (mut persons, mut faces) = (0i64, 0i64);
+    ensure_user_columns(&conn)?;
+    let mut out = ResetReport {
+        backup: backup.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
     conn.execute_batch("BEGIN IMMEDIATE")
         .map_err(|e| e.to_string())?;
     let r = (|| -> Result<(), String> {
-        persons = conn
-            .query_row("SELECT COUNT(*) FROM persons", [], |r| r.get(0))
+        // 先收集 pid（清完后就没得查了）
+        {
+            let mut stmt = conn
+                .prepare("SELECT id FROM persons WHERE user_id = ?1")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(rusqlite::params![user_id], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            for r in rows {
+                out.pids.push(r.map_err(|e| e.to_string())?);
+            }
+        }
+        out.persons = out.pids.len() as i64;
+        out.faces = conn
+            .query_row(
+                "SELECT COUNT(*) FROM faces WHERE user_id = ?1",
+                rusqlite::params![user_id],
+                |r| r.get(0),
+            )
             .map_err(|e| e.to_string())?;
-        faces = conn
-            .query_row("SELECT COUNT(*) FROM faces", [], |r| r.get(0))
-            .map_err(|e| e.to_string())?;
-        conn.execute("DELETE FROM faces", []).map_err(|e| e.to_string())?;
-        conn.execute("DELETE FROM persons", []).map_err(|e| e.to_string())?;
-        // 人工修正覆盖也清空：重建后 P 编号会重新分配，留着旧覆盖只会在
-        // 「P001 换成了别人」之后把脸挂到错误的人身上。重建 = 从头聚类。
-        let _ = conn.execute("DELETE FROM face_overrides", []);
-        // meta 一并清空：下次登记时 Python 会写入当前激活模型（全新安装语义）
-        let _ = conn.execute("DELETE FROM meta", []);
+        // 人工修正覆盖也清：重建后 P 编号会重新分配，留着旧覆盖只会在
+        // 「P001 换成了别人」之后把脸挂到错误的人身上。只清本账号照片上的。
+        let _ = conn.execute(
+            "DELETE FROM face_overrides WHERE photo_path IN \
+             (SELECT photo_path FROM faces WHERE user_id = ?1)",
+            rusqlite::params![user_id],
+        );
+        conn.execute(
+            "DELETE FROM faces WHERE user_id = ?1",
+            rusqlite::params![user_id],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "DELETE FROM persons WHERE user_id = ?1",
+            rusqlite::params![user_id],
+        )
+        .map_err(|e| e.to_string())?;
+        // 只删本账号的模型登记：下次 register 会写入当前激活模型（该账号的
+        // 「全新安装」语义）；其他账号的登记与向量空间不受影响。
+        let _ = conn.execute(
+            "DELETE FROM meta WHERE key = ?1",
+            rusqlite::params![format!("emb_model:u{user_id}")],
+        );
         Ok(())
     })();
     match r {
@@ -1135,12 +1262,397 @@ pub fn reset_registry() -> Result<(String, i64, i64), String> {
             return Err(e);
         }
     }
-    Ok((backup.to_string_lossy().into_owned(), persons, faces))
+    Ok(out)
+}
+
+// ===========================================================================
+// 存量数据一次性迁移：人物/人脸按账号归属（BUG-2026-1212-001）
+// ===========================================================================
+//
+// 为什么需要：persons.db 原本没有账号维度（persons/faces 两张表全账号共用），
+// 任何人登录都能看到全部 948 个人物。加 user_id 列只是结构变更，存量行得靠
+// **照片路径 → 相册目录 → 相册归属账号**推导出来。
+//
+// 关键决策：
+// - 幂等：做完在 meta 里打 `user_scope_v1`，以后启动直接跳；
+// - 人物取「所属人脸最多的那个账号」（实践里 100% 只有单一账号）；
+//   真出现跨账号共用的 P 编号 → 拆分：给人少的那个账号新建一个 P 编号，
+//   质心用那组脸重新算，并把拆分明细返回给调用方去重写 photos.db 的
+//   person_ids（否则那几张照片的徽标/筛选会指向另一个账号的人物）；
+// - 路径对不上任何相册（相册被删/换机）→ 跟它所属人物的账号走；
+//   整张脸都无主（旧库重建过）→ 归给最早的账号；
+// - 模型登记按账号存（emb_model:u{uid}）：把旧的全局值复制给每个有人的账号，
+//   否则它们会被预检当成「模型已切换」而阻断扫描。
+
+/// meta 里记录「按账号归属已迁移」的标记键
+pub const USER_SCOPE_META_KEY: &str = "user_scope_v1";
+
+/// 跨账号共用同一个 P 编号时的拆分记录（调用方拿去同步 photos.db）
+#[derive(Debug, Clone, Default)]
+pub struct ScopeSplit {
+    /// 原人编号（保留给主体账号）
+    pub old_pid: String,
+    /// 给人少的账号新建的编号
+    pub new_pid: String,
+    /// 新编号归属的账号
+    pub user_id: i64,
+    /// 迁移到新编号下的照片路径
+    pub paths: Vec<String>,
+}
+
+/// 迁移结果（启动只打一行日志用）
+#[derive(Debug, Clone, Default)]
+pub struct ScopeMigrationReport {
+    pub already: bool,
+    pub persons: usize,
+    pub faces: usize,
+    /// 路径对不上任何相册、跟随人物归属账号的脸数
+    pub orphan_faces: usize,
+    /// 无主数据兜底账号（取最早的账号）
+    pub fallback_user: i64,
+    pub splits: Vec<ScopeSplit>,
+}
+
+/// 补 user_id 列与索引（幂等；Python/旧 Rust 建的库都适用）
+fn ensure_user_columns(conn: &rusqlite::Connection) -> Result<(), String> {
+    for table in ["persons", "faces"] {
+        let mut has = false;
+        {
+            let mut stmt = conn
+                .prepare(&format!("PRAGMA table_info({table})"))
+                .map_err(|e| format!("读取 {table} 表结构失败: {e}"))?;
+            let cols = stmt
+                .query_map([], |r| r.get::<_, String>(1))
+                .map_err(|e| format!("读取 {table} 表结构失败: {e}"))?;
+            for c in cols {
+                if c.map_err(|e| format!("读取 {table} 列名失败: {e}"))? == "user_id" {
+                    has = true;
+                }
+            }
+        }
+        if !has {
+            conn.execute(
+                &format!("ALTER TABLE {table} ADD COLUMN user_id INTEGER NOT NULL DEFAULT 0"),
+                [],
+            )
+            .map_err(|e| format!("给 {table} 补 user_id 列失败: {e}"))?;
+        }
+    }
+    let _ = conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_persons_user ON persons(user_id, id);\
+         CREATE INDEX IF NOT EXISTS idx_faces_user_person ON faces(user_id, person_id);",
+    );
+    Ok(())
+}
+
+/// 照片路径 → 归属账号（取最长前缀命中的相册；对不上任何相册 → None）
+fn owner_of_path(albums: &[(i64, String)], path: &str) -> Option<i64> {
+    let mut best: Option<(usize, i64)> = None;
+    for (uid, dir) in albums {
+        if crate::persons::commands::p_is_under(dir, path) {
+            let len = dir.len();
+            if best.map(|(l, _)| len > l).unwrap_or(true) {
+                best = Some((len, *uid));
+            }
+        }
+    }
+    best.map(|(_, uid)| uid)
+}
+
+/// 一组人脸的归一化质心（拆分子库用）；维度取第一张脸，异常返回 None
+fn centroid_of_face_ids(conn: &rusqlite::Connection, ids: &[i64]) -> Option<Vec<u8>> {
+    let mut acc: Vec<f32> = Vec::new();
+    let mut n = 0f32;
+    for chunk in ids.chunks(400) {
+        let ph = placeholders(chunk.len(), 1);
+        let sql = format!("SELECT embedding FROM faces WHERE id IN ({ph})");
+        let mut stmt = conn.prepare(&sql).ok()?;
+        let params: Vec<&dyn rusqlite::ToSql> =
+            chunk.iter().map(|i| i as &dyn rusqlite::ToSql).collect();
+        let rows = stmt
+            .query_map(params.as_slice(), |r| r.get::<_, Vec<u8>>(0))
+            .ok()?;
+        for blob in rows.flatten() {
+            let vals: Vec<f32> = blob
+                .chunks_exact(4)
+                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .collect();
+            if acc.is_empty() {
+                acc = vec![0.0; vals.len()];
+            }
+            if vals.len() != acc.len() {
+                continue;
+            }
+            for (a, v) in acc.iter_mut().zip(vals.iter()) {
+                *a += *v;
+            }
+            n += 1.0;
+        }
+    }
+    if acc.is_empty() || n <= 0.0 {
+        return None;
+    }
+    for a in acc.iter_mut() {
+        *a /= n;
+    }
+    let norm = acc.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if norm > 1e-9 {
+        for a in acc.iter_mut() {
+            *a /= norm;
+        }
+    }
+    Some(acc.iter().flat_map(|v| v.to_le_bytes()).collect())
+}
+
+/// 一次性迁移：把存量 persons/faces 按账号归属。
+///
+/// `albums`：全库相册 `(user_id, path)`（调用方从 photos.db 读，persons 模块
+/// 不反向依赖 db 模块）。库不存在/无人物 → 返回 already=true 的空报告。
+/// 无相册但有存量人物 → 不迁移也不打标记（下次有相册再试）。
+pub fn migrate_user_scope(albums: &[(i64, String)]) -> Result<ScopeMigrationReport, String> {
+    migrate_user_scope_at(&persons_db_path(), albums)
+}
+
+/// `migrate_user_scope` 的可测形态：显式给库路径（单测用临时库，不碰真实数据）。
+pub fn migrate_user_scope_at(
+    path: &Path,
+    albums: &[(i64, String)],
+) -> Result<ScopeMigrationReport, String> {
+    if !path.is_file() {
+        return Ok(ScopeMigrationReport {
+            already: true,
+            ..Default::default()
+        });
+    }
+    let conn = rusqlite::Connection::open(path)
+        .map_err(|e| format!("打开人物注册表失败: {e}"))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    ensure_user_columns(&conn)?;
+    let done = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            rusqlite::params![USER_SCOPE_META_KEY],
+            |r| r.get::<_, String>(0),
+        )
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    if done {
+        return Ok(ScopeMigrationReport {
+            already: true,
+            ..Default::default()
+        });
+    }
+    let fallback_user = albums.iter().map(|(u, _)| *u).min().unwrap_or(0);
+    let pending: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM faces WHERE user_id = 0",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if albums.is_empty() && pending > 0 {
+        // 还没建任何相册却已有历史人物：现在没法判归属，留着下次启动再试
+        crate::logger::log_warn(
+            "[persons] 存量人物库待按账号迁移，但当前没有任何相册，本次跳过",
+        );
+        return Ok(ScopeMigrationReport {
+            already: false,
+            fallback_user,
+            ..Default::default()
+        });
+    }
+
+    // 1) 读出待迁移的人脸（path → 账号推导）
+    struct PendingFace {
+        id: i64,
+        person_id: String,
+        path: String,
+    }
+    let mut faces: Vec<PendingFace> = Vec::new();
+    {
+        let mut stmt = conn
+            .prepare("SELECT id, person_id, photo_path FROM faces WHERE user_id = 0")
+            .map_err(|e| format!("查询待迁移人脸失败: {e}"))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(PendingFace {
+                    id: r.get(0)?,
+                    person_id: r.get(1)?,
+                    path: r.get(2)?,
+                })
+            })
+            .map_err(|e| format!("查询待迁移人脸失败: {e}"))?;
+        for r in rows {
+            faces.push(r.map_err(|e| format!("读取人脸行失败: {e}"))?);
+        }
+    }
+
+    // 2) person → (账号 → 该账号下的脸 id / 路径)
+    let mut per_person: std::collections::BTreeMap<
+        String,
+        std::collections::BTreeMap<i64, (Vec<i64>, Vec<String>)>,
+    > = std::collections::BTreeMap::new();
+    let mut orphan_faces = 0usize;
+    for f in &faces {
+        match owner_of_path(albums, &f.path) {
+            Some(uid) => {
+                let e = per_person.entry(f.person_id.clone()).or_default();
+                let slot = e.entry(uid).or_default();
+                slot.0.push(f.id);
+                slot.1.push(f.path.clone());
+            }
+            None => orphan_faces += 1,
+        }
+    }
+
+    let mut report = ScopeMigrationReport {
+        already: false,
+        fallback_user,
+        orphan_faces,
+        ..Default::default()
+    };
+    let legacy_model: Option<String> = conn
+        .query_row("SELECT value FROM meta WHERE key = 'emb_model'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .ok();
+
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .map_err(|e| format!("开启事务失败: {e}"))?;
+    let r = (|| -> Result<(), String> {
+        // 3) 逐人物定归属（多账号共用 → 拆分）
+        for (pid, by_user) in &per_person {
+            let mut owners: Vec<(i64, usize)> = by_user
+                .iter()
+                .map(|(uid, (ids, _))| (*uid, ids.len()))
+                .collect();
+            owners.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            let Some((main_uid, _)) = owners.first().copied() else {
+                continue;
+            };
+            for (uid, _) in owners.iter().skip(1) {
+                let (ids, paths) = &by_user[uid];
+                let new_pid = next_person_id(&conn)?;
+                let name: String = conn
+                    .query_row(
+                        "SELECT name FROM persons WHERE id = ?1",
+                        rusqlite::params![pid],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or_else(|_| new_pid.clone());
+                let centroid = centroid_of_face_ids(&conn, ids)
+                    .unwrap_or_else(|| zero_centroid_blob(rec_model_dim(&active_rec_model_name())));
+                conn.execute(
+                    "INSERT INTO persons(id, name, centroid, face_count, created_at, user_id) \
+                     VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                    rusqlite::params![
+                        new_pid,
+                        name,
+                        centroid,
+                        ids.len() as i64,
+                        chrono_like_now(),
+                        uid
+                    ],
+                )
+                .map_err(|e| format!("拆分新建人物失败: {e}"))?;
+                for chunk in ids.chunks(400) {
+                    let ph = placeholders(chunk.len(), 3);
+                    let sql = format!(
+                        "UPDATE faces SET person_id = ?1, user_id = ?2 WHERE id IN ({ph})"
+                    );
+                    let mut params: Vec<&dyn rusqlite::ToSql> =
+                        Vec::with_capacity(chunk.len() + 2);
+                    params.push(&new_pid);
+                    params.push(uid);
+                    for id in chunk {
+                        params.push(id);
+                    }
+                    conn.execute(&sql, params.as_slice())
+                        .map_err(|e| format!("拆分迁移人脸失败: {e}"))?;
+                }
+                report.splits.push(ScopeSplit {
+                    old_pid: pid.clone(),
+                    new_pid,
+                    user_id: *uid,
+                    paths: paths.clone(),
+                });
+            }
+            // 主体账号：整组的脸全部归它（含路径无主的那部分，跟随人物走）
+            conn.execute(
+                "UPDATE faces SET user_id = ?1 WHERE person_id = ?2 AND user_id = 0",
+                rusqlite::params![main_uid, pid],
+            )
+            .map_err(|e| format!("归属人脸失败: {e}"))?;
+            // 人脸数按实际行数校正（历史 face_count 会因人工改挂漂移）
+            let cnt: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM faces WHERE person_id = ?1",
+                    rusqlite::params![pid],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            conn.execute(
+                "UPDATE persons SET user_id = ?1, face_count = ?2 WHERE id = ?3",
+                rusqlite::params![main_uid, cnt, pid],
+            )
+            .map_err(|e| format!("归属人物失败: {e}"))?;
+        }
+        // 4) 没有脸的人物（FEAT-118 占位人物）：归兜底账号（历史库里全是
+        //    hao 建的，取最早账号即对；以后新建的会自己带 user_id）
+        conn.execute(
+            "UPDATE persons SET user_id = ?1 WHERE user_id = 0",
+            rusqlite::params![fallback_user],
+        )
+        .map_err(|e| format!("归属占位人物失败: {e}"))?;
+        // 5) 模型登记按账号复制：每个有人的账号都拿到旧的全局档位，否则
+        //    「registered=None + active=r50」会被预检当成模型切换而拦扫描
+        if let Some(model) = &legacy_model {
+            let mut stmt = conn
+                .prepare("SELECT DISTINCT user_id FROM persons")
+                .map_err(|e| e.to_string())?;
+            let uids: Vec<i64> = stmt
+                .query_map([], |r| r.get::<_, i64>(0))
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .collect();
+            for uid in uids {
+                conn.execute(
+                    "INSERT OR REPLACE INTO meta(key, value) VALUES(?1, ?2)",
+                    rusqlite::params![format!("emb_model:u{uid}"), model],
+                )
+                .map_err(|e| format!("登记账号模型失败: {e}"))?;
+            }
+        }
+        conn.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES(?1, '1')",
+            rusqlite::params![USER_SCOPE_META_KEY],
+        )
+        .map_err(|e| format!("写迁移标记失败: {e}"))?;
+        Ok(())
+    })();
+    match r {
+        Ok(_) => conn.execute_batch("COMMIT").map_err(|e| e.to_string())?,
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            return Err(e);
+        }
+    }
+
+    report.persons = conn
+        .query_row("SELECT COUNT(*) FROM persons WHERE user_id != 0", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap_or(0) as usize;
+    report.faces = conn
+        .query_row("SELECT COUNT(*) FROM faces WHERE user_id != 0", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap_or(0) as usize;
+    Ok(report)
 }
 
 /// 从 "(x1, y1, x2, y2)" 提取整数坐标
-fn parse_bbox(raw: &str) -> Option<(i64, i64, i64, i64)> {
-    let nums: Vec<i64> = raw
+fn parse_bbox(raw: &str) -> Option<(i64, i64, i64, i64)> {    let nums: Vec<i64> = raw
         .split(|c: char| !(c.is_ascii_digit() || c == '-'))
         .filter(|s| !s.is_empty())
         .filter_map(|s| s.parse().ok())
@@ -1505,7 +2017,13 @@ pub async fn get_person_cover(
     pid: String,
     force_refresh: Option<bool>,
     app: tauri::AppHandle,
+    session: tauri::State<'_, crate::SessionState>,
 ) -> Result<String, String> {
+    // 账号隔离：pid 只能取本账号名下的人物封面
+    let user_id = crate::require_user(&session)?;
+    if !crate::persons::person_exists(&pid, user_id) {
+        return Err(format!("人物不存在: {pid}"));
+    }
     let dir = crate::avatar::commands::avatars_dir(&app)?;
     let (path, _sig) = crate::avatar::cover_paths(&dir, &pid);
     if !force_refresh.unwrap_or(false)
@@ -1541,8 +2059,16 @@ pub async fn get_person_cover(
 pub async fn get_person_covers_bulk(
     pids: Vec<String>,
     app: tauri::AppHandle,
+    session: tauri::State<'_, crate::SessionState>,
 ) -> Result<Vec<Option<String>>, String> {
     let _t = log_call!("get_person_covers_bulk", &format!("count={}", pids.len()));
+    // 账号隔离：批量取封面时只认真实属本账号的 pid（名单本来来自 list_persons，
+    // 这里判一次是为了不让构造出来的 pid 把别账号的封面读出去）
+    let user_id = crate::require_user(&session)?;
+    let owned: std::collections::HashSet<String> = crate::persons::list_persons(user_id)?
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
     let dir = crate::avatar::commands::avatars_dir(&app)?;
     let dir2 = dir.clone();
     let list = pids.clone();
@@ -1552,6 +2078,11 @@ pub async fn get_person_covers_bulk(
         let mut out: Vec<Option<String>> = Vec::with_capacity(list.len());
         let mut stale: Vec<String> = Vec::new();
         for pid in &list {
+            // 不属本账号的 pid：保持**长度对齐**返 null（前端按位置索引取封面）
+            if !owned.contains(pid) {
+                out.push(None);
+                continue;
+            }
             let (jpg, _sig) = crate::avatar::cover_paths(&dir2, pid);
             let cur = sigs.get(pid).and_then(|s| s.as_deref());
             if crate::avatar::cover_cache_valid(&dir2, pid, cur) {
@@ -1630,14 +2161,17 @@ pub async fn get_person_photos(
         &format!("pid={pid} limit={:?} offset={:?}", limit, offset)
     );
     let user_id = crate::require_user(&session)?;
+    // 账号隔离：先验 pid 属本账号，再取照片
+    crate::persons::ensure_person_owned(&pid, user_id)?;
     let mut paths = crate::persons::list_person_photos(&pid)?;
     // 短锁取归属数据（MutexGuard 不得跨 spawn_blocking 边界，同 get_photo_thumbs 模式）
     let albums: Vec<(i64, String)> = {
         let db = state.0.lock().map_err(|e| e.to_string())?;
         // FEAT-240：并入规则层来源（绑定人物在 photo_content_scan 里被注入的
         // 照片）。占位人物无 faces 行，全靠这里出图；真实人物则补绑定册里
-        // 识别没命中的照片。
-        match db.list_photo_paths_by_person(&pid) {
+        // 识别没命中的照片。账号隔离：规则层查询也必须按 user_id 过滤，否则
+        // 同一个人物编号下会把别账号的照片抖出去（旧实现只按 person_ids LIKE）。
+        match db.list_photo_paths_by_person(user_id, &pid) {
             Ok(extra) => {
                 paths = crate::persons::merge_person_photo_paths(paths, extra);
             }
@@ -1781,21 +2315,25 @@ pub fn p_is_under(dir: &str, photo: &str) -> bool {
 }
 
 
-/// 人物注册表：列出全部已标号人物（直读 persons.db，按脸数降序；不依赖微服务）
+/// 人物注册表：列出**本账号**的已标号人物（直读 persons.db，已命名/照片数降序）
+///
+/// 账号隔离（BUG-2026-1212-001）：必须从 session 取 user_id 并把两边（persons.db 的
+/// 人物列表、photos.db 的绑定行）都按账号过滤，否则 test 账号会看到 hao 的 948 人。
 ///
 /// FEAT-118：把相册-人物绑定行合并进列表（规则高于识别）——占位人物
 /// face_count=0 也会出现，photo_count 至少等于「经绑定规则出现的相册数」。
 #[tauri::command]
 pub fn list_persons(
     state: tauri::State<crate::AppState>,
+    session: tauri::State<'_, crate::SessionState>,
 ) -> Result<Vec<crate::persons::PersonEntry>, String> {
     let _t = log_call!("list_persons", "db-direct");
-    let mut list = crate::persons::list_persons()?;
+    let user_id = crate::require_user(&session)?;
+    let mut list = crate::persons::list_persons(user_id)?;
     // 绑定规则注入：bindings 来自 photos.db，(album_id, person_id) 二元组。
-    // 占位人物照片计数 = 各绑定相册的照片总数（规则层承诺「整册都是这个人」），
-    // faces 真实命中更高时以真实值为准；孤儿绑定由 merge 内部跳过。
+    // 只取**本账号相册**的绑定（list_album_person_bindings_for_user）。
     if let Ok(db) = state.0.lock() {
-        if let Ok(bindings) = db.list_album_person_bindings() {
+        if let Ok(bindings) = db.list_album_person_bindings_for_user(user_id) {
             if !bindings.is_empty() {
                 let mut lower: Vec<(String, i64)> = Vec::new();
                 for (aid, pid) in &bindings {
@@ -1807,19 +2345,27 @@ pub fn list_persons(
             }
         }
     }
-    crate::logger::log_call_end_with("list_persons", _t, &format!("OK | n={}", list.len()));
+    crate::logger::log_call_end_with(
+        "list_persons",
+        _t,
+        &format!("OK | user={user_id} n={}", list.len()),
+    );
     Ok(list)
 }
 
 
-/// 人物注册表：列出在指定相册目录下出现过的人物（BUG-2026-0919-003）。
+/// 人物注册表：列出在本账号某个相册目录下出现过的人物（BUG-2026-0919-003）。
 ///
 /// 相册详情页的扫描面板用本命令替代全局 list_persons：人物卡片计数为
-/// 「该人物在当前相册中出现的照片数」，其他相册的人物不再混入。
+/// 「该人物在当前相册中出现的照片数」，其他相册/账号的人物不再混入。
 #[tauri::command]
-pub fn list_persons_in_album(album_path: String) -> Result<Vec<crate::persons::PersonEntry>, String> {
+pub fn list_persons_in_album(
+    album_path: String,
+    session: tauri::State<'_, crate::SessionState>,
+) -> Result<Vec<crate::persons::PersonEntry>, String> {
     let _t = log_call!("list_persons_in_album", &format!("album={album_path}"));
-    let r = crate::persons::list_persons_in_album(&album_path);
+    let user_id = crate::require_user(&session)?;
+    let r = crate::persons::list_persons_in_album(user_id, &album_path);
     match &r {
         Ok(list) => crate::logger::log_call_end_with("list_persons_in_album", _t, &format!("OK | n={}", list.len())),
         Err(e) => crate::logger::log_call_end_with("list_persons_in_album", _t, &format!("ERR | {e}")),
@@ -1832,15 +2378,21 @@ pub fn list_persons_in_album(album_path: String) -> Result<Vec<crate::persons::P
 ///
 /// FEAT-240：faces 来源 ∪ 规则来源（绑定人物在 photo_content_scan 里被注入
 /// 的照片），与 get_person_photos 同口径 —— 占位人物无 faces 行，全靠规则层出图。
+///
+/// 账号隔离：先验 pid 属本账号（pid 全局唯一，验一次即可堵住构造的跨账号请求），
+/// 规则层查询也按 user_id 过滤。
 #[tauri::command]
 pub fn list_person_photos(
     pid: String,
     state: tauri::State<'_, crate::AppState>,
+    session: tauri::State<'_, crate::SessionState>,
 ) -> Result<Vec<String>, String> {
     let _t = log_call!("list_person_photos", &format!("pid={pid}"));
+    let user_id = crate::require_user(&session)?;
+    crate::persons::ensure_person_owned(&pid, user_id)?;
     let mut paths = crate::persons::list_person_photos(&pid)?;
     if let Ok(db) = state.0.lock() {
-        match db.list_photo_paths_by_person(&pid) {
+        match db.list_photo_paths_by_person(user_id, &pid) {
             Ok(extra) => {
                 paths = crate::persons::merge_person_photo_paths(paths, extra);
             }
@@ -1892,7 +2444,7 @@ pub fn rename_person(
 ) -> Result<(), String> {
     let _t = log_call!("rename_person", &format!("pid={pid}"));
     let user_id = crate::require_user(&session)?;
-    let r = crate::persons::rename_person(&pid, &name);
+    let r = crate::persons::rename_person(user_id, &pid, &name);
     if r.is_ok() {
         spawn_desc_rebuild(&app, user_id, format!("rename {pid}"));
     }
@@ -1917,7 +2469,7 @@ pub fn merge_persons(
 ) -> Result<(), String> {
     let _t = log_call!("merge_persons", &format!("target={target} source={source}"));
     let user_id = crate::require_user(&session)?;
-    let r = crate::persons::merge_persons(&target, &source);
+    let r = crate::persons::merge_persons(user_id, &target, &source);
     if r.is_ok() {
         // source 已被删除：它的头像缓存（含签名/自选标记）一并清掉，
         // 否则 P 编号被后续新建复用时会拿旧头像冒充（BUG-2026-1001-001 同类）。
@@ -1927,7 +2479,7 @@ pub fn merge_persons(
         // FEAT-118：绑定行换指 —— source 的相册绑定改挂到 target 后再补齐
         // person_ids（先换指、后回填，回填内部自带 remove(source)+add(target)）
         if let Ok(db) = state.0.lock() {
-            let moved_albums: Vec<i64> = match db.list_album_person_bindings() {
+            let moved_albums: Vec<i64> = match db.list_album_person_bindings_for_user(user_id) {
                 Ok(pairs) => pairs
                     .into_iter()
                     .filter(|(_, pid)| pid == &source)
@@ -1960,8 +2512,8 @@ pub fn delete_person(
     session: tauri::State<crate::SessionState>,
 ) -> Result<(), String> {
     let _t = log_call!("delete_person", &format!("pid={pid}"));
-    crate::require_user(&session)?;
-    let r = crate::persons::delete_person(&pid);
+    let user_id = crate::require_user(&session)?;
+    let r = crate::persons::delete_person(user_id, &pid);
     if r.is_ok() {
         // 头像缓存文件已无意义，一并清理（含 .sig / .custom 伴随文件）
         if let Ok(dir) = crate::avatar::commands::avatars_dir(&app) {
@@ -2005,7 +2557,13 @@ pub fn move_person_faces(
         &format!("from={from_pid} to={to_pid:?} new={new_name:?} paths={}", paths.len())
     );
     let user_id = crate::require_user(&session)?;
-    let r = crate::persons::move_faces(&from_pid, to_pid.as_deref(), new_name.as_deref(), &paths);
+    let r = crate::persons::move_faces(
+        user_id,
+        &from_pid,
+        to_pid.as_deref(),
+        new_name.as_deref(),
+        &paths,
+    );
     match &r {
         Ok(outcome) => {
             if outcome.moved > 0 {
@@ -2048,7 +2606,11 @@ pub fn move_person_faces(
 /// 为什么必须存在：ArcFace 换模型 = 换嵌入空间，旧质心与新向量不可比（余弦会
 /// 退化成随机值），继续扫只会把同一个人拆成一堆新 P 编号。Python 侧 register()
 /// 会直接报错、宿主扫描前也会预检拦截；本命令是用户确认后的“正路”：备份库 →
-/// 清空 persons/faces/meta → 清头像缓存 → 提示重新全量扫描重建人物。
+/// 清空**本账号**的 persons/faces → 清该账号头像缓存 → 提示重新全量扫描重建人物。
+///
+/// 账号隔离（BUG-2026-1212-001）：以前这里无 WHERE 全库清空 —— test 点一下就能
+/// 把 hao 的 948 个人物 + 21457 张脸全部删掉，并把所有人的 person_ids 拔空。
+/// 现在只动本账号的行；其他账号的库与模型登记毫发无损。
 ///
 /// 备份文件与库同目录（persons.db.bak-<unix 秒>），失败不删原库。
 #[tauri::command]
@@ -2058,45 +2620,53 @@ pub async fn rebuild_person_registry(
     session: tauri::State<'_, crate::SessionState>,
 ) -> Result<serde_json::Value, String> {
     let _t = log_call!("rebuild_person_registry", "");
-    crate::require_user(&session)?;
-    // 重活（备份 50MB 库 + 清表）放阻塞线程，不占异步 worker
-    let r = tauri::async_runtime::spawn_blocking(crate::persons::reset_registry)
+    let user_id = crate::require_user(&session)?;
+    // 重活（备份 94MB 库 + 按账号清表）放阻塞线程，不占异步 worker
+    let r = tauri::async_runtime::spawn_blocking(move || crate::persons::reset_registry(user_id))
         .await
         .map_err(|e| format!("重建人物库任务线程失败: {e}"))?;
-    let (backup, persons, faces) = match r {
+    let report = match r {
         Ok(v) => v,
         Err(e) => {
             crate::logger::log_call_end_with("rebuild_person_registry", _t, &format!("ERR | {e}"));
             return Err(e);
         }
     };
+    let (backup, persons, faces) = (report.backup.clone(), report.persons, report.faces);
     // 内容表：先把「人脸字段非空」的照片登记进待重做队列，再清空那两个字段。
     // 只清字段而不入队 = 以后增量扫描会把它们当“已入库无变化”全部跳过，
     // 人脸永远不会回来（BUG-2026-1001-015，用户现场：“重建后增量扫描依然跳过所有”）。
+    // 账号隔离：入队/清零都只能针对本账号的行。
     let (queued, content_rows) = {
         let db = state.0.lock().map_err(|e| e.to_string())?;
         let queued = db
-            .face_rebuild_mark_from_content()
+            .face_rebuild_mark_from_content(user_id)
             .map_err(|e| format!("登记待重做人脸失败: {e}"))?;
         let rows = db
             .conn()
             .execute(
                 "UPDATE photo_content_scan SET person_ids = NULL, person_count = 0 \
-                 WHERE person_ids IS NOT NULL AND person_ids != ''",
-                [],
+                 WHERE user_id = ?1 AND person_ids IS NOT NULL AND person_ids != ''",
+                rusqlite::params![user_id],
             )
             .unwrap_or(0);
         (queued, rows)
     };
-    // 头像缓存全清：P 编号即将重新分配，旧文件一律不可信
-    let cleared = crate::avatar::commands::avatars_dir(&app)
-        .map(|dir| crate::avatar::clear_all_avatar_cache(&dir))
-        .unwrap_or(0);
+    // 头像缓存：只删本账号刚被清掉的那些 pid 的缓存（P 编号不会跨账号撞），
+    // 不动其他账号的 948 张封面（它们本来也依旧有效）。
+    let cleared = match crate::avatar::commands::avatars_dir(&app) {
+        Ok(dir) => report
+            .pids
+            .iter()
+            .map(|pid| crate::avatar::remove_avatar_cache(&dir, pid))
+            .sum::<u32>(),
+        Err(_) => 0,
+    };
     crate::logger::log_call_end_with(
         "rebuild_person_registry",
         _t,
         &format!(
-            "OK | 清空 persons={persons} faces={faces} 头像={cleared} 内容行人脸字段={content_rows} 待重做入队={queued} | 备份 {backup}"
+            "OK | user={user_id} 清空 persons={persons} faces={faces} 头像={cleared} 内容行人脸字段={content_rows} 待重做入队={queued} | 备份 {backup}"
         ),
     );
     Ok(serde_json::json!({
@@ -2183,7 +2753,7 @@ mod tests {
     fn test_list_persons_named_first_then_photo_count() {
         // 不 mock 文件系统：函数对缺失 db 必须返回空列表而非报错
         // （persons_db_path 固定指向项目 data 目录；若本机已有 db 则验证真实读取）
-        let r = list_persons();
+        let r = list_persons(1);
         match r {
             Ok(list) => {
                 // 排序口径：已命名（name 非空且不等于 id）排在前面；
@@ -2226,7 +2796,7 @@ mod tests {
     #[test]
     fn test_crop_avatar_local_real_data() {
         // 用真实注册表第一人验证裁剪链路（输出到临时目录，不污染头像缓存）
-        let list = match list_persons() {
+        let list = match list_persons(1) {
             Ok(l) => l,
             Err(e) => panic!("列表不应报错: {e}"),
         };
@@ -2253,7 +2823,7 @@ mod tests {
     /// （`cover_rect` 的夹紧逻辑曾经很容易把框推偏）。
     #[test]
     fn test_crop_face_cover_local_real_data() {
-        let list = match list_persons() {
+        let list = match list_persons(1) {
             Ok(l) => l,
             Err(e) => panic!("列表不应报错: {e}"),
         };
@@ -2311,7 +2881,7 @@ mod tests {
     /// 也能从**指定照片**裁出 480×600 封面（而不是只能从代表脸裁）。
     #[test]
     fn test_crop_photo_cover_local_real_data() {
-        let list = match list_persons() {
+        let list = match list_persons(1) {
             Ok(l) => l,
             Err(e) => panic!("列表不应报错: {e}"),
         };
@@ -2351,8 +2921,7 @@ mod tests {
     /// 无脸可依据时的兜底矩形：居中、保 4:5、不越界，
     /// 横图（宽>高）与竖图（高>宽）都要正确
     #[test]
-    fn test_cover_rect_center() {
-        let ratio = 4.0 / 5.0;
+    fn test_cover_rect_center() {        let ratio = 4.0 / 5.0;
         for (w, h) in [(4000u32, 3000u32), (3000, 4000), (100, 1000), (1920, 1080)] {
             let (x, y, cw, ch) = cover_rect_center(w, h, ratio);
             assert!(x + cw <= w && y + ch <= h, "{w}x{h} 不得越界：{x}+{cw} / {y}+{ch}");
@@ -2360,5 +2929,166 @@ mod tests {
             let got = cw as f64 / ch as f64;
             assert!((got - ratio).abs() < 0.02, "{w}x{h} 宽高比异常：{got}");
         }
+    }
+
+    // ---------------------------------------------------------------
+    // 账号归属迁移（BUG-2026-1212-001）—— 全部用临时库，不碰真实数据
+    // ---------------------------------------------------------------
+
+    /// 旧库建表 + 塞人物/人脸（无 user_id 列，复现迁移前的真实形态）
+    fn seed_legacy_db(path: &Path, faces: &[(&str, &str, [f32; 4])]) {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE persons (id TEXT PRIMARY KEY, name TEXT NOT NULL,\n                  centroid BLOB NOT NULL, face_count INTEGER NOT NULL DEFAULT 1,\n                  created_at TEXT NOT NULL);\n             CREATE TABLE faces (id INTEGER PRIMARY KEY AUTOINCREMENT, person_id TEXT NOT NULL,\n                  photo_path TEXT NOT NULL, bbox TEXT NOT NULL, embedding BLOB NOT NULL,\n                  created_at TEXT NOT NULL);\n             CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);\n             CREATE TABLE face_overrides (photo_path TEXT NOT NULL, bbox TEXT NOT NULL,\n                  person_id TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (photo_path, bbox));\n             INSERT INTO meta(key, value) VALUES('emb_model', 'w600k_r50.onnx');",
+        )
+        .unwrap();
+        let blob: Vec<u8> = [1.0f32, 0.0, 0.0, 0.0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        for (pid, name) in [("P001", "P001"), ("P002", "妈妈")] {
+            conn.execute(
+                "INSERT INTO persons(id, name, centroid, face_count, created_at) VALUES(?1,?2,?3,1,'t')",
+                rusqlite::params![pid, name, blob],
+            )
+            .unwrap();
+        }
+        for (pid, photo, emb) in faces {
+            let b: Vec<u8> = emb.iter().flat_map(|v| v.to_le_bytes()).collect();
+            conn.execute(
+                "INSERT INTO faces(person_id, photo_path, bbox, embedding, created_at) VALUES(?1,?2,'(0, 0, 1, 1)',?3,'t')",
+                rusqlite::params![pid, photo, b],
+            )
+            .unwrap();
+        }
+    }
+
+    fn albums_fixture() -> Vec<(i64, String)> {
+        vec![
+            (1, "D:\\hao\\2024".to_string()),
+            (2, "D:\\test\\01".to_string()),
+        ]
+    }
+
+    /// 路径→账号：取最长前缀命中的相册，且只认目录边界
+    #[test]
+    fn test_owner_of_path_longest_prefix() {
+        let albums = vec![
+            (1, "D:\\hao".to_string()),
+            (2, "D:\\hao\\test".to_string()),
+            (3, "D:\\hao2".to_string()),
+        ];
+        assert_eq!(owner_of_path(&albums, "D:\\hao\\a.jpg"), Some(1));
+        assert_eq!(owner_of_path(&albums, "D:\\hao\\test\\b.jpg"), Some(2));
+        // 前缀但非目录边界：D:\hao2 不能吞掉 D:\hao2x\...
+        assert_eq!(owner_of_path(&albums, "D:\\hao2x\\c.jpg"), None);
+        // 大小写不敏感（Windows）
+        assert_eq!(owner_of_path(&albums, "d:\\HAO\\d.jpg"), Some(1));
+        assert_eq!(owner_of_path(&albums, "E:\\other\\e.jpg"), None);
+    }
+
+    /// 迁移：各账号的照片各自归入对应账号，并带上模型登记 + 幂等标记
+    #[test]
+    fn test_migrate_user_scope_assigns_by_album() {
+        let dir = std::env::temp_dir().join(format!("pms_mig_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("persons_ok.db");
+        let _ = std::fs::remove_file(&db);
+        seed_legacy_db(
+            &db,
+            &[
+                ("P001", "D:\\hao\\2024\\a.jpg", [1.0, 0.0, 0.0, 0.0]),
+                ("P001", "D:\\hao\\2024\\b.jpg", [1.0, 0.0, 0.0, 0.0]),
+                ("P002", "D:\\test\\01\\c.jpg", [0.0, 1.0, 0.0, 0.0]),
+            ],
+        );
+        let rep = migrate_user_scope_at(&db, &albums_fixture()).unwrap();
+        assert!(!rep.already);
+        assert_eq!(rep.persons, 2, "两个人分别归到两个账号");
+        assert_eq!(rep.faces, 3);
+        assert!(rep.splits.is_empty(), "没有跨账号共用的人，不应拆分");
+        assert_eq!(rep.fallback_user, 1);
+
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let uid = |pid: &str| -> i64 {
+            conn.query_row(
+                "SELECT user_id FROM persons WHERE id = ?1",
+                rusqlite::params![pid],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(uid("P001"), 1);
+        assert_eq!(uid("P002"), 2);
+        let faces_u2: i64 = conn
+            .query_row("SELECT COUNT(*) FROM faces WHERE user_id = 2", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(faces_u2, 1);
+        // 两个账号各自拿到旧的全局模型登记，避免预检误判“模型已切换”
+        for u in [1, 2] {
+            let v: String = conn
+                .query_row(
+                    "SELECT value FROM meta WHERE key = ?1",
+                    rusqlite::params![format!("emb_model:u{u}")],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(v, "w600k_r50.onnx");
+        }
+        // 幂等：第二次迁移直接返回 already
+        let rep2 = migrate_user_scope_at(&db, &albums_fixture()).unwrap();
+        assert!(rep2.already);
+        let _ = std::fs::remove_file(&db);
+    }
+
+    /// 迁移：同一 P 编号被两个账号共用 → 拆出一个新编号（优先给人多的账号原编号）
+    #[test]
+    fn test_migrate_user_scope_splits_shared_person() {
+        let dir = std::env::temp_dir().join(format!("pms_mig_split_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("persons_split.db");
+        let _ = std::fs::remove_file(&db);
+        seed_legacy_db(
+            &db,
+            &[
+                ("P001", "D:\\hao\\2024\\a.jpg", [1.0, 0.0, 0.0, 0.0]),
+                ("P001", "D:\\hao\\2024\\b.jpg", [1.0, 0.0, 0.0, 0.0]),
+                ("P001", "D:\\test\\01\\c.jpg", [0.0, 1.0, 0.0, 0.0]),
+            ],
+        );
+        let rep = migrate_user_scope_at(&db, &albums_fixture()).unwrap();
+        assert_eq!(rep.splits.len(), 1, "跨账号共用的 P001 应被拆开");
+        let s = &rep.splits[0];
+        assert_eq!(s.old_pid, "P001");
+        assert_eq!(s.user_id, 2);
+        assert_eq!(s.paths, vec!["D:\\test\\01\\c.jpg".to_string()]);
+
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let old_uid: i64 = conn
+            .query_row("SELECT user_id FROM persons WHERE id='P001'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(old_uid, 1, "人多的账号保留原编号");
+        let new_uid: i64 = conn
+            .query_row(
+                "SELECT user_id FROM persons WHERE id = ?1",
+                rusqlite::params![s.new_pid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(new_uid, 2);
+        // 拆出来的新人物质心 = 它自己那组脸的均值（不能沿用原质心，否则又会吸回别人的脸）
+        let blob: Vec<u8> = conn
+            .query_row(
+                "SELECT centroid FROM persons WHERE id = ?1",
+                rusqlite::params![s.new_pid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let vals: Vec<f32> = blob
+            .chunks_exact(4)
+            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect();
+        assert!((vals[1] - 1.0).abs() < 1e-5, "质心应指向 test 那组脸: {vals:?}");
+        let _ = std::fs::remove_file(&db);
     }
 }

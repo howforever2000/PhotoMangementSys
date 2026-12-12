@@ -568,7 +568,9 @@ pub async fn run(
         true
     } else {
         match crate::vision::build_client() {
-            Ok(client) => match crate::vision::prepare_for_batches(&client, app, true).await {
+            // 人物库模型口径按**本账号**判（多账号可处于不同向量空间）；
+            // 废片人脸腿只读 kps/指标，不往库里写脸，所以模型不一致不会让它失效。
+            Ok(client) => match crate::vision::prepare_for_batches(&client, app, true, user_id).await {
                 Ok(()) => true,
                 Err(e) => {
                     crate::logger::log_warn(&format!(

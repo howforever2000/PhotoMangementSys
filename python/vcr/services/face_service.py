@@ -337,6 +337,7 @@ class FaceService:
         photo_path: str,
         bbox: str,
         kps: str | None = None,
+        user_id: int = 0,
     ) -> tuple[str | None, float]:
         """按质量档位落库（两条链路共用的唯一入口）。
 
@@ -344,17 +345,22 @@ class FaceService:
         - marginal ：只允许并入已有簇（不准新建、不更新质心）
                      这是防“垃圾簇”的关键：垃圾簇均从“一张烂脸开出一个新 P 编号、
                      然后把质心拖向自己、再吸更多烂脸”开始。
+        - user_id  ：本次扫描的账号；质心匹配与新建人物都限制在该账号内
+                     （BUG-2026-1212-001）。遗漏它 = 往别人的脸库里写脸。
         返回 (person_id | None, sim)；None = 未入库（边缘质量且没匹配上）。
         """
         if verdict == QUALITY_MARGINAL:
             return self.store.register(
-                emb, photo_path, bbox, allow_new=False, update_centroid=False, kps=kps
+                emb, photo_path, bbox, user_id,
+                allow_new=False, update_centroid=False, kps=kps,
             )
-        return self.store.register(emb, photo_path, bbox, kps=kps)
+        return self.store.register(emb, photo_path, bbox, user_id, kps=kps)
 
     # ------------------------------------------------------------------
-    def process_photo(self, img: Image.Image, photo_path: str) -> list[dict]:
+    def process_photo(self, img: Image.Image, photo_path: str, user_id: int = 0) -> list[dict]:
         """返回 [{person_id, bbox, sim}]，空列表 = 无可用人脸。
+
+        user_id：本次扫描的账号（人物库按账号隔离，见 PersonStore.register）。
 
         质量分层用法：
           - ok：正常登记（可新建人物、参与质心更新）
@@ -370,7 +376,7 @@ class FaceService:
             emb, verdict = self.embed_checked(img, f)
             if emb is None:
                 continue
-            pid, sim = self.assign(emb, verdict, photo_path, f"{f.bbox}")
+            pid, sim = self.assign(emb, verdict, photo_path, f"{f.bbox}", user_id=user_id)
             if pid is None:
                 continue
             hits.append({"person_id": pid, "bbox": f.bbox, "sim": round(sim, 3)})

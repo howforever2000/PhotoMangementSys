@@ -1446,7 +1446,7 @@ pub mod commands {
         // AI 内容识别（async，复用 vision 微服务）；支持停止
         let batch = batch_size.unwrap_or(8).max(1) as usize;
         scan.0.store(false, std::sync::atomic::Ordering::SeqCst);
-        let results = crate::vision::classify_album(&path, batch, &app, Some(scan.0.clone())).await?;
+        let results = crate::vision::classify_album(&path, batch, &app, Some(scan.0.clone()), user_id).await?;
         let total = results.len();
         let failed = results.iter().filter(|r| r.error.is_some()).count();
         // 构建记录（阻塞线程：逐张 EXIF + 哈希 + 上报进度）
@@ -1552,7 +1552,7 @@ pub mod commands {
         }
 
         // 2. 没有 → 识别单张图片
-        let result = crate::vision::classify_single(&path, &app).await?;
+        let result = crate::vision::classify_single(&path, &app, user_id).await?;
 
         // 3. 构建记录（哈希 + EXIF + 拍摄时间 + 人物）
         let app2 = app.clone();
@@ -2128,7 +2128,7 @@ pub mod commands {
             async move {
                 if do_ai {
                     let t0 = std::time::Instant::now();
-                    crate::vision::classify_paths(&ai_paths, batch, app_ref, Some(cancel_ai))
+                    crate::vision::classify_paths(&ai_paths, batch, app_ref, Some(cancel_ai), user_id)
                         .await
                         .map(|v| (t0, std::time::Instant::now(), v))
                 } else {
@@ -3171,14 +3171,17 @@ pub async fn classify_album(
     batch_size: Option<i64>,
     app: tauri::AppHandle,
     scan: tauri::State<'_, crate::ScanState>,
+    session: tauri::State<'_, crate::SessionState>,
 ) -> Result<Vec<crate::vision::VisionResult>, String> {
     let _t = log_call!("classify_album", &format!("path={path}"));
+    let user_id = crate::require_user(&session)?;
     scan.0.store(false, Ordering::SeqCst);
     let r = crate::vision::classify_album(
         &path,
         batch_size.unwrap_or(8).max(1) as usize,
         &app,
         Some(scan.0.clone()),
+        user_id,
     )
     .await;
     match &r {

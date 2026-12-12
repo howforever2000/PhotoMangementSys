@@ -159,8 +159,11 @@ def _person_partial(det_out, src_size) -> bool:
     return b.x1 <= tol or b.y1 <= tol or w - b.x2 <= tol or h - b.y2 <= tol
 
 
-def _gpu_channels(img, lb, registry, path: str, use_face: bool) -> tuple:
+def _gpu_channels(img, lb, registry, path: str, use_face: bool, user_id: int = 0) -> tuple:
     """GPU 流：det → (条件) face → ocr。返回 (det_out, ocr_out, face_hits, face_used, 各段耗时)。
+
+    `user_id`：本次扫描的账号（BUG-2026-1212-001 人物库账号隔离）。它只影响
+    「人脸落库」那一步：质心匹配与新建人物都限制在该账号内。
 
     ⚠️ face 必须留在本函数内、排在 det 之后 —— 它的触发条件 `_needs_face` 吃的是
     det 的输出。把它挪到另一条流会读到未初始化的 det 结果（等于随机跳过人脸标号）。
@@ -198,11 +201,11 @@ def _gpu_channels(img, lb, registry, path: str, use_face: bool) -> tuple:
                     # 落库单独记：这是持锁的串行段，P 路并行时它会成为争用点
                     with timing.span("face.store"):
                         pid, sim = svc.assign(
-                    emb, verdict, path, f"{f.bbox}",
-                    # FEAT-237d：顺便把 5 点关键点存进人物库。废片补测日后要算闭眼/人脸清晰度
-                    # 时直接读它就行，不必再跑一次 SCRFD（用户原话：已经检测了就读表）。
-                    kps=json.dumps([round(float(v), 1) for v in np.asarray(f.kps).reshape(-1)]),
-                )
+                            emb, verdict, path, f"{f.bbox}", user_id=user_id,
+                            # FEAT-237d：顺便把 5 点关键点存进人物库。废片补测日后要算闭眼/人脸清晰度
+                            # 时直接读它就行，不必再跑一次 SCRFD（用户原话：已经检测了就读表）。
+                            kps=json.dumps([round(float(v), 1) for v in np.asarray(f.kps).reshape(-1)]),
+                        )
                 if pid is None:      # 边缘质量且未匹配上 → 不标号
                     continue
                 hits.append({"person_id": pid, "bbox": f.bbox, "sim": round(sim, 3)})
@@ -240,7 +243,7 @@ def _gpu_channels(img, lb, registry, path: str, use_face: bool) -> tuple:
         person_partial, eye_ratio, face_blur, t_eye
 
 
-def classify_one(path: str, registry, use_face: bool = True) -> ClassifyResult | None:
+def classify_one(path: str, registry, use_face: bool = True, user_id: int = 0) -> ClassifyResult | None:
     t0 = time.perf_counter()
     # P-DEC1：open_image_ex 同时给出**真实原图尺寸** —— 解码可能已走 draft()
     # 降采样（config.DECODE_MIN_LONG），而 bbox 与尺度阈值必须按原图真值算。
@@ -263,7 +266,7 @@ def classify_one(path: str, registry, use_face: bool = True) -> ClassifyResult |
     fut_tone = _CHANNEL_POOL.submit(_tone_timed, lb.base)
     t_submit = time.perf_counter()
     det_out, ocr_out, face_hits, face_used, gts, person_partial, eye_ratio, face_blur, t_eye = (
-        _gpu_channels(img, lb, registry, path, use_face)
+        _gpu_channels(img, lb, registry, path, use_face, user_id)
     )
     t_gpu_done = time.perf_counter()
     # 等 CPU 流收尾。若 tone 比 GPU 流快（常态），这里是零等待。

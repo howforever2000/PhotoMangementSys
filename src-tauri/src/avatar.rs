@@ -149,6 +149,11 @@ pub fn remove_avatar_cache(dir: &Path, pid: &str) -> u32 {
 ///
 /// 封面在 `covers/` 子目录（与头像同一套 P 编号命名），必须一起清：
 /// 重建后 P 编号重新分配，旧封面留在磁盘上同样会被复用（BUG-2026-1028-013）。
+///
+/// 注：人物库重建已改成**按账号**只删当事人的缓存（见 persons::reset_registry
+/// 返回的 pids），全清会成为「test 重建 → hao 的 948 张封面被删、重裁 40~75s」。
+/// 保留此函数作为排障/单账号全清入口。
+#[allow(dead_code)]
 pub fn clear_all_avatar_cache(dir: &Path) -> u32 {
     let mut n = 0;
     let mut sweep = |d: &Path, prefix: &str| {

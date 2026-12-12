@@ -57,7 +57,7 @@ pub fn create_album(
         crate::logger::log_call_end_with("create_album", _t, &format!("created id={}", album.id));
         // FEAT-118：规则层绑定（失败不阻断建册）
         if let Some(name) = bind_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            match crate::persons::ensure_person_named(name) {
+            match crate::persons::ensure_person_named(user_id, name) {
                 Ok(pid) => {
                     if let Err(e) = apply_album_person_binding(&db, album.id, album.path.as_str(), Some(&pid), None) {
                         crate::logger::log_info(&format!(
@@ -122,14 +122,15 @@ pub fn bind_album_person_cmd(
         "bind_album_person_cmd",
         &format!("album={album_id} person={}", person_id.as_deref().unwrap_or("<unbind>"))
     );
-    crate::require_user(&session)?;
+    let user_id = crate::require_user(&session)?;
     let db = state.0.lock().map_err(|e| e.to_string())?;
     let old = db
         .get_album_person_binding(album_id)
         .map_err(|e| e.to_string())?;
-    // 换绑校验：新人物必须真实存在（persons 行在），防手滑写错 id
+    // 换绑校验：新人物必须真实存在（persons 行在），防手滑写错 id。
+    // 带账号：否则能把别账号的私人人物绑到自己的相册上（等于拉进自己的人物墙）。
     if let Some(pid) = &person_id {
-        if !crate::persons::person_exists(pid) {
+        if !crate::persons::person_exists(pid, user_id) {
             return Err(format!("人物 {pid} 不存在"));
         }
     }
@@ -200,7 +201,7 @@ fn bind_album_person_by_name_inner(
     state: &tauri::State<crate::AppState>,
     session: &tauri::State<crate::SessionState>,
 ) -> Result<AlbumPersonBinding, String> {
-    crate::require_user(&session)?;
+    let user_id = crate::require_user(&session)?;
     let name = person_name
         .as_deref()
         .map(str::trim)
@@ -210,11 +211,11 @@ fn bind_album_person_by_name_inner(
         .get_album_person_binding(album_id)
         .map_err(|e| e.to_string())?;
     let new_pid = match name {
-        Some(n) => Some(crate::persons::ensure_person_named(n)?),
+        Some(n) => Some(crate::persons::ensure_person_named(user_id, n)?),
         None => None,
     };
     if let Some(pid) = &new_pid {
-        if !crate::persons::person_exists(pid) {
+        if !crate::persons::person_exists(pid, user_id) {
             return Err(format!("人物 {pid} 不存在"));
         }
     }

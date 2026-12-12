@@ -799,11 +799,25 @@ impl Database {
         }
     }
 
+    /// 全库相册路径 → 归属账号（**不**按账号过滤）。
+    ///
+    /// 唯一用途：启动时把存量 persons/faces 按「照片路径 → 相册 → 账号」回填
+    /// user_id（BUG-2026-1212-001）。业务查询一律走 get_albums(user_id)，
+    /// 不要拿这个函数去返回用户可见的相册。
+    pub fn list_album_paths_all_users(&self) -> Result<Vec<(i64, String)>, DbError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT user_id, path FROM albums WHERE user_id IS NOT NULL")?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     /// 获取当前用户的全部相册，按 updated_at 降序（需求 §4.2 get_albums）
     ///
     /// 多用户隔离：仅返回归属 `user_id` 的相册。
-    pub fn get_albums(&self, user_id: i64) -> Result<Vec<Album>, DbError> {
-        let mut stmt = self.conn.prepare(&format!(
+    pub fn get_albums(&self, user_id: i64) -> Result<Vec<Album>, DbError> {        let mut stmt = self.conn.prepare(&format!(
             "SELECT {} FROM albums WHERE user_id = ?1 ORDER BY updated_at DESC",
             Self::ALBUM_COLS
         ))?;

@@ -322,7 +322,7 @@ def benchmark(req: BenchmarkRequest):
 
 @app.post("/classify")
 def classify(req: ClassifyRequest):
-    r = classify_one(req.path, get_registry())
+    r = classify_one(req.path, get_registry(), user_id=req.user_id)
     if r is None:
         raise HTTPException(400, f"无法读取图片: {req.path}")
     return r
@@ -402,16 +402,20 @@ def junk_face_metrics(req: JunkFaceRequest):
 def classify_batch(req: ClassifyBatchRequest):
     # 批次由客户端控制（R3），此处仅做安全封顶，避免单次超大请求
     paths = req.paths[: config.BATCH_CHUNK_MAX]
+    # 扫描方账号：人脸落库只在它自己的质心空间里匹配（多账号隔离）
+    user_id = int(req.user_id or 0)
     results: list = []
     t_batch = time.perf_counter()
     registry = get_registry()
     level = max(1, int(config.PHOTO_PARALLEL))
     if level <= 1 or len(paths) <= 1:
         # P=1：纯串行路径，与旧版行为逐字一致（零线程开销）
-        rs = [classify_one(p, registry) for p in paths]
+        rs = [classify_one(p, registry, user_id=user_id) for p in paths]
     else:
         # P>1：块内照片并发；pool.map 保序；异常照旧向上抛（语义不变 → 500）
-        rs = list(_photo_pool().map(lambda p: classify_one(p, registry), paths))
+        rs = list(
+            _photo_pool().map(lambda p: classify_one(p, registry, user_id=user_id), paths)
+        )
     for p, r in zip(paths, rs):
         if r is None:
             results.append(
@@ -433,7 +437,7 @@ def classify_batch(req: ClassifyBatchRequest):
         if n > 0:
             per = lambda k: stats.get(k, 0.0) / n  # noqa: E731
             _log(
-                f"classify_batch 批={len(paths)}张 P={level} 总={ms_batch:.0f}ms "
+                f"classify_batch 批={len(paths)}张 P={level} 用户={user_id} 总={ms_batch:.0f}ms "
                 f"均摊 {ms_batch / max(len(paths), 1):.1f}ms/张 | "
                 f"decode {per('decode'):.1f} · meta {per('meta'):.1f} · det {per('det'):.1f} · "
                 f"tone {per('tone'):.1f}(并发) · ocr {per('ocr'):.1f} · face {per('face'):.1f}(命中 {stats.get('face_used', 0.0) / n * 100:.0f}%) · "
@@ -543,8 +547,9 @@ def embed_batch(req: EmbedBatchRequest):
 # 人物注册表管理
 # ---------------------------------------------------------------------------
 @app.get("/persons")
-def list_persons():
-    return {"persons": get_store().list_persons()}
+def list_persons(user_id: int | None = None):
+    """人物列表；传 user_id 时只返回该账号的人物（多账号隔离）。"""
+    return {"persons": get_store().list_persons(user_id)}
 
 
 @app.get("/persons/{pid}/avatar")
@@ -592,41 +597,45 @@ def person_avatar(pid: str, size: int = 96):
 
 
 @app.post("/persons/{pid}/rename")
-def rename_person(pid: str, body: dict):
+def rename_person(pid: str, body: dict, user_id: int | None = None):
     name = (body.get("name") or "").strip()
     if not name:
         raise HTTPException(400, "name 不能为空")
-    if not get_store().rename(pid, name):
+    if not get_store().rename(pid, name, user_id):
         raise HTTPException(404, f"人物不存在: {pid}")
     return {"ok": True}
 
 
 @app.post("/persons/merge")
-def merge_persons(body: PersonMergeRequest):
-    if not get_store().merge(body.target, body.source):
-        raise HTTPException(400, "合并失败：人物不存在或相同")
+def merge_persons(body: PersonMergeRequest, user_id: int | None = None):
+    if not get_store().merge(body.target, body.source, user_id):
+        raise HTTPException(400, "合并失败：人物不存在/相同或不属于该账号")
     return {"ok": True}
 
 
 @app.get("/persons/emb_model")
-def persons_emb_model():
+def persons_emb_model(user_id: int | None = None):
     """人物库嵌入模型信息（宿主扫描前预检）。
 
-    registered = 登记本库向量时用的模型；active = 当前将加载的模型。
+    registered = 登记本库（或本账号）向量时用的模型；active = 当前将加载的模型。
     两者不一致 → 宿主应中止人脸识别并引导用户重建人物库（换模型即换向量空间，
-    混聚 = 静默错挂/全员新建）。
+    混聚 = 静默错挂/全员新建）。传 user_id 时按账号口径回答（每个账号可处在不同
+    向量空间，一个重建过一个没重建）。
     """
-    return get_store().emb_model_info()
+    return get_store().emb_model_info(user_id)
 
 
 @app.post("/persons/rebuild")
-def persons_rebuild():
-    """重建人物库：备份 persons.db 后清空 persons/faces/meta（显式动作，需二次确认）。
+def persons_rebuild(user_id: int | None = None):
+    """重建人物库：备份 persons.db 后清空人物（显式动作，需二次确认）。
+
+    传 user_id → 只清该账号的 persons/faces（其他账号不受影响）；
+    不传 → 清全库（单账号老语义/排障脚本）。
 
     返回 {backup, persons, faces}：备份路径与清掉的数量，供宿主日志与前端提示。
     重建后需全量重扫（覆盖模式）重新登记人脸；头像缓存由宿主负责清理。
     """
-    return get_store().rebuild()
+    return get_store().rebuild(user_id)
 
 
 @app.post("/face/warmup")
@@ -690,8 +699,8 @@ def _finish_face_switch(name: str) -> None:
 
 
 @app.delete("/persons/{pid}")
-def delete_person(pid: str):
-    if not get_store().delete(pid):
+def delete_person(pid: str, user_id: int | None = None):
+    if not get_store().delete(pid, user_id):
         raise HTTPException(404, f"人物不存在: {pid}")
     return {"ok": True}
 

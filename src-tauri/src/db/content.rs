@@ -1948,17 +1948,19 @@ impl Database {
     ///      `_needs_face`），即使 person_ids 早被上一轮清理成 NULL，也该重做。
     ///      只用 ① 会漏掉「已被清过一轮」的库（实测 15185 行里 person_ids 全空、
     ///      但还有 3492 行 person_count>0）——重建就变成了空操作，人脸永远回不来。
-    pub fn face_rebuild_mark_from_content(&self) -> Result<usize, DbError> {
+    pub fn face_rebuild_mark_from_content(&self, user_id: i64) -> Result<usize, DbError> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
+        // 多账号隔离：只登记本账号的照片（重建人物库是账号级动作）
         let n = self.conn.execute(
             "INSERT OR IGNORE INTO face_rebuild_queue(path, added_at) \
              SELECT path, ?1 FROM photo_content_scan \
-             WHERE (person_ids IS NOT NULL AND person_ids NOT IN ('', '[]')) \
-                OR person_count > 0",
-            params![now],
+             WHERE user_id = ?2 \
+               AND ((person_ids IS NOT NULL AND person_ids NOT IN ('', '[]')) \
+                    OR person_count > 0)",
+            params![now, user_id],
         )?;
         Ok(n)
     }
@@ -2341,6 +2343,27 @@ impl Database {
         Ok(rows)
     }
 
+    /// 只列**某账号相册**的绑定（人物列表归属注入用，多账号隔离）。
+    ///
+    /// 为什么必须带账号：绑定行本身没有 user_id，账号从相册来；不过滤就会把
+    /// 别账号的「导入时指定人物」也注入到我的名单里。
+    pub fn list_album_person_bindings_for_user(
+        &self,
+        user_id: i64,
+    ) -> Result<Vec<(i64, String)>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT m.album_id, m.person_id FROM album_person_map m \
+             JOIN albums a ON a.id = m.album_id \
+             WHERE a.user_id = ?1 ORDER BY m.album_id ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![user_id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     /// 相册路径 → 相册 id（读取层把 faces 的 photo_path 归属相册时用）
     pub fn album_path_to_id(&self, album_path: &str) -> Result<Option<i64>, DbError> {
         match self.conn.query_row(
@@ -2419,13 +2442,20 @@ impl Database {
     /// faces 来源的并集补集（绑定册里识别没命中的照片）。
     /// LIKE 带引号匹配 `'%"P029"%'`：JSON 数组元素的完整匹配，避免 P02
     /// 作为子串误命中 P029。
-    pub fn list_photo_paths_by_person(&self, person_id: &str) -> Result<Vec<String>, DbError> {
+    pub fn list_photo_paths_by_person(
+        &self,
+        user_id: i64,
+        person_id: &str,
+    ) -> Result<Vec<String>, DbError> {
         let like = format!("%\"{}\"%", person_id);
+        // 多账号隔离：person_ids 里的 P 编号虽然全库唯一，但规则层查询曾经
+        // 没有 user_id 条件 —— 一旦同一 P 编号被两个账号写过（历史数据），
+        // 就会把别账号的照片抖出去。加上 user_id 条件后口径才与 faces 一致。
         let mut stmt = self.conn.prepare_cached(
-            "SELECT path FROM photo_content_scan WHERE person_ids LIKE ?1",
+            "SELECT path FROM photo_content_scan WHERE user_id = ?1 AND person_ids LIKE ?2",
         )?;
         let rows = stmt
-            .query_map(params![like], |r| r.get::<_, String>(0))?
+            .query_map(params![user_id, like], |r| r.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
@@ -2612,7 +2642,7 @@ mod tests {
         db.upsert_photo_contents(&[with_person, without, empty_arr, cleared])
             .unwrap();
 
-        let n = db.face_rebuild_mark_from_content().unwrap();
+        let n = db.face_rebuild_mark_from_content(1).unwrap();
         assert_eq!(n, 2, "person_ids 非空 + person_count>0 两类都要入队");
         let paths = db.face_rebuild_paths().unwrap();
         assert!(paths.contains("D:/a/1.jpg"));
@@ -2621,7 +2651,7 @@ mod tests {
         assert!(!paths.contains("D:/a/3.jpg"), "空数组不是“有人脸证据”");
 
         // 重复登记幂等（INSERT OR IGNORE）——重复点「重建人物库」不应堆叠
-        assert_eq!(db.face_rebuild_mark_from_content().unwrap(), 0);
+        assert_eq!(db.face_rebuild_mark_from_content(1).unwrap(), 0);
     }
 
     /// 出队：只清已重做完的路径，未处理的保留（失败/取消要能下次重试）
@@ -2633,7 +2663,7 @@ mod tests {
             rec.person_ids = Some("[\"P001\"]".into());
             db.upsert_photo_contents(&[rec]).unwrap();
         }
-        db.face_rebuild_mark_from_content().unwrap();
+        db.face_rebuild_mark_from_content(1).unwrap();
         assert_eq!(db.face_rebuild_paths().unwrap().len(), 3);
 
         let n = db

@@ -38,10 +38,13 @@ class ClassifyError(BaseModel):
 
 class ClassifyRequest(BaseModel):
     path: str
+    # 扫描方账号（人物库按账号隔离，BUG-2026-1212-001）；缺省 0 = 老客户端/脚本
+    user_id: int = 0
 
 
 class ClassifyBatchRequest(BaseModel):
     paths: list[str]
+    user_id: int = 0
 
 
 class PersonInfo(BaseModel):
