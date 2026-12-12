@@ -10458,7 +10458,62 @@
       ],
       "created_at": "2026-12-12T14:50:58+08:00",
       "updated_at": "2026-12-12T14:50:58+08:00"
+    },
+    {
+      "id": "FEAT-253",
+      "name": "珍珠玻璃成为第三档材质：低模糊高饱和 + 边缘透镜环真折射（大板可选）",
+      "module": "src/theme/materials.ts、src/assets/main.css、src/components/ui/GlassFilters.vue、.visual/mat-harness.html（新增）",
+      "status": "done",
+      "date": "2026-12-12",
+      "purpose": "把 pearl-glass-admin-ui 的珍珠玻璃（液态玻璃光学模型）接进本项目材质体系，作为主题弹窗里的第三档。难点不在“注册”，而在两条既有红线：项目的 widget.css 明令禁止一屏十几块 feDisplacementMap 折射（核显撑不住），而 AlbumList 一屏能出几十张卡；珍珠玻璃源码自己也硬规「一屏 ≤3 块、单块 ≤25% 视口」。所以折射必须做成「大板显式开口」，而不是全卡片默认开。",
+      "implementation": {
+        "注册成本": "只改 2 个文件：materials.ts 加一条（id: pearl / optics: refraction / backdrop: true / widget: glass / budgetMaxSurfaces: 3）+ main.css 一段 body.mat-pearl 令牌块。prefs 白名单、主题弹窗按钮、仪表墙映射、内联滤镜串全部由 FEAT-252 的注册表自动派生，零改动。",
+        "光学取值": "blur 3px + saturate 1.6（skill 的 --lg-blur / --lg-saturate），棱色覆写 --liquid-specular 0.92 / --liquid-depth 0.34（skill 的 --lg-rim / --lg-rim-soft），壁厚从液态的 5 层 inset 收到 3 层（模糊小 → 壁也就薄）。填充色仍取 --glass-bg 同一套令牌，不换颜色。",
+        "为什么能只写令牌": "珍珠玻璃与液态共用 main.css 里「5 层静态光学背景」和「1.5px 棱环」两段规则 —— 给这两段并列加上 body.mat-pearl 选择器即可，不必另写一套。差别全在令牌（模糊/饱和/棱色/高光梯度）。这正是设计系统「四配方只靠不透明度+模糊+饱和+白边拉开，不换颜色」的落地方式。",
+        "真折射三重门": "① 元素带 data-glass-variant=\"large\"（组件写 v-glass=\"large\"）② @media (min-width: 900px) ③ @supports (backdrop-filter: url(#pearl-lens))。任一不成立 → 只剩静态珍珠光学（低模糊+高饱和+亮棱），视觉仍成立，只是没有背景弯折。",
+        "折射层为什么放 ::before 而不是宿主": "两个理由：① 宿主自身的 backdrop-filter 会被内联 cardStyle 覆盖（内联只影响宿主、影响不到伪元素），放 ::before 才能让走内联路径的大板也拿到折射；② 折射层必须画在内容之下，用 z-index: -1 + 宿主 isolation: isolate 关住，否则文字会被连同背景一起弯折（z-index:0 的定位伪元素会盖在未定位的内联内容上）。",
+        "滤镜参数": "GlassFilters.vue 里新增 #pearl-lens（复用 App.vue 已内联挂载的那一份 SVG 宿主，不新开第二个）：baseFrequency 0.008 0.014（比液态 0.012 0.016 更缓 —— 模糊只有 3px，频率一高就成毛玻璃噪点）、feGaussianBlur stdDeviation 1.5（液态 2）、scale 10（skill 给的是 7 小件 / 15 大件，本项目大板多在 300~600px 宽取中间值）。",
+        "边缘环带做法": "::before 用 padding: var(--pearl-edge)（12px）+ mask exclude 裁成环带：中间 0% 差异、只弯折边缘。这是 skill 的 __edge 层在“只有一个伪元素可用”时的等价实现（skill 用独立子元素）。"
+      },
+      "highlights": [
+        "注册成本 = 1 条注册 + 1 段令牌，其余全站自动跟随（含主题弹窗第三档按钮、仪表墙 glass 映射、内联 cardStyle 静态链）。",
+        "真折射默认关闭，只给显式标记的大板开；像素 A/B 实测：边缘 12px 带 76%~90% 像素有变化、卡片内部 0%、无 large 标记的卡片整卡 0%（三重门与 mask 都正确）。",
+        "复用而非复制：珍珠玻璃没有新增背景层/棱环规则，只并列加了选择器 + 覆盖令牌 —— 以后再加第四档材质，成本仍然只是令牌。",
+        "降级链完整：不支持 backdrop-filter: url() 或窗口 <900px 时自动退回静态珍珠光学，不影响可读性。"
+      ],
+      "tests": [
+        ".visual/probe-material-registry.mjs：材质数 3（plain/liquid/pearl），新增 9 条珍珠玻璃断言全绿（注册项语义 / prefss 接受 / 引擎切档 / #pearl-lens 存在 / 令牌块 / 共用规则 / 三重门 / z-index:-1+isolation）。",
+        "像素 A/B（.visual/mat-harness.html + Chrome headless，2x）：同一页面 #pearl vs #pearl-norefract —— 大面板左缘 12px 带差异 89.61%、右缘 76.27%、上缘 88.7%、内部 0%、无标记卡片 0%。",
+        "npm test 474 全绿；npx vue-tsc --noEmit 无错误；npm run build 成功。",
+        "视觉回归（探针内建）：与 HEAD 的 main.css 比对，7 个既有选择器家族的声明块一个未丢（纯增量），所以 plain/liquid 档外观不变。"
+      ],
+      "keywords": [
+        "珍珠玻璃",
+        "pearl glass",
+        "第三档材质",
+        "mat-pearl",
+        "#pearl-lens",
+        "边缘透镜环",
+        "真折射",
+        "feDisplacementMap",
+        "三重门",
+        "data-glass-variant",
+        "z-index -1",
+        "isolation isolate",
+        "复用既有光学",
+        "像素 A/B",
+        "FEAT-253"
+      ],
+      "related_files": [
+        "src/theme/materials.ts",
+        "src/assets/main.css",
+        "src/components/ui/GlassFilters.vue",
+        ".visual/mat-harness.html",
+        ".visual/probe-material-registry.mjs"
+      ],
+      "created_at": "2026-12-12T14:56:16+08:00",
+      "updated_at": "2026-12-12T14:56:16+08:00"
     }
   ],
-  "updated": "12/12/2026 14:50:58"
+  "updated": "12/12/2026 14:56:16"
 }

@@ -23,7 +23,7 @@
  */
 
 /** 材质 id。加材质时先进这个联合类型，再往 MATERIALS 里加一条。 */
-export type MaterialId = "plain" | "liquid";
+export type MaterialId = "plain" | "liquid" | "pearl";
 
 /** 光学档位：none=纯实色 / static=静态光学（壁厚+光池+棱环，无位移）/ refraction=真折射 */
 export type MaterialOptics = "none" | "static" | "refraction";
@@ -84,6 +84,26 @@ export const MATERIALS: readonly MaterialDef[] = [
       "--liquid-shadow-out",
     ],
     budgetMaxSurfaces: 12,
+  },
+  {
+    id: "pearl",
+    label: "珍珠玻璃",
+    hint:
+      "低模糊 + 高饱和 + 边缘透镜环；大面板可额外开真折射（一屏最多 3 块，见 v-glass=\"large\"）",
+    bodyClass: "mat-pearl",
+    optics: "refraction",
+    backdrop: true,
+    widget: "glass",
+    tokenNames: [
+      "--glass-blur",
+      "--glass-saturate",
+      "--shadow-1",
+      "--liquid-specular",
+      "--liquid-depth",
+      "--liquid-highlight",
+      "--pearl-edge",
+    ],
+    budgetMaxSurfaces: 3,
   },
 ];
 

@@ -79,6 +79,40 @@
           yChannelSelector="G"
         />
       </filter>
+
+      <!--
+        珍珠玻璃边缘折射（FEAT-253）。与 #liquid-lens 的差别只在参数：
+          · baseFrequency 0.008 0.014（比液态的 0.012 0.016 更缓、波长更长）：
+            珍珠玻璃的模糊只有 3px，位移场频率一高就会变成“毛玻璃噪点”而不是“玻璃厚度”。
+          · feGaussianBlur stdDeviation 1.5（液态是 2）：同样因为位移要细一点、贴边才能读出环。
+          · scale 10：pearl-glass-admin-ui 给的两档是 7（小控件）/15（大面板），
+            本项目的“大面板”多在 300~600px 宽，取中间值避免边缘弯折太夸张。
+        ⚠ 只允许用在“大面板”上（main.css 里的 @media + [data-glass-variant="large"] 三重门）。
+      -->
+      <filter
+        id="pearl-lens"
+        x="-20%"
+        y="-20%"
+        width="140%"
+        height="140%"
+        color-interpolation-filters="sRGB"
+      >
+        <feTurbulence
+          type="fractalNoise"
+          baseFrequency="0.008 0.014"
+          numOctaves="2"
+          seed="7"
+          result="noise"
+        />
+        <feGaussianBlur in="noise" stdDeviation="1.5" result="softNoise" />
+        <feDisplacementMap
+          in="SourceGraphic"
+          in2="softNoise"
+          scale="10"
+          xChannelSelector="R"
+          yChannelSelector="G"
+        />
+      </filter>
     </defs>
   </svg>
 </template>
