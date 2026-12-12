@@ -361,25 +361,142 @@ def curve_apply(lin: np.ndarray, exp_scale: float, tabs: np.ndarray) -> np.ndarr
 
 
 # --------------------------------------------------------------------------- 光学 / 色彩
-def add_halation(lin: np.ndarray, strength: float) -> np.ndarray:
-    """高光扩散：阈值以上的亮部做暖色光晕。
+# --------------------------------------------------------------------------- 光晕
+# 长度口径：都以「1/4 降采样图的最短边」为基准，因此**跨分辨率一致** ——
+# 同一张图缩放后，光晕占画面的比例不变（旧实现按像素基准，缩略图和大图观感不同）。
+_HAL_LAMBDA_S = 0.008   # 近场散射：乳剂内光散射的指数衰减长度
+_HAL_LAMBDA_H = 0.045   # 远场光晕：片基背反射的弥散半径（≈2.8% 画幅宽）
+_HAL_HALO_W = 0.30      # 远场能量权重（其余给近场）
+_HAL_GAIN = 0.35        # strength=1.0 时的峰值增量（红通道，float 0~1 域）
+_HAL_GLOW_HI = 99.5     # 软阈值的饱和点（亮度分位）
+_HAL_GLOW_LO = 0.40     # 起效点 = 饱和亮度 × 本比例
+_HAL_POINT_PCT = 99.0   # point 模式的硬阈值分位（旧口径）
+# 退化情形：软阈值的百分位在“平坦画面”上是退化的（纯色图里 p99.5 就是画面亮度
+# 本身）。这里不靠阈值去猜“有没有高光”，而是靠下面的 `glow - src` 结构性保证：
+# 卷积核和恒为 1，纯色场卷积后等于自己，残差恒为 0。
+_HAL_MIN_HIGHLIGHT = 0.10   # 起晕点的绝对下限（亮度低于此值不算「亮部」）
+_HAL_MIN_PEAK = 1e-4        # 光晕增量的最小可接受峰值（挡住浮点噪声）
 
-    只对**亮度**做一次降采样→模糊→放大，再乘固定色偏（红橙）。光晕本身没有色相细节，
-    逐通道放大会多付 3 倍内存搬运，没有视觉收益。
+
+def _exp_psf(r2: np.ndarray, lam: float) -> np.ndarray:
+    """二维指数核 h(r)=exp(-r/λ)/(2πλ²) 的**解析**傅里叶变换。
+
+    H(f) = (1 + (2πλf)²)^(-3/2)，且 H(0)=1 —— 能量守恒，不需要额外归一化。
+
+    为什么用解析式而不是「数值 FFT 一个核」：核半径可达几十像素，数值核必须开很大的
+    支撑窗口才不截断；解析式对大核是零成本，也不引入截断误差。
     """
-    if strength <= 1e-4:
+    return (1.0 + (2.0 * np.pi * lam) ** 2 * r2) ** -1.5
+
+
+def _halation_source(y: np.ndarray, mode: str) -> np.ndarray:
+    """从亮度图取出「会起晕」的那部分（后面要做低频卷积，所以是稠密场）。
+
+    glow（默认）：软阈值。真实胶片上大面积亮部（白裙 / 云 / 窗户）同样会散射；
+                  旧实现只取最亮 1% 的像素，等效于「只有点光源才起晕」，
+                  8MP 实测光晕峰值只有 0.003~0.013（1~3 个色阶），基本看不见。
+    point        ：旧口径，最亮 1% 硬切。想回到「点到为止」的光斑时用它。
+    """
+    if mode == "point":
+        thr = float(np.percentile(y, _HAL_POINT_PCT))
+        return np.clip((y - thr) / max(1.0 - thr, 1e-3), 0.0, 1.0) * y
+
+    hi = float(np.percentile(y, _HAL_GLOW_HI))
+    lo = max(hi * _HAL_GLOW_LO, _HAL_MIN_HIGHLIGHT)
+    if hi <= lo:
+        # 稀疏小高光（亮点占画面 <0.5%）时 p99.5 还停在背景亮度上，
+        # 拿它当饱和点会一个亮点都点不着火 —— 退回用峰值。
+        hi = max(float(y.max()), lo + 1e-3)
+    t = np.clip((y - lo) / (hi - lo), 0.0, 1.0)
+    # smoothstep：亮部整体缓入，避免硬阈值在过渡带上留一圈硬边
+    return (t * t * (3.0 - 2.0 * t)) * y
+
+
+def _fft_glow(src: np.ndarray, lam_s: float, lam_h: float) -> np.ndarray:
+    """频域双指数光晕：一次复数乘法同时施加近场散射与远场背反射。
+
+    空间域要卷积两次，而且指数核没有精确的可分离 FIR 表达（旧实现只能用三次 box
+    近似高斯）；频域是两次查解析式 + 一次相加，且成本与核半径无关。
+    """
+    h, w = src.shape
+    # 反射填充：图像不是周期的，不填充会让对边的光「绕回来」。3λ_h 覆盖核的支撑。
+    pad = int(min(3.0 * lam_h, 0.5 * min(h, w)))
+    p = np.pad(src, pad, mode="reflect") if pad > 0 else src
+    ph, pw = p.shape
+    fy = np.fft.fftfreq(ph)[:, None]
+    fx = np.fft.rfftfreq(pw)[None, :]
+    r2 = fy * fy + fx * fx
+    psf = (1.0 - _HAL_HALO_W) * _exp_psf(r2, lam_s) + _HAL_HALO_W * _exp_psf(r2, lam_h)
+    # rfft2 / irfft2（实数 FFT）比 fft2 省一半内存与时间
+    spec = np.fft.rfft2(p)
+    spec *= psf
+    g = np.fft.irfft2(spec, s=(ph, pw))
+    if pad > 0:
+        g = g[pad:pad + h, pad:pad + w]
+    return g.astype(np.float32)
+
+
+def add_halation(lin: np.ndarray, strength: float, mode: str = "glow",
+                 scale: float = 1.0, warmth: float = 1.0) -> np.ndarray:
+    """高光扩散（halation）：亮部向四周扩散出暖色光晕。
+
+    为什么在频域做：光晕是**线性移不变**的卷积 —— 真实胶片就是乳剂内散射（近场）
+    加片基背反射（远场）两层指数衰减叠加，而指数核在空间域没有精确的便宜算法。
+    频域里二维指数核有解析傅里叶变换，两层叠加只是两次查表加一次相加。
+
+    只对**亮度**做卷积，再乘色偏：光晕本身没有色相细节，逐通道做会多付 3 倍内存
+    搬运，没有视觉收益。
+
+    参数：
+      strength 配方里的光晕强度（沿用 film_styles.RECIPES 的 0.05~0.22 口径）
+      mode     "glow"（默认，大面积亮部也起晕）/ "point"（旧口径，只给最亮 1%）
+      scale    用户侧的强度倍数（界面「光晕」滑杆，1.0 = 配方原值）
+      warmth   色偏的彩度：0 = 中性白光晕，1 = 暖红（[1.0, 0.42, 0.20]）。
+               照片接近无色时必须降下来，否则就是「给黑白片凭空染色」。
+    """
+    if strength <= 1e-4 or scale <= 1e-4:
         return lin
-    y = luma_of(lin)
-    thr = np.percentile(y, 99.0)
-    m = np.clip((y - thr) / max(1.0 - thr, 1e-3), 0.0, 1.0)
-    src = (y * m).astype(np.float32)
     h, w = lin.shape[:2]
-    small = _down4(src)
-    sigma = max(1.0, 0.010 * min(small.shape[:2]))
-    glow = blur(small, sigma)
+    if min(h, w) < 8:          # 太小的图没有低频量可言，直接跳过
+        return lin
+
+    # 亮度与阈值都在 1/4 图上算：光晕是纯低频量，全分辨率算 percentile 在 12MP 上是
+    # 100ms 级开销，换不到任何视觉差异（光晕层峰值差 <0.5%）。
+    short = min(h, w) // 4
+    y_s = _down4(luma_of(lin))
+    src = _halation_source(y_s, mode)
+    if float(src.max()) <= 1e-6:
+        return lin             # 画面里没有高光 → 一点都不动（暗部零污染）
+
+    # λ_s 下限取 1.5px（在 1/4 图上）而不是 1px：小图里 0.008×短边 会掉到 1px 以下，
+    # 那就是亚像素级的核 —— 近场核比像素还小等价于没卷积，光晕边界会留下硬边。
+    # 下限取 1.5 而不是 2.0：2.0 会在「全图长边 853px」（2400万图缩到预览 1280 后的
+    # 短边）就把 1.7 夹成 2.0，造成**预览与出片光晕半径不一致**；1.5 只在短边 <750px
+    # 时才生效，落在真图片尺寸之下。
+    lam_s = max(1.5, _HAL_LAMBDA_S * short)
+    lam_h = max(1.5 * lam_s, _HAL_LAMBDA_H * short)
+    glow = _fft_glow(src, lam_s, lam_h)
+
+    # 只保留「亮处的光漏到暗处」那部分：卷积核和恒为 1，纯色场卷积后等于自己，
+    # 所以 `glow - src` 在**任何平坦区域恒为 0** —— 纯色图 / 欠曝图 / 高调白底图
+    # 自动不受影响，不需要用百分位去猜「有没有高光」（那会在「白墙 + 几件深色家具」
+    # 这类真照片上误判成平坦，见 ab_halation_render 的教训）。
+    # `max(..., 0)` 不取负：光晕只加不减，否则亮区内部（glow < src）会出现暗边。
+    glow = np.maximum(glow - src, 0.0)
+
+    # 峰值归一：把 strength 定义成「光晕峰值增量」，于是同一套配方在不同照片上亮度
+    # 一致（与 exp_norm / TARGET_MID 同一个产品目标）。代价是不再体现「亮部面积越大
+    # 光晕总量越多」的物理性 —— 对滤镜来说跨场景稳定优先。
+    peak = float(glow.max())
+    if peak <= max(_HAL_MIN_PEAK, 0.02 * float(src.max())):
+        return lin             # 没有可起晕的高光（或只剩浮点噪声）
+    glow *= (strength * scale * _HAL_GAIN) / peak
+
     glow = _up4_smooth(glow, h, w)
-    tint = np.array([1.0, 0.42, 0.20], dtype=np.float32)
-    return lin + glow[..., None] * tint * (strength * 1.4)
+    # 色偏随画面彩度收敛：w=0 时是中性白光晕（[1,1,1]），w=1 时是暖红。
+    w = float(np.clip(warmth, 0.0, 1.0))
+    tint = np.array([1.0, 1.0 - 0.58 * w, 1.0 - 0.80 * w], dtype=np.float32)
+    return lin + glow[..., None] * tint
 
 
 def add_grain(y: np.ndarray, amount: float, seed: int) -> np.ndarray:
@@ -636,6 +753,11 @@ def adapt_params(recipe: dict, f: dict, palette: dict | None = None) -> dict:
     p["fog"] = float(np.clip(recipe["fog"] + 0.015 * f["w_night"], 0.0, 0.05))
     p["halation"] = float(np.clip(
         recipe["halation"] * (1.0 + 0.9 * f["w_sunset"] + 0.6 * f["w_night"]), 0.0, 0.35))
+    # 光晕染色的彩度：照片越接近无色，越不应凭空引入暖色（与 color_look 同一原则）。
+    # 旧实现恒用 [1.0, 0.42, 0.20]；光晕弱（峰值 0.003）时看不出来，换成频域版
+    # 变强 3 倍后就是「给黑白片染色」—— test_near_monochrome_photo_gets_no_colour 抓到的。
+    p["halation_warmth"] = float(0.15 + 0.85 * smoothstep(
+        np.float32(f["sat_mean"]), 0.04, 0.16))
     p["grain"] = float(np.clip(
         recipe["grain"] * (1.0 + 0.5 * f["w_night"]) * (1.0 - 0.35 * f["w_bluesky"]), 0.0, 0.12))
     p["sat_hi"] = float(np.clip(recipe["sat_hi"] + 0.20 * f["w_sunset"], 0.2, 0.85))
@@ -992,11 +1114,13 @@ def analyze(rgb: np.ndarray) -> dict:
 
 
 def render(rgb: np.ndarray, recipe: dict, stats: dict, seed: int = 0,
-           look: float = 1.0) -> Tuple[np.ndarray, dict]:
+           look: float = 1.0, halation: float = 1.0) -> Tuple[np.ndarray, dict]:
     """渲染一张（uint8 RGB 入、uint8 RGB 出）。
 
     look：风格强度（轻 0.6 / 标准 1.0 / 浓 1.4）。偏色与对比按乘性放大，
     1.0 时与原配方逐位一致；0.6 更接近写实，1.4 更外放。
+    halation：光晕强度倍数（1.0 = 配方原值）。只放大**光晕峰值**，
+    不改半径也不改阈值 —— 拖滑杆时是「光晕变亮/变淡」，不是「光晕变大」。
     """
     f = stats["features"]
     gains = stats["wb_gains"]
@@ -1028,7 +1152,8 @@ def render(rgb: np.ndarray, recipe: dict, stats: dict, seed: int = 0,
     exp_scale, exp_info = exposure_for(
         lin, f, float(p.get("ev_bias", 0.0)), float(p.get("exp_norm", 0.80)))
 
-    lin = add_halation(lin, float(p["halation"]))
+    lin = add_halation(lin, float(p["halation"]), str(p.get("halation_mode") or "glow"),
+                       halation, float(p.get("halation_warmth", 1.0)))
     y = curve_apply(lin, exp_scale, curve_tables(p))
 
     skin_mask = None
@@ -1065,7 +1190,7 @@ def render(rgb: np.ndarray, recipe: dict, stats: dict, seed: int = 0,
 
 
 def render_lut(rgb: np.ndarray, recipe: dict, stats: dict, seed: int = 0,
-               look: float = 1.0) -> Tuple[np.ndarray, dict]:
+               look: float = 1.0, halation: float = 1.0) -> Tuple[np.ndarray, dict]:
     """`render()` 的查表版：逐像素链走 3D LUT，其余环节（统计 / 白平衡 / 曝光 / 光晕 /
     肤色蒙版 / 颗粒）逐字不变。
 
@@ -1103,7 +1228,8 @@ def render_lut(rgb: np.ndarray, recipe: dict, stats: dict, seed: int = 0,
     exp_scale, exp_info = exposure_for(
         lin, f, float(p.get("ev_bias", 0.0)), float(p.get("exp_norm", 0.80)))
 
-    lin = add_halation(lin, float(p["halation"]))
+    lin = add_halation(lin, float(p["halation"]), str(p.get("halation_mode") or "glow"),
+                       halation, float(p.get("halation_warmth", 1.0)))
 
     h, w = lin.shape[:2]
     sp = float(p.get("skin_protect", 0.0))

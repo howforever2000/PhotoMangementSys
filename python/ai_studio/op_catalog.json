@@ -63,7 +63,7 @@
   {
    "id": "local_film",
    "label": "胶片模拟",
-   "desc": "6 套自适应风格（富士自然 / 暖调人像 / 电影青橙 / 经典纪实 CC / 复古胶片 NC / 日系清新）：都按照片自身影调渲染，并带肤色蒙版保护。风格细节全部在后端，界面只给风格与强度",
+   "desc": "6 套自适应风格（富士自然 / 暖调人像 / 电影青橙 / 经典纪实 CC / 复古胶片 NC / 日系清新）：都按照片自身影调渲染，并带肤色蒙版保护。风格细节全部在后端，界面只给风格、强度与光晕",
    "backend": "local",
    "stage": 1,
    "module": "ai_studio.ops",
@@ -137,6 +137,15 @@
      "default": 1.0,
      "step": 0.05,
      "label": "强度"
+    },
+    "halation": {
+     "type": "range",
+     "min": 0,
+     "max": 2,
+     "default": 1.0,
+     "step": 0.1,
+     "label": "光晕",
+     "hidden": true
     },
     "anchor": {
      "type": "range",

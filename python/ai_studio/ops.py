@@ -139,6 +139,18 @@ def _clamp01(v: Any, default: float) -> float:
         return default
 
 
+def _clamp_mul(v: Any, default: float, hi: float = 2.0) -> float:
+    """「倍数」类参数的夹取：下限 0、上限 hi。
+
+    不能复用 `_clamp01` —— 光晕 / 颗粒这类倍数允许 >1（加强），
+    夹到 1.0 会让「加强」永远无效。
+    """
+    try:
+        return max(0.0, min(hi, float(v)))
+    except Exception:
+        return default
+
+
 def _limit_long_edge(img: Image.Image, max_long: int) -> Image.Image:
     w, h = img.size
     m = max(w, h)
@@ -181,6 +193,7 @@ def op_local_film(
             "anchor": _clamp01(params.get("anchor", 0.0), 0.0),
             "grain": _clamp01(params.get("grain", 0.0), 0.0),
             "vignette": _clamp01(params.get("vignette", 0.0), 0.0),
+            "halation": _clamp_mul(params.get("halation", 1.0), 1.0),
         },
         lut_file_path=lut_path,
         seed=0,

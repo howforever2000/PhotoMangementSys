@@ -10513,7 +10513,74 @@
       ],
       "created_at": "2026-12-12T14:56:16+08:00",
       "updated_at": "2026-12-12T14:56:16+08:00"
+    },
+    {
+      "id": "FEAT-254",
+      "name": "光晕（halation）改频域双指数 PSF，并对外开放强度",
+      "module": "python/ai_studio/film_engine.py、python/ai_studio/film_render.py、python/ai_studio/ops.py、python/ai_studio/workflows/film_sim.py、python/ai_studio/op_catalog.json、python/ai_studio/recipecatalog.py、python/tests/test_film_engine.py、src/components/workshop/ai/FilmSimTool.vue、python/bench/bench_halation.py、python/bench/probe_halation_quality.py、python/bench/ab_halation_render.py",
+      "status": "done",
+      "date": "2026-12-12",
+      "purpose": "用户口径「现在这个滤镜效果不好」。量化后发现根因不是配色，是光晕几乎不存在：旧 add_halation 用 percentile(y,99) 硬阈值，只有最亮 1% 像素起晕，8MP 实测光晕峰值仅 0.003~0.013（1~3 个色阶），且 PSF 是 down4+box×6+up4 的高斯近似，形状不是真实胶片的指数衰减。同时它不对外开放，用户只能靠换风格被动改变。",
+      "implementation": {
+        "为什么换到频域": "光晕是线性移不变卷积（乳剂内散射 + 片基背反射，两层指数衰减叠加），而二维指数核在空间域没有精确的便宜算法——spektrafilm 也只能用 3 个高斯拟合指数（误差 1e-3）。频域里 2D 指数核有解析傅里叶变换 H(f)=(1+(2πλf)²)^(-3/2)，两层叠加 = 两次查表 + 一次相加，且成本与核半径无关。",
+        "PSF 取值": "λ_s=0.008×短边（近场散射）、λ_h=0.045×短边（≈2.8% 画幅宽的背反射）、远场权重 0.30。全部以 1/4 降采样图的最短边为基准 → 跨分辨率一致。",
+        "结构性去退化（关键设计）": "只加 glow-src 而不是 glow。卷积核和恒为 1，纯色场卷积后等于自己，所以残差在任何平坦区域恒为 0：纯色图/欠曝图/高调白底图自动不受影响。第一版用「百分位 + peak/median 平坦守卫」，被 ab_halation_render 证伪——「白墙 + 深色家具」这类真照片 median 就等于墙的亮度，会被误判成平坦而挡掉，而它恰恰最该起晕。改成减法后不需要任何猜测性阈值。max(,0) 保证只加不减，否则亮区内部会出现暗边。",
+        "阈值口径": "软阈值 smoothstep(lo,hi)：hi=p99.5，lo=max(0.4×hi, 0.10)。旧口径只有最亮 1% 起晕，等效于「只有点光源才有光晕」；真实胶片上白裙/云/窗户同样散射。稀疏小高光（亮点占画面 <0.5%）时 p99.5 还停在背景亮度上，此时退回用峰值当饱和点。",
+        "色偏随彩度收敛": "tint 从恒定的 [1.0,0.42,0.20] 改为按 sat_mean 连续插值到 [1,1,1]（warmth 0~1）。光晕弱时看不出来，变强 3 倍后旧写法就是「给黑白片凭空染色」——test_near_monochrome_photo_gets_no_colour 直接抓住了这个回归。",
+        "性能": "亮度与百分位都挪到 1/4 图上算（全分辨率 percentile 在 12MP 是 100ms 级开销，光晕层峰值差 <0.5%）；rfft2/irfft2 而非 fft2（实数 FFT 省一半）；3λ_h 反射填充防绕回。8MP 实测 567~579ms → 510~524ms（-11%），800×492 实测 17.4~22.1ms → 14.2~16.5ms（-22%）。",
+        "上采样路线没有动": "测过 _up4_smooth vs _up2_smooth×2：块状伪影比值 3.0 vs 1.0，看着像要换；但绝对台阶只有 0.008~0.156 色阶（8bit 量化阈 0.5），换了纯属白花 70ms。探针必须看绝对值，只看比值会误判——这条已写进 probe_halation_quality.py 的 docstring。",
+        "对外开放": "op_catalog.json 加 halation 参数（range 0~2，默认 1.0，hidden:true 保持创意组合编辑器「胶片只给风格与强度」的既有契约）；FilmSimTool.vue 单独加手写滑杆（含非 100% 时的通俗提示）。film_render/ops/film_sim 三处同步穿透，TUNABLE_PARAMS 白名单同步（toolCatalog.test.ts 的防漂移守卫）。"
+      },
+      "highlights": [
+        "光晕峰值 0.003~0.013 → 0.0094~0.0416（约 3.1 倍），覆盖 4.6% → 9.3~43% 画面；A/B 实测 8 位最大增量 14 色阶（实拍夜景）/ 66 色阶（合成逆光），通道增量 R>G>B（暖色正确）。",
+        "性能不降反升：8MP 567→510ms（-11%），预览尺寸 17.4→14.2ms（-22%）。",
+        "跨分辨率一致：同一张图 800px 与 2400px 的径向 50% 回落点 25.75% vs 26.46%（占画幅宽），旧实现按像素基准定半径，缩略图与大图观感不同。",
+        "纯色守卫不靠阈值：`glow-src` 使平坦画面残差恒为 0，同时「白墙+深色家具」这类真场景照常起晕（见 test_bright_region_on_dark_glows_outward）。",
+        "一条误判被探针拦住：_up4_smooth 的块状比值 3.0 看着像缺陷，实测绝对台阶 <0.16 色阶，换成 _up2_smooth×2 要多花 70ms 且零视觉收益。"
+      ],
+      "tests": [
+        "python/tests/test_film_engine.py 新增 TestHalation 七条：强度单调性、scale=0 逐位不动、纯色（0.002/0.05/0.18/0.45/0.90）逐位不动、大面积亮部向外漏光且远处不抬亮、跨分辨率相对半径漂移 <0.04、glow 覆盖范围 > point 旧口径、halation 参数穿透到成片。",
+        "python/tests 胶片相关 57 条全绿；npm test 474 全绿；npx vue-tsc --noEmit 无错误。",
+        "python/bench/bench_halation.py：改前/改后各留一份 _timings_*.txt（min-of-3）。",
+        "python/bench/probe_halation_quality.py：跨分辨率一致 + 4px 块状绝对台阶 + 上采样路线对比。",
+        "python/bench/ab_halation_render.py：h0/h1/h18 三档成片与逐像素增量统计。"
+      ],
+      "keywords": [
+        "halation",
+        "光晕",
+        "频域",
+        "FFT",
+        "rfft2",
+        "指数 PSF",
+        "MTF",
+        "双指数核",
+        "线性移不变",
+        "LSI",
+        "能量守恒",
+        "glow-src",
+        "平坦画面守卫",
+        "跨分辨率一致",
+        "warmth 彩度收敛",
+        "hidden 参数",
+        "TUNABLE_PARAMS",
+        "FEAT-254"
+      ],
+      "related_files": [
+        "python/ai_studio/film_engine.py",
+        "python/ai_studio/film_render.py",
+        "python/ai_studio/ops.py",
+        "python/ai_studio/workflows/film_sim.py",
+        "python/ai_studio/op_catalog.json",
+        "python/ai_studio/recipecatalog.py",
+        "python/tests/test_film_engine.py",
+        "src/components/workshop/ai/FilmSimTool.vue",
+        "python/bench/bench_halation.py",
+        "python/bench/probe_halation_quality.py",
+        "python/bench/ab_halation_render.py"
+      ],
+      "created_at": "2026-12-12T21:29:20+08:00",
+      "updated_at": "2026-12-12T21:29:20+08:00"
     }
   ],
-  "updated": "12/12/2026 14:56:16"
+  "updated": "12/12/2026 21:29:20"
 }

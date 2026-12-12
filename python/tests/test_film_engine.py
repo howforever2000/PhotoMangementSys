@@ -254,5 +254,117 @@ class TestColorRoundTrip(unittest.TestCase):
         self.assertLess(float(np.abs(back - rgb).max()), 1e-3)
 
 
+class TestHalation(unittest.TestCase):
+    """光晕（FEAT-254）：频域双指数 PSF 的四条契约。
+
+    为什么必须单测：光晕是**低频、低幅度**的一层（峰值只占 float 0~1 域的
+    0.01~0.04），在缩略图上看不出来；改坏了也不会报错，只会“没效果”或
+    “整张图发灰”，这两种都不容易被目视发现。
+    """
+
+    @staticmethod
+    def _spot(h: int = 96, w: int = 128) -> np.ndarray:
+        """深灰底 + 一个亮斑（亮斑半径随尺寸同比缩，便于做跨分辨率对比）。"""
+        lin = np.full((h, w, 3), 0.04, dtype=np.float32)
+        yy, xx = np.mgrid[0:h, 0:w]
+        r = max(3, min(h, w) // 20)
+        disc = (yy - h // 2) ** 2 + (xx - w // 2) ** 2 < r * r
+        lin[disc] = 1.0
+        return lin
+
+    def test_strength_is_monotonic(self):
+        """滑杆拉大 → 光晕只强不弱（单调性；滑杆手感全部靠这条）。"""
+        lin = self._spot()
+        sums = []
+        for sc in (0.0, 0.5, 1.0, 1.5, 2.0):
+            out = film_engine.add_halation(lin, 0.15, "glow", sc)
+            sums.append(float(out.astype(np.float64).sum()))
+        for a, b in zip(sums, sums[1:]):
+            self.assertGreater(b, a, f"光晕不单调：{sums}")
+
+    def test_scale_zero_is_noop(self):
+        """倍数 0 = 完全关掉光晕，且逐位不动（界面拉到 0 不能残留暖色调）。"""
+        lin = self._spot()
+        self.assertTrue(np.array_equal(film_engine.add_halation(lin, 0.22, "glow", 0.0), lin))
+
+    def test_flat_image_is_untouched(self):
+        """平坦画面（无真正高光）不许整体提亮。
+
+        靠的是 `glow - src` 的结构性保证（卷积核和恒为 1 → 纯色场卷积后等于自身），
+        而不是百分位阈值 —— 阈值在纯色图上是退化的（p99.5 就等于画面亮度本身）。
+        """
+        for level in (0.002, 0.05, 0.18, 0.45, 0.90):
+            lin = np.full((64, 64, 3), level, dtype=np.float32)
+            out = film_engine.add_halation(lin, 0.22)
+            self.assertTrue(np.array_equal(out, lin), f"纯色亮度 {level} 被光晕提亮了")
+
+    def test_bright_region_on_dark_glows_outward(self):
+        """「大面积亮部 + 暗背景」（白墙 / 窗口 / 逆光）必须往外漏光。
+
+        这是用百分位阈值守卫最容易误杀的形态：亮面本身就占画面 25%，median 就等于
+        亮面亮度，「peak/median 判平坦」会把它当纯色图挡掉，而它恰恰是光晕最该
+        出现的场景。`glow - src` 结构下它自然通过。
+        """
+        h, w = 240, 320
+        lin = np.full((h, w, 3), 0.03, dtype=np.float32)
+        lin[h // 4: 3 * h // 4, w // 4: 3 * w // 4] = 0.9
+        d = film_engine.add_halation(lin, 0.18)[..., 0] - lin[..., 0]
+        self.assertGreaterEqual(float(d.min()), 0.0, "光晕出现了负增量（暗边）")
+        near = float(d[h // 2, max(0, w // 4 - 9): w // 4 - 1].mean())
+        far = float(d[h // 2, 4: max(5, w // 4 - 60)].mean())
+        self.assertGreater(near, far * 4.0, f"墙外没漏光：近 {near:.5f} 远 {far:.5f}")
+        self.assertLess(far, 2e-3, f"远处暗区被整体抬亮了：{far:.5f}")
+
+    def test_relative_radius_is_resolution_invariant(self):
+        """跨分辨率一致：图放大后光晕的**相对**半径不变。
+
+        旧实现按像素基准定半径，缩略图与大图观感不同；频域版用「短边 × 比例」
+        定 λ，这条守住这个口径。
+        """
+        def rel_radius(h: int, w: int) -> float:
+            lin = self._spot(h, w)
+            glow = np.maximum(film_engine.add_halation(lin, 0.15)[..., 0] - lin[..., 0], 0.0)
+            tot = float(glow.sum())
+            self.assertGreater(tot, 0.0)
+            yy, xx = np.mgrid[0:h, 0:w]
+            cy = (glow * yy).sum() / tot
+            cx = (glow * xx).sum() / tot
+            r = np.hypot(yy - cy, xx - cx)
+            energy = np.bincount(np.digitize(r.ravel(), np.arange(0, w)).astype(int) - 1,
+                                 weights=glow.ravel())
+            cum = np.cumsum(energy) / tot
+            return float(np.searchsorted(cum, 0.5)) / w
+
+        # 只拿 ≥1200px 短边的尺寸测：λ_s 有 1.5px 的绝对下限（避免亚像素核），
+        # 图片太小时下限会盖掉比例关系，那时本来就不可比。
+        r1 = rel_radius(1200, 1600)
+        r2 = rel_radius(2400, 3200)
+        self.assertLess(abs(r1 - r2), 0.04, f"相对半径漂移过大：小图 {r1:.3f} / 大图 {r2:.3f}")
+
+    def test_glow_covers_more_than_point_mode(self):
+        """glow 模式（默认）覆盖范围必须比 point 模式（旧口径）大。
+
+        旧实现只给最亮 1% 做光晕，8MP 实测峰值只有 0.003~0.013（1~3 个色阶）；
+        这条确保默认已经换成「大面积亮部也起晕」的新口径。
+        """
+        lin = self._spot()
+        glow = film_engine.add_halation(lin, 0.15, "glow")[..., 0] - lin[..., 0]
+        point = film_engine.add_halation(lin, 0.15, "point")[..., 0] - lin[..., 0]
+        self.assertGreater(float((glow > 1e-4).mean()), float((point > 1e-4).mean()))
+
+    def test_wiring_changes_output(self):
+        """管线穿透：film_render.apply 的 halation 参数入参生效。"""
+        rgb = synth()
+        base, _ = film_render.apply(rgb, {"style": "portra400", "engine": "film"})
+        off, _ = film_render.apply(rgb, {"style": "portra400", "engine": "film", "halation": 0.0})
+        more, meta = film_render.apply(
+            rgb, {"style": "portra400", "engine": "film", "halation": 1.8})
+        self.assertEqual(meta["halation"], 1.8)
+        self.assertGreater(np.abs(base.astype(np.int16) - off.astype(np.int16)).mean(), 0.1,
+                           "halation=0 与默认值没区别，参数没穿透")
+        self.assertGreater(float(more.astype(np.float32).sum()), float(base.astype(np.float32).sum()),
+                           "halation=1.8 没有比默认更亮")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -34,7 +34,7 @@ def lut_array(rgb: np.ndarray, entry: dict, path: str, strength: float = 1.0,
 def film_array(rgb: np.ndarray, recipe: dict, stats: dict, look: float = 1.0,
                strength: float = 1.0, anchor: float = 0.0, grain: float = 0.0,
                vignette: float = 0.0, grade: str = "", grade_strength: float = 0.0,
-               seed: int = 0, exact: bool = False) -> np.ndarray:
+               seed: int = 0, exact: bool = False, halation: float = 1.0) -> np.ndarray:
     """参数化路径：L1 风格渲染 → L2 后调 → 强度混合 → 附加颗粒/暗角。
 
     默认走 `film_engine.render_lut`（逐像素链烘成 3D LUT，8MP 实测 2.0x）。
@@ -42,7 +42,7 @@ def film_array(rgb: np.ndarray, recipe: dict, stats: dict, look: float = 1.0,
     两者在真实照片上均值误差 <0.8 级、观感无差别（见 lab/adaptive_film/lut_ab）。
     """
     render = film_engine.render if exact else film_engine.render_lut
-    out, _ = render(rgb, recipe, stats, seed=seed, look=look)
+    out, _ = render(rgb, recipe, stats, seed=seed, look=look, halation=halation)
 
     if grade:
         preset = film_styles.GRADES.get(grade)
@@ -91,6 +91,10 @@ def apply(rgb: np.ndarray, opts: dict, lut_file_path: str | None = None,
     vignette = float(opts.get("vignette", 0.0) or 0.0)
     grade = str(opts.get("grade") or "")
     grade_strength = float(opts.get("grade_strength", 1.0) or 1.0)
+    # 光晕倍数：1.0 = 配方原值。不能用 `or 1.0` 兑底 —— 用户把滑杆拉到 0 是合法意图
+    # （「不要光晕」），`or` 会把 0 当成空值拉回 1.0。
+    hv = opts.get("halation", 1.0)
+    halation = 1.0 if hv is None or hv == "" else float(hv)
 
     if engine == "lut":
         entry = film_styles.lut_entry(style_id)
@@ -106,12 +110,13 @@ def apply(rgb: np.ndarray, opts: dict, lut_file_path: str | None = None,
         stats = film_engine.analyze(rgb)
     out = film_array(rgb, recipe, stats, look=look, strength=strength, anchor=anchor,
                      grain=grain, vignette=vignette, grade=grade,
-                     grade_strength=grade_strength, seed=seed)
+                     grade_strength=grade_strength, seed=seed, halation=halation)
     meta = {
         "style": style_id,
         "engine": "film",
         "look": look,
         "grade": grade if grade else "",
+        "halation": round(halation, 3),
         "exposureStops": round(float(stats["features"]["contrast_stops"]), 2),
     }
     return out, meta

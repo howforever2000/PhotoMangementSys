@@ -76,7 +76,7 @@ TUNABLE_PARAMS: Dict[str, frozenset] = {
     "auto_grade": frozenset({"style", "strength"}),
     "local_film": frozenset(
         {"lut", "engine", "strength", "look", "grade", "grade_strength",
-         "anchor", "grain", "vignette"}
+         "anchor", "grain", "vignette", "halation"}
     ),
     "color_transfer": frozenset(
         {"method", "strength", "l_weight", "tone_weight", "chroma_weight",

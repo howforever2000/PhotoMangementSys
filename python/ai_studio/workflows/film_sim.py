@@ -56,6 +56,7 @@ def run(req, progress, cancel) -> dict:
     anchor = _num(opts, "anchor", 0.0)
     grain = _num(opts, "grain", 0.0)
     vignette = _num(opts, "vignette", 0.0)
+    halation = _num(opts, "halation", 1.0)
 
     lut_path = None
     if engine == "lut":
@@ -80,7 +81,7 @@ def run(req, progress, cancel) -> dict:
             {
                 "style": style_id, "engine": engine, "strength": strength, "look": look,
                 "grade": grade, "grade_strength": grade_strength, "anchor": anchor,
-                "grain": grain, "vignette": vignette,
+                "grain": grain, "vignette": vignette, "halation": halation,
             },
             lut_file_path=lut_path,
             seed=index,
@@ -109,6 +110,7 @@ def run(req, progress, cancel) -> dict:
             "engine": engine,
             "look": look,
             "grade": grade,
+            "halation": halation,
             "styleVersion": "v3",
         },
     }
