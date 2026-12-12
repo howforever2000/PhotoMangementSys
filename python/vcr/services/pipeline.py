@@ -64,7 +64,9 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from .. import config, preprocess, timing
+import numpy as np
+
+from .. import config, logutil, preprocess, timing
 from ..schemas import ClassifyResult, TopItem
 from . import arbitrator, detector, eye_service, face_service, ocr_service, tone_service
 
@@ -82,6 +84,9 @@ _CHANNEL_POOL = ThreadPoolExecutor(
 # 同一个人被拆成 P001/P002。串行批处理掩盖了这个竞态，并行后必须显式加锁。
 # 只在**写入**时持锁：人脸检测/对齐/编码（耗时大头）仍在锁外并发。
 _FACE_STORE_LOCK = threading.Lock()
+
+# 人脸落库段异常只打第一条（进程级）——见 _gpu_channels 里的 except 注释
+_FACE_ERR_LOGGED = False
 
 def _tone_timed(img) -> tuple[object, float]:
     """compute_tone 的计时包装：返回 (原结果, 耗时ms)。
@@ -210,7 +215,16 @@ def _gpu_channels(img, lb, registry, path: str, use_face: bool, user_id: int = 0
                     continue
                 hits.append({"person_id": pid, "bbox": f.bbox, "sim": round(sim, 3)})
             face_hits = hits
-        except Exception:
+        except Exception as e:  # noqa: BLE001
+            # 降级语义不变（本项目历史上此处是静默 `except Exception: face_hits = []`），
+            # 但**必须留痕**：判据就在 session 里——一条 `NameError: name 'np' is not defined`
+            # （kps 序列化用了 np 却没 import）被吞了整整一周，表现只是
+            # 「扫完一个人物都没有」，日志里一片正常（BUG-2026-1212-002）。
+            # 只记第一张（后面同错刷屏无意义），后续只累加计数。
+            global _FACE_ERR_LOGGED
+            if not _FACE_ERR_LOGGED:
+                _FACE_ERR_LOGGED = True
+                logutil.exc("[face] 人脸落库段异常（本批后半继续，人脸已降级为不标号）", e)
             face_hits = []          # 与串行版逐字一致的降级语义
     t_face = time.perf_counter()
 

@@ -7952,7 +7952,26 @@
       "lesson": "①「账号隔离」不能只查一个入口：这次真正漏的是**写入侧**（人脸入库根本不带账号），只在前端/命令层加过滤会留下「两个账号共用同一簇 → 改名/合并/删除互相影响」的隐患。②pid 保持全局唯一是省掉大量缓存/关联改造的关键决策：一旦改成按账号从 P001 重编，avatar_{pid}.jpg、photo_content_scan.person_ids 全部要带账号维度，改动面翻倍。③存量数据的归属只能从「照片路径 → 相册 → 账号」推导，必须做成启动时一次性幂等迁移，且跨账号共用的簇要拆而不是硬塞给某个账号。",
       "created_at": "2026-12-12T21:46:55+08:00",
       "fixed_at": "2026-12-12T21:46:55+08:00"
+    },
+    {
+      "id": "BUG-2026-1212-002",
+      "title": "扫完相册一个人物都没有：pipeline 人脸落库段 NameError 被 except 静默吞掉",
+      "status": "fixed",
+      "severity": "critical",
+      "symptom": "任何账号扫描带人的相册（如 test 的 04_人物 34 张：15 人合影 / 单人特写）后，相册内容行 person_count 有值（1/3/15），但 person_ids 全空、人物库新增 0 人。日志里扫描「一切正常」（written=34），人脸预检也通过（active=w600k_r50 / persons=0）。",
+      "root_cause": "commit 2da70af（FEAT-237d 把 5 点关键点写进 faces）在 pipeline._gpu_channels 的落库调用里加了 `kps=json.dumps([... for v in np.asarray(f.kps).reshape(-1)])`，但 pipeline.py 从来没 import numpy。于是每张有脸的照片都在「参数求值」阶段抛 `NameError: name 'np' is not defined`，而这一整段外面套着 `except Exception: face_hits = []`（P 路并行的静默降级语义）→ 异常被吞、人脸标号恒为空、faces 表一条不写。因为降级是「静默」的，日志与统计都看不出问题，只有人物墙是空的。",
+      "fix": "① pipeline.py 补 `import numpy as np`；② 把该 except 从「静默」改成「留痕」：用 logutil.exc 打第一条（进程级只打一次，后续不再刷屏）并把降级语义保持不变（仍返回 face_hits=[]，不炸整批）；③ 新增 python/tests/test_pipeline_face_leg.py 两条守门测试：用假 det / 假 face service 直接跑 _gpu_channels，断言「落库段不能抛异常（否则 face_hits 恒空）」「assign 必须收到 user_id」「kps 必须是 10 个数字的 JSON」。去掉 numpy import 时该测试立即失败，可复现原缺陷。",
+      "related_files": [
+        "python/vcr/services/pipeline.py",
+        "python/vcr/services/face_service.py",
+        "python/tests/test_pipeline_face_leg.py",
+        "python/vcr/persistence/person_store.py"
+      ],
+      "log_hint": "排查路径（这次真正定位它的方式）：先看 content 行 person_count>0 而 person_ids 空 → 说明 det 跑了、face 段没落库；再给 FaceService.detect_faces / embed_checked / assign 装钩子跑单张，发现 detect 有 1 张脸、embed ok、assign 从未被调用 → 异常发生在 assign 的参数求值里；把 except 临时改成 print_exc 才看到 NameError。修复后同册重跑：25 个人物 / 33 个 person_ids。",
+      "lesson": "①「静默降级」的 except 必须至少留一条可排查的日志，否则任何一行新代码里的 NameError/AttributeError 都会变成无声的数据丢失；本次是靠「det 有、face 没有」的二分才把范围收到参数求值上。②扫描类改造要做端到端断言（照片 → person_ids 非空），只测「不抛异常 + written=N」会放过这类问题。③同一份代码里用到的库必须 import —— 动态语言不会在导入期报错，只会在运行时被你写的 except 吃掉。",
+      "created_at": "2026-12-12T22:17:18+08:00",
+      "fixed_at": "2026-12-12T22:17:18+08:00"
     }
   ],
-  "updated": "2026-12-12T21:46:55+08:00"
+  "updated": "2026-12-12T22:17:18+08:00"
 }
