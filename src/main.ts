@@ -14,6 +14,9 @@ import "./assets/auth.css"; /* FEAT-093：三张鉴权页共用样式（.auth-*�
    控件 / 仪器语法都带前缀），未加 `.pg` 的页面完全不受影响 —— 相册详情页
    （AlbumDetail）是第一个消费方，外壳、左栏与读数带都从这里取令牌。 */
 import "./assets/pearl-glass.css";
+/* FEAT-252：v-glass —— 材质统一钩子（.m-glass）。新组件写 v-glass 即自动获得当前材质，
+   组件侧不写 CSS；材质档位本身由 src/theme/materials.ts 注册表声明。 */
+import { installGlassDirective } from "./directives/glass.ts";
 
 /**
  * 多窗口入口：Rust 侧创建的副窗口加载同一份 index.html，这里按窗口 label 分流：
@@ -125,16 +128,19 @@ async function bootstrap() {
       const { default: LogWindowApp } = await import("./dev/LogWindowApp.vue");
       const app = createApp(LogWindowApp);
       app.use(createPinia());
+      installGlassDirective(app);
       app.mount("#app");
     } else if (isDataWindow) {
       const { default: DataWindowApp } = await import("./dev/DataWindowApp.vue");
       const app = createApp(DataWindowApp);
       app.use(createPinia());
+      installGlassDirective(app);
       app.mount("#app");
     } else if (isResourceWindow) {
       const { default: ResourceWindowApp } = await import("./dev/ResourceWindowApp.vue");
       const app = createApp(ResourceWindowApp);
       app.use(createPinia());
+      installGlassDirective(app);
       app.mount("#app");
     } else if (isPhotoWidget) {
       /* FEAT-250：原图查看小组件。仍装 pinia —— PhotoLightbox 内部会建 store；
@@ -142,6 +148,8 @@ async function bootstrap() {
       const { default: PhotoWidgetApp } = await import("./components/PhotoWidgetApp.vue");
       const app = createApp(PhotoWidgetApp);
       app.use(createPinia());
+      /* 原图小窗不需要材质切换，但指令注册是全局契约，缺了会让 v-glass 静默失效 */
+      installGlassDirective(app);
       app.mount("#app");
     } else {
       const [{ default: App }, { default: router }] = await Promise.all([
@@ -151,6 +159,7 @@ async function bootstrap() {
       const app = createApp(App);
       app.use(createPinia());
       app.use(router);
+      installGlassDirective(app);
       app.mount("#app");
     }
     mounted = true; // 挂载成功——此后启动看门狗不再介入

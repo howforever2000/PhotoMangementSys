@@ -10396,7 +10396,69 @@
       ],
       "created_at": "2026-12-11T19:20:00+08:00",
       "updated_at": "2026-12-11T19:20:00+08:00"
+    },
+    {
+      "id": "FEAT-252",
+      "name": "材质注册表：注册一条即全站生效，组件零改动（v-glass 统一钩子）",
+      "module": "src/theme/materials.ts（新增）、src/theme/applyMaterial.ts（新增）、src/directives/glass.ts（新增）、src/theme/materials.test.ts（新增）、src/utils/prefs.ts、src/stores/theme.ts、src/components/ThemeDialog.vue、src/components/ui/widget/UiWidget.vue、src/assets/main.css、src/main.ts",
+      "status": "done",
+      "date": "2026-12-12",
+      "purpose": "改造前材质散落在 6 处：prefs 白名单、theme store 的两个 classList.toggle、主题弹窗两个写死的按钮、UiWidget 自己再判一次 plain/liquid、main.css 两处硬编码选择器清单、以及内联 cardStyle 里又抄一份滤镜串。加一档材质要同时改这 6 处，漏一处就「一半亮一半不亮」且不报错。目标是：加材质只改一处声明，新增组件只加一个标记，其余全站自动跟随。",
+      "implementation": {
+        "注册表": "`src/theme/materials.ts` 是唯一声明源：MaterialId 联合类型 + MATERIALS 数组（id / label / hint / bodyClass / optics / backdrop / widget / tokenNames / budgetMaxSurfaces）。派生出口有 MATERIAL_IDS、MATERIAL_BODY_CLASSES、DEFAULT_MATERIAL_ID、getMaterial()、isMaterialId()。",
+        "应用引擎": "`src/theme/applyMaterial.ts` 的 applyMaterialTo(body, id) 只做三件事：遍历 MATERIALS 清掉所有其它 body 类 → 挂当前类 → 写 body[data-material]；DEV 下再用 tokenNames 校验「注册了但 CSS 没定义」的漏配并 warn（只警告一次）。材质名一个都不写死。",
+        "值仍留 CSS（Q2-C 混合式）": "注册表只登记**变量清单**，取值仍写在 `body.mat-xxx { --glass-blur: … }` 里。理由：搬进 TS 用 setProperty 会丢 `prefers-reduced-transparency` 与媒体查询，还可能首帧闪色。代价是加材质要写一段令牌块，收益是组件 0 改动。",
+        "统一钩子": "新组件在根元素写 `v-glass`（自动挂 `.m-glass`）或 `class=\"m-glass\"`。main.css 的 5 条材质规则（基础材质 / 立体描边 / plain 关闭模糊+伪元素 / liquid 棱环 / liquid 静态光学背景层）都补了 `.m-glass` —— **纯增量**，既有选择器一个声明都没丢，所以现有界面计算样式不可能变。",
+        "v-glass 指令": "`src/directives/glass.ts` 提供 v-glass（mounted/updated 挂类，beforeUnmount 摘类，可选字符串值写 data-glass-variant）。main.ts 五个 createApp 分支（主窗口 + 三个开发者窗口 + 原图小窗）逐个注册 —— 少一处会让该窗口的 v-glass 静默失效。",
+        "派生点收敛": "prefs 的 `Material` 类型 = registry 的 MaterialId，白名单 = [...MATERIAL_IDS]，默认值 = DEFAULT_MATERIAL_ID；theme store 的 applyMaterial 只剩一行 applyMaterialTo；widgetMaterial 映射与 fillColor 的「是否需要色相位移」都改读 getMaterial().widget / .backdrop；glassBackdrop 改读 materialBackdropCss()；ThemeDialog 的材质按钮改 v-for MATERIALS；UiWidget 去掉自己那份 plain/liquid 判断，直接用 theme.widgetMaterial。",
+        "顺带清理": "删除死代码 w-mat-glass / w-mat-plain（theme store 只写不读，全仓无消费方）。",
+        "边界": "浮层（--float-* + #liquid-lens 折射）与仪表墙（--w-*）是独立材质域，不进注册表 —— 前者永远是折射浮层，后者固定 24px 模糊（核显性能红线）。"
+      },
+      "highlights": [
+        "加一档材质 = materials.ts 一条注册 + main.css 一段令牌块，其余文件零改动（已用临时假材质 frosted 实测：只动 2 个文件，材质数 2→3，全站（含主题弹窗 / 仪表墙 / 内联路径）自动接受，类型检查通过）。",
+        "新组件要材质 = 根元素一个 v-glass，组件侧 0 行 CSS；main.css 的材质消费方清单以后不需要再扩。",
+        "材质判断单点化：backdrop（要不要滤镜）/ widget（仪表墙映射）都由注册表给，store 里不再有 plain/liquid 字面量。",
+        "视觉零变化有源码级证据：探针比对 HEAD 与当前 main.css，7 个既有选择器家族的声明块全部保留（纯增量），不是靠肉眼看截图。"
+      ],
+      "tests": [
+        "node --experimental-strip-types --test src/theme/materials.test.ts：5 tests OK（注册表自洽 / prefs 白名单已派生 / 未注册值回落 / 引擎按注册表清旧类 / backdrop 判定单点）。",
+        "npm test：474 tests 全绿（含新增 5 条）。",
+        "npx vue-tsc --noEmit：无错误；npm run build：成功。",
+        ".visual/probe-material-registry.mjs：33 条断言全绿（注册表、引擎、main.css 钩子、弹窗派生、store 无字面量、v-glass 五处注册、视觉回归纯增量）。",
+        ".visual/probe-add-material.ps1：临时注册假材质 frosted → 材质数 3 + 探针全绿 + 类型检查通过 → 无条件回滚，可重复执行。"
+      ],
+      "keywords": [
+        "材质注册表",
+        "material registry",
+        "materials.ts",
+        "applyMaterialTo",
+        "v-glass",
+        "m-glass",
+        "统一钩子",
+        "data-material",
+        "加材质只改一处",
+        "组件零改动",
+        "视觉回归纯增量",
+        "w-mat 死代码",
+        "FEAT-252"
+      ],
+      "related_files": [
+        "src/theme/materials.ts",
+        "src/theme/applyMaterial.ts",
+        "src/theme/materials.test.ts",
+        "src/directives/glass.ts",
+        "src/utils/prefs.ts",
+        "src/stores/theme.ts",
+        "src/components/ThemeDialog.vue",
+        "src/components/ui/widget/UiWidget.vue",
+        "src/assets/main.css",
+        "src/main.ts",
+        ".visual/probe-material-registry.mjs",
+        ".visual/probe-add-material.ps1"
+      ],
+      "created_at": "2026-12-12T14:50:58+08:00",
+      "updated_at": "2026-12-12T14:50:58+08:00"
     }
   ],
-  "updated": "2026-12-11T19:20:00+08:00"
+  "updated": "12/12/2026 14:50:58"
 }

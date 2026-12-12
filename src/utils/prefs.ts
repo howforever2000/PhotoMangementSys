@@ -20,11 +20,14 @@
  *     语义会失效；饱和度没有这个问题（红仍是红）。
  */
 import { hexToRgb, mixRgb, normalizeHex, rgbToHex } from "./color.ts";
+/* FEAT-252：材质白名单与默认值都从注册表派生 —— 加材质只改 theme/materials.ts。 */
+import { DEFAULT_MATERIAL_ID, MATERIAL_IDS, type MaterialId } from "../theme/materials.ts";
 
 export type ThemeMode = "light" | "dark";
 export type BackgroundStyle = "image" | "gradient" | "color";
-/** 卡片材质：普通（无模糊/无纹理）/ 液态（低模糊 + 流体高光） */
-export type Material = "plain" | "liquid";
+/** 卡片材质：普通（无模糊/无纹理）/ 液态（低模糊 + 流体高光）。
+ *  FEAT-252 起由 theme/materials.ts 的注册表定义，这里只做类型别名。 */
+export type Material = MaterialId;
 /** FEAT-110：仪表墙 widget 材质（只作用于智慧相册「全局概览」等 widget 墙，
  *  与全站卡片材质 Material 互不影响）：玻璃（半透模糊）/ 普通（实心 tint） */
 export type WidgetMaterial = "glass" | "plain";
@@ -70,7 +73,7 @@ export const DEFAULTS: Prefs = {
   saturation: 1,
   /* Q3 色温默认 0 = 零位移 ⇒ 老用户（localStorage 里没有这个字段）的外观逐像素不变 */
   temperature: 0,
-  material: "plain",
+  material: DEFAULT_MATERIAL_ID,
   bgStyle: "image",
   /* 图片层下方的底色：紫夜色 —— 星空壁纸的主色就是深蓝紫，底色与之同调不打架 */
   bgColor: "#1a1428",
@@ -109,8 +112,9 @@ export function isDefaultLook(prefs: Prefs, hasCustomImage: boolean): boolean {
 }
 
 const BG_STYLES: BackgroundStyle[] = ["image", "gradient", "color"];
-/* 旧版本写入的 frosted / glazed 会在 normalizePrefs 里回落为 plain —— 两种材质收敛为「普通卡片」。 */
-const MATERIALS: Material[] = ["plain", "liquid"];
+/* 旧版本写入的 frosted / glazed 会在 normalizePrefs 里回落为 plain —— 未注册的材质一律回落到默认档。
+   FEAT-252：白名单来自注册表，不再手写。 */
+const MATERIAL_ALLOWED: Material[] = [...MATERIAL_IDS];
 
 function str(v: unknown, fallback: string): string {
   return typeof v === "string" ? v : fallback;
@@ -145,7 +149,7 @@ export function normalizePrefs(raw: unknown): Prefs {
     compAlpha: num(r.compAlpha, DEFAULTS.compAlpha, 0, 0.9),
     saturation: num(r.saturation, DEFAULTS.saturation, 0.4, 1.5),
     temperature: num(r.temperature, DEFAULTS.temperature, -1, 1),
-    material: oneOf(r.material, MATERIALS, DEFAULTS.material),
+    material: oneOf(r.material, MATERIAL_ALLOWED, DEFAULTS.material),
     bgStyle: oneOf(r.bgStyle, BG_STYLES, DEFAULTS.bgStyle),
     bgColor: normalizeHex(str(r.bgColor, DEFAULTS.bgColor), DEFAULTS.bgColor),
     gradFrom,

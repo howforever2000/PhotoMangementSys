@@ -16,6 +16,9 @@ import {
   saturateColor,
   type Rgb,
 } from "../utils/color";
+/* FEAT-252：材质注册表 —— 材质行为（body 类 / 是否开滤镜 / 仪表墙映射）的唯一真源 */
+import { getMaterial } from "../theme/materials.ts";
+import { applyMaterialTo, materialBackdropCss } from "../theme/applyMaterial.ts";
 import { DEFAULTS, isDefaultLook, normalizePrefs, type BackgroundStyle, type Material, type Prefs, type ThemeMode, type WidgetMaterial } from "../utils/prefs";
 import { ALL_PRESETS, matchesPreset, presetPrefs, type Preset } from "../utils/presets";
 /* FEAT-192：默认背景图 = 登录页那张启动封面（星空银河）。作为构建产物里的内置资源引用
@@ -131,9 +134,7 @@ export const useThemeStore = defineStore("theme", () => {
      但它**降级为 material 的派生值**，不再持久化、不再能被单独设置。
      映射：liquid → glass，plain → plain。旧 prefs 里的 widgetMaterial
      仍然被 normalizePrefs 读取（不报错），只是不再生效。 */
-  const widgetMaterial = computed<WidgetMaterial>(() =>
-    material.value === "liquid" ? "glass" : "plain",
-  );
+  const widgetMaterial = computed<WidgetMaterial>(() => getMaterial(material.value).widget);
   const bgStyle = ref<BackgroundStyle>(saved.bgStyle);
   const bgColor = ref(saved.bgColor);
   const gradFrom = ref(saved.gradFrom);
@@ -441,7 +442,9 @@ export const useThemeStore = defineStore("theme", () => {
    * 注：只改**色相**，不改 alpha —— alpha 的唯一来源是滑块（见 effectiveAlpha）。
    */
   const fillColor = computed(() => {
-    if (material.value !== "liquid") return compColorTemp.value;
+    /* 只有「开了 backdrop-filter 的材质」才做色相位移（FEAT-252：由注册表判定，
+       不再写死 === "liquid"）—— 实心卡片没有模糊层，压暗/提亮只会让它脏。 */
+    if (!getMaterial(material.value).backdrop) return compColorTemp.value;
     const base = hexToRgb(compColorTemp.value);
     return rgbToHex(
       onLightBg.value
@@ -579,17 +582,14 @@ export const useThemeStore = defineStore("theme", () => {
   applyBodyTheme(mode.value === "dark");
   watch(mode, (m) => applyBodyTheme(m === "dark"));
 
-  /* ---------- 卡片材质切换（FEAT-086 / FEAT-100）：普通 plain / 液态 liquid ----------
-     body 挂 mat-* 类，main.css 据此覆写 --glass-blur / --glass-saturate / 高光层；
-     卡片（cardStyle 内联）与 .glass-surface（类）两条消费路径同时生效（全局 Q3）。
-     旧版本的 frosted / glazed 已在 prefs.normalizePrefs 里回落为 plain。 */
+  /* ---------- 卡片材质切换（FEAT-086 / FEAT-100 / FEAT-252）----------
+     材质是**注册表驱动**的：body 挂哪个类、清哪些旧类，全由 theme/materials.ts 决定，
+     这里不再出现任何材质名面量 —— 加材质不需要改本文件。
+     同时写 body[data-material]，供新 CSS / 调试探针使用。
+     卡片（cardStyle 内联）与 .glass-surface / .m-glass（类）两条消费路径同时生效。 */
   function applyMaterial(m: Material) {
     if (typeof document === "undefined") return;
-    document.body.classList.toggle("mat-plain", m === "plain");
-    document.body.classList.toggle("mat-liquid", m === "liquid");
-    /* FEAT-117：仪表墙的两个 body 类由同一个材质推出（见 widgetMaterial 注释） */
-    document.body.classList.toggle("w-mat-glass", m === "liquid");
-    document.body.classList.toggle("w-mat-plain", m === "plain");
+    applyMaterialTo(document.body, m);
   }
   applyMaterial(material.value);
   watch(material, applyMaterial);
@@ -849,12 +849,7 @@ export const useThemeStore = defineStore("theme", () => {
    *  真正能把玻璃区域从周围分开的是 tonal shift。
    *  两个令牌由 applyCompColor 按背景明度下发（浅 .97 / 深 1.06），
    *  类路径（main.css）引用同一对令牌，两条路径不会跑偏。 */
-  const glassBackdrop = computed(() =>
-    material.value === "plain"
-      ? "none"
-      : "blur(var(--glass-blur)) saturate(var(--glass-saturate)) " +
-        "brightness(var(--glass-brightness, 1)) contrast(var(--glass-contrast, 1))",
-  );
+  const glassBackdrop = computed(() => materialBackdropCss(material.value));
 
   /** 卡片/容器整套样式（内联 style 直接消费）：材质两件套。
    *  液态的高光/光池/暗角全部引用全局令牌（--liquid-highlight 等 + ::before/::after 层），

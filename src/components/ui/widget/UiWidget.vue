@@ -62,8 +62,9 @@ const isBare = computed(() => props.variant === "bare");
 
 const matClass = computed(() => {
   if (isBare.value) return "";
-  /* FEAT-117：材质只有一个维度（theme.material），不再有 widget 专用材质 */
-  return (props.material ?? (theme.material === "plain" ? "plain" : "glass")) === "plain"
+  /* FEAT-117：材质只有一个维度（theme.material），不再有 widget 专用材质。
+     FEAT-252：映射由材质注册表给（widget 字段），组件不再自己写 plain/liquid 判断。 */
+  return (props.material ?? theme.widgetMaterial) === "plain"
     ? "ui-widget--plain"
     : "ui-widget--glass";
 });

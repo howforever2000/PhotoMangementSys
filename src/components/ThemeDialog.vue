@@ -15,6 +15,8 @@
 import { onBeforeUnmount, onMounted, ref, computed, nextTick } from "vue";
 import { DEFAULT_WALLPAPER, useThemeStore } from "../stores/theme";
 import { normalizeHex } from "../utils/color";
+/* FEAT-252：材质选项与文案由注册表生成 —— 加材质只改 theme/materials.ts */
+import { MATERIALS, getMaterial } from "../theme/materials.ts";
 import { ALL_PRESETS, PRESET_GROUPS, matchesPreset, presetGradient } from "../utils/presets";
 import {
   MAX_CUSTOM_PRESETS,
@@ -37,6 +39,9 @@ const TABS = [
 ] as const;
 type TabId = (typeof TABS)[number]["id"];
 const activeTab = ref<TabId>("preset");
+
+/** FEAT-252：当前材质的说明文字（由注册表给，加材质不用改这里） */
+const activeMaterial = computed(() => getMaterial(theme.material));
 
 function onTabKey(e: KeyboardEvent) {
   if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
@@ -447,23 +452,17 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKey, true));
             <div class="pm-section-title">材质</div>
             <div class="pm-seg">
               <button
+                v-for="m in MATERIALS"
+                :key="m.id"
                 type="button"
-                :class="{ on: theme.material === 'plain' }"
-                @click="theme.material = 'plain'; theme.persist()"
+                :class="{ on: theme.material === m.id }"
+                @click="theme.material = m.id; theme.persist()"
               >
-                普通卡片
-              </button>
-              <button
-                type="button"
-                :class="{ on: theme.material === 'liquid' }"
-                @click="theme.material = 'liquid'; theme.persist()"
-              >
-                液态玻璃
+                {{ m.label }}
               </button>
             </div>
             <p class="pm-hint" style="margin: 6px 0 0">
-              普通：无模糊、无纹理的卡片 · 液态：背景压暗/提亮 + 上缘镜面 + 下缘壁厚
-              · 全局生效：卡片、面板、仪表墙 widget 一并用这一套材质
+              {{ activeMaterial.hint }} · 全局生效：卡片、面板、仪表墙 widget 一并用这一套材质
             </p>
 
           </div>
