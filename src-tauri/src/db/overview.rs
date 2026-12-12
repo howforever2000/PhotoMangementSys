@@ -97,6 +97,21 @@ fn signature(conn: &Connection, user_id: i64, model: &str) -> String {
             .unwrap_or((0, 0));
         parts.push(format!("{table}:{}:{}", row.0, row.1));
     }
+    // 人物维度：合并 / 删除人物 / 移脸只改 `person_ids` + `person_count`，不动 `scanned_at`，
+    // 而「N 张含人物」恰恰只取决于这两列。若签名只看 MAX(scanned_at)，
+    // 概览卡片的人物张数会一直停在旧值（BUG-2026-1212-003：扫描完成后概览不刷）。
+    // 三个聚合并用：张数、总长度、字典序最大 —— 单个变化偶有抵消（等长替换），三者同看几乎不可能同时不变。
+    let ppl: (i64, i64, String) = conn
+        .query_row(
+            "SELECT COALESCE(SUM(person_count), 0),
+                    COALESCE(SUM(LENGTH(COALESCE(person_ids, ''))), 0),
+                    COALESCE(MAX(person_ids), '')
+             FROM photo_content_scan WHERE user_id = ?1",
+            params![user_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap_or((0, 0, String::new()));
+    parts.push(format!("person_ids:{}:{}:{}", ppl.0, ppl.1, ppl.2));
     // 分类定义（启用/禁用、阈值）与生效模型都会改变「已索引 N/M」的口径
     let cats: (i64, i64) = conn
         .query_row(
@@ -332,5 +347,70 @@ impl super::Database {
             )
             .ok()?;
         serde_json::from_str::<OverviewStats>(&payload).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::Connection;
+
+    fn db() -> super::super::Database {
+        let conn = Connection::open_in_memory().unwrap();
+        let db = super::super::Database { conn };
+        db.init_schema().unwrap();
+        db.init_overview_schema().unwrap();
+        db
+    }
+
+    /// 造一行扫描记录：`scanned_at` 固定，只允许 person_ids / person_count 变
+    fn scan_row(db: &super::super::Database, user: i64, hash: &str, person_ids: Option<&str>) {
+        db.conn()
+            .execute(
+                "INSERT INTO photo_content_scan(photo_hash, path, parent_dir, album_id, user_id,
+                     person_ids, person_count, scanned_at)
+                  VALUES (?1, ?2, 'D:/p', NULL, ?3, ?4, ?5, 1700000000)",
+                params![
+                    hash,
+                    format!("D:/p/{hash}.jpg"),
+                    user,
+                    person_ids,
+                    if person_ids.is_some() { 1 } else { 0 }
+                ],
+            )
+            .unwrap();
+    }
+
+    fn set_person(db: &super::super::Database, hash: &str, pid: &str) {
+        db.conn()
+            .execute(
+                "UPDATE photo_content_scan SET person_ids = ?1, person_count = 1 WHERE photo_hash = ?2",
+                params![format!("[\"{pid}\"]"), hash],
+            )
+            .unwrap();
+    }
+
+    /// BUG-2026-1212-003：签名必须覆盖 person_ids —— 合并 / 删人物 / 移脸只改这列、
+    /// 不动 scanned_at，若不进签名，概览的「N 张含人物」会一直押在旧缓存上。
+    #[test]
+    fn signature_changes_when_person_ids_change() {
+        let db = db();
+        scan_row(&db, 1, "h1", None);
+        let s1 = signature(db.conn(), 1, "m");
+        set_person(&db, "h1", "P001");
+        let s2 = signature(db.conn(), 1, "m");
+        assert_ne!(s1, s2, "person_ids 变了签名必须变，否则概览命中旧缓存");
+    }
+
+    /// 端到端：人脸入库后 with_face 必须从 0 变 1（不传 force，靠签名自愈）
+    #[test]
+    fn overview_stats_recomputes_after_faces_appear() {
+        let db = db();
+        scan_row(&db, 1, "h1", None);
+        let a = db.overview_stats(1, "m", "12-12", 2026, false).unwrap();
+        assert_eq!(a.with_face, 0);
+        set_person(&db, "h1", "P001");
+        let b = db.overview_stats(1, "m", "12-12", 2026, false).unwrap();
+        assert_eq!(b.with_face, 1, "人脸入库后概览的含人物张数必须刷新");
     }
 }

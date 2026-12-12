@@ -36,7 +36,7 @@
  *   list_categories + category_index_stats（语义分类与索引覆盖）
  *   album store（照片总数 / 存储 / 相册封面）
  */
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { useAlbumStore } from "../stores/album";
@@ -255,8 +255,9 @@ async function loadThumb(paths: { albumId: number; path: string }[]) {
   );
 }
 
-async function load() {
-  loading.value = true;
+async function load(silent = false) {
+  /* silent = 已有快照时的后台重算：不置 loading，避免骨架屏把内容闪掉 */
+  if (!silent) loading.value = true;
   error.value = "";
   try {
     if (!store.albums.length) await store.fetchAlbums();
@@ -284,7 +285,7 @@ async function load() {
   } catch (e) {
     error.value = String(e);
   } finally {
-    loading.value = false;
+    if (!silent) loading.value = false;
   }
 }
 
@@ -294,7 +295,18 @@ async function refresh() {
   await load();
 }
 
-onMounted(load);
+onMounted(() => void load());
+
+/* BUG-2026-1212-003：概览只在 onMounted 读一次快照，而 `invalidate()` 只置
+   dirty 标记、没人消费 —— 扫描/导入在「停留在概览」期间完成时，页面会一直
+   停在旧的「0 位 / 0 张」，用户看到的是「人物页有 25 位、概览还是 0」。
+   这里消费 dirty：翻成 true 就静默重算一次（后端有签名缓存，没变化时不重算聚合）。 */
+watch(
+  () => overview.dirty,
+  (d) => {
+    if (d) void load(true);
+  },
+);
 
 /* ───────────────────────── 导航 ───────────────────────── */
 function goFace(pid?: string) {

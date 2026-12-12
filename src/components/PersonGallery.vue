@@ -26,6 +26,7 @@ import PhotoActionMenu from "./PhotoActionMenu.vue";
 import PhotoZoomBar from "./PhotoZoomBar.vue";
 import SelectAllCheckbox from "./SelectAllCheckbox.vue";
 import { useAlbumStore } from "../stores/album";
+import { useOverviewStore } from "../stores/overview";
 import { useThemeStore } from "../stores/theme";
 import { usePhotoActions } from "../composables/usePhotoActions";
 import { usePhotoExport } from "../composables/usePhotoExport";
@@ -35,6 +36,8 @@ import type { PhotoMarkState } from "../types/photo";
 const theme = useThemeStore();
 /** 用于调用 prewarmThumbs 等相册级缩略图命令 */
 const albumStore = useAlbumStore();
+/** 人物库改动（改名/合并/重建）也要让概览快照失效，否则概览卡片还挂着旧人名/旧人数 */
+const overview = useOverviewStore();
 
 /** FEAT-046：外部跳转定位的人物 id（回忆页近期人物 → /smart?tab=face&person={pid}）
  *  加载完成后自动打开该人物的照片弹窗；无跳转场景不传，行为不变 */
@@ -117,6 +120,7 @@ async function saveRename(p: PersonInfo) {
   try {
     await invoke("rename_person", { pid: p.id, name });
     p.name = name;
+    overview.invalidate();
     flash(`已重命名为「${name}」`);
   } catch (e) {
     flash(`重命名失败：${String(e)}`);
@@ -156,6 +160,7 @@ async function doMerge() {
     });
     avatarMap.value = { ...avatarMap.value, [target.id]: avatarUrl(target.id, fresh) };
     flash(`已将 ${displayName(source)}（${source.face_count} 张脸）并入 ${displayName(target)}`);
+    overview.invalidate();
     await load();
   } catch (e) {
     flash(`合并失败：${String(e)}`);
@@ -773,6 +778,7 @@ async function doRebuild() {
     flash(
       `已重建人物库（清空 ${r.persons} 位人物 / ${r.faces} 张脸 / ${r.avatars_cleared} 个头像缓存，备份：${r.backup}）。请到扫描面板对相册执行「全量扫描」重新识别人脸。`,
     );
+    overview.invalidate();
     await load();
   } catch (e) {
     flash(`重建人物库失败：${String(e)}`);

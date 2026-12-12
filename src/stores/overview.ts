@@ -26,11 +26,13 @@
  * （张数 + 最大时间戳 + 当天日期）也会在下一次后台校验时自愈。
  */
 import { defineStore } from "pinia";
-import { ref, shallowRef } from "vue";
+import { ref, shallowRef, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import type { CategoryOverview, LocationGroupRow } from "../types/content";
 import type { OverviewStats } from "../types/overview";
 import type { PersonInfo } from "../types/photo";
+import { useAuthStore } from "./auth";
+import { overviewSnapshotKey } from "../utils/overviewCache";
 
 export interface OverviewSnapshot {
   stats: OverviewStats;
@@ -41,13 +43,11 @@ export interface OverviewSnapshot {
   builtAt: number;
 }
 
-/** 持久化键：结构变化时升版本号，旧数据自然作废 */
-const LS_KEY = "overview.snapshot.v1";
-
-/** 从 localStorage 恢复快照；结构损坏 / 字段缺失时丢弃，回退全量加载 */
-function restoreSnapshot(): OverviewSnapshot | null {
+/** 从 localStorage 恢复快照；结构损坏 / 字段缺失时丢弃，回退全量加载。
+ *  键带账号维度（utils/overviewCache）—— 换账号不能先把上一个账号的人物列表刷出来。 */
+function restoreSnapshot(userId: number): OverviewSnapshot | null {
   try {
-    const raw = localStorage.getItem(LS_KEY);
+    const raw = localStorage.getItem(overviewSnapshotKey(userId));
     if (!raw) return null;
     const p = JSON.parse(raw) as OverviewSnapshot;
     if (
@@ -67,8 +67,11 @@ function restoreSnapshot(): OverviewSnapshot | null {
 }
 
 export const useOverviewStore = defineStore("overview", () => {
+  const auth = useAuthStore();
+  /** 快照当前属于哪个账号（localStorage 键的账号段） */
+  let owner = auth.user?.id ?? 0;
   /** 最近一次构建的快照；null = 从没算过。启动时先恢复上次会话的（FEAT-153） */
-  const restored = restoreSnapshot();
+  const restored = restoreSnapshot(owner);
   const snapshot = shallowRef<OverviewSnapshot | null>(restored);
   /** 失效标记：true 时下次进入概览会重算（而不是直接读缓存） */
   const dirty = ref(true);
@@ -81,11 +84,25 @@ export const useOverviewStore = defineStore("overview", () => {
   /** 快照落 localStorage；失败（隐私模式 / 配额满）只影响下次启动速度，不影响本次 */
   function persist(s: OverviewSnapshot) {
     try {
-      localStorage.setItem(LS_KEY, JSON.stringify(s));
+      localStorage.setItem(overviewSnapshotKey(owner), JSON.stringify(s));
     } catch {
       /* 忽略：持久化是纯优化 */
     }
   }
+
+  /** 换账号（登录 / 退出 / 切号）：立刻丢掉上个账号的快照，换成该账号自己的。
+   *  不做这件事的话，在概览页切号会先把上个账号的人物列表与头像刷出来（FEAT-255 的尾巴）。 */
+  watch(
+    () => auth.user?.id ?? 0,
+    (uid) => {
+      if (uid === owner) return;
+      owner = uid;
+      snapshot.value = restoreSnapshot(uid);
+      dirty.value = true; // 新账号必须重新核对
+      verified.value = !snapshot.value;
+      error.value = "";
+    },
+  );
 
   /** 标记失效。导入相册 / 扫描入库 / 删除照片 / 重建索引后调用。
    *  不删快照：失效期间旧数据继续渲染（SWR 的 stale），重算完成后原子替换。 */

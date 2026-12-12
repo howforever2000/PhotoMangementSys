@@ -193,6 +193,16 @@ watch(
   },
 );
 
+/* 页头数据带的「人物 / 已入库」读的是概览快照（在非概览 tab 上显示）。
+   快照被 invalidate（扫描完成 / 导入 / 删除 / 重建索引）后要跟着刷新，
+   否则切到人物 tab 看重了 25 位、页头还挂着 0 位（BUG-2026-1212-003）。 */
+watch(
+  () => overview.dirty,
+  (d) => {
+    if (d) void loadStats();
+  },
+);
+
 function syncTabQuery(key: string) {
   const cur = String(route.query.tab ?? "");
   if (cur === key) return;

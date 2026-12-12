@@ -7971,7 +7971,29 @@
       "lesson": "①「静默降级」的 except 必须至少留一条可排查的日志，否则任何一行新代码里的 NameError/AttributeError 都会变成无声的数据丢失；本次是靠「det 有、face 没有」的二分才把范围收到参数求值上。②扫描类改造要做端到端断言（照片 → person_ids 非空），只测「不抛异常 + written=N」会放过这类问题。③同一份代码里用到的库必须 import —— 动态语言不会在导入期报错，只会在运行时被你写的 except 吃掉。",
       "created_at": "2026-12-12T22:17:18+08:00",
       "fixed_at": "2026-12-12T22:17:18+08:00"
+    },
+    {
+      "id": "BUG-2026-1212-003",
+      "title": "人物页已有 25 位，全局概览还挂着「0 位 / 0 张含人物」",
+      "status": "fixed",
+      "severity": "major",
+      "symptom": "test 账号扫描修复（BUG-2026-1212-002）后，智慧相册→人物 tab 已显示 25 位人物，但智慧相册→全局概览的人物卡仍是「0 位 / 尚未识别出人物 / 0.0% 的照片含人物 · 0 张」，页头数据带的「人物」也是 0。重启前后都不变，直到手动重进概览/手动刷新。",
+      "root_cause": "两个独立缺口叠加：①前端概览快照只在 onMounted 读一次（FEAT-153 的 SWR），而 `invalidate()` 只把 store.dirty 置 true，没有任何地方消费这个标记 —— 扫描正好在「停留在概览页」期间完成时，页面就一直渲染旧的 0（日志可见：22:18:32 构建快照时 persons=0，22:18:45 人脸才入库，之后再无 overview_stats 调用）。②后端 overview_stats 的数据签名（SIG_TABLES）只看 photo_content_scan 的行数 + MAX(scanned_at)，而「N 张含人物」只取决于 person_ids / person_count —— 合并人物、删人物、移脸都只改这两列、不动 scanned_at，于是签名不变 → 命中旧缓存，即使前端重算也拿到 with_face=0。",
+      "fix": "①OverviewPane 用 watch 消费 store.dirty：翻成 true 就静默重算一次（新增 silent 参数，不置 loading、不闪骨架屏）；SmartAlbum 页头数据带同样 watch，人物数跟着刷新；PersonGallery 的改名/合并/重建人物库后调 overview.invalidate()。②后端签名补一段人物维度聚合（SUM(person_count) / SUM(LENGTH(person_ids)) / MAX(person_ids)），person_ids 一变签名必变，缓存自动失效，不用 force 全量重算（实测大库聚合 1~8s，不能每次 invalidate 都强算）。③概览快照的 localStorage 键升到 v2 并带账号段（utils/overviewCache.ts），换账号不再先把上个账号的人物列表/头像刷出来 —— FEAT-255 按账号隔离的最后一条尾巴。",
+      "related_files": [
+        "src/components/OverviewPane.vue",
+        "src/views/SmartAlbum.vue",
+        "src/components/PersonGallery.vue",
+        "src/stores/overview.ts",
+        "src/utils/overviewCache.ts",
+        "src/utils/overviewCache.test.ts",
+        "src-tauri/src/db/overview.rs"
+      ],
+      "log_hint": "定位证据：app.log 里 22:18:29 list_persons user=2 n=0、22:18:32 overview_stats 落快照（with_face=0），而 photo_content_scan 的 person_ids 是 22:18:45 才写进去的；之后日志里再没有 overview_stats 调用，说明页面没重算。查 overview_cache 表可见 user_id=2 的 payload 里 with_face=0、signature 里的 scanned_at 还是旧值。",
+      "lesson": "①「失效标记」必须有消费者。只置 dirty 不触发刷新，等于把正确性押在「用户会切走再切回」上。②缓存签名要覆盖**聚合真正读的列**，不是「行身份」列 —— 本次漏的是 person_ids 这种「就地改内容」的列。③前端持久化缓存一定要带账号/租户维度，否则多账号功能做完之后它是最容易被忽略的跨账号可见面。",
+      "created_at": "2026-12-12T22:24:52+08:00",
+      "fixed_at": "2026-12-12T22:24:52+08:00"
     }
   ],
-  "updated": "2026-12-12T22:17:18+08:00"
+  "updated": "2026-12-12T22:24:52+08:00"
 }
