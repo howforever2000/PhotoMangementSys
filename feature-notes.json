@@ -10645,7 +10645,170 @@
       ],
       "created_at": "2026-12-12T21:46:55+08:00",
       "updated_at": "2026-12-12T21:46:55+08:00"
+    },
+    {
+      "id": "FEAT-256",
+      "name": "创意工坊·加边框（自由排版画布 + Pillow 确定性渲染）",
+      "module": "python/ai_studio/frame_render.py；python/ai_studio/workflows/frame.py；python/ai_studio/op_catalog.json；python/ai_studio/workflows/__init__.py；src/utils/frameLayout.ts；src/components/workshop/FrameCanvas.vue；src/components/workshop/FrameTool.vue；src/views/Workshop.vue；src-tauri/src/photo_scan.rs；src-tauri/src/lib.rs；python/tests/test_frame_render.py；src/utils/frameLayout.test.ts",
+      "status": "done",
+      "date": "2026-12-13",
+      "purpose": "用户要「加边框的功能，内部自由一点，支持用户自定义元素和布局」。先调研开源方案：arp242/border（Go，只做整图外扩纯色描边）、Borderize（.NET CLI）、ImageMagick -border + decore 脚本集 —— 它们的共同边界是「整张图外扩一圈」，没有元素概念，不能把 EXIF 印在留白、不能在留白里放色块或第二张图、更不能让用户拖位置。结论：简单实现自研，只借「画布 + 内嵌照片」的思路，排版与文字用 Pillow 确定性绘制（与 compose.py 同一理由：中文排版交给生成模型必然乱码且不可复现）。",
+      "implementation": {
+        "布局模型": "FrameDoc = { version, ratio(1:1/4:5/3:2/16:9/photo), bg, longEdge, elements[] }。坐标 x/y/w/h 是画布宽/高的 0~1 比例，字号/描边按**画布高度**比例，字距按**字号**倍数 —— 换成品尺寸（2000~6000 长边）版式完全不变，浏览器预览与 Pillow 出图共用同一份数值。",
+        "元素": "四种：photo（srcIndex 引用素材托盘第 N 张、fit contain/cover、圆角按短边比例、内缘描边）、text（占位符 + 字号/字重/字体/对齐/字距/大写）、rect（色块）、line（线条）。所有编辑走纯函数（patchElement/moveElement/resizeElement/reorderElement/alignElement/duplicateElement），不改入参，父组件只比引用。",
+        "交互": "画布拖拽移动、右下角手柄缩放、松手吸附画布边/中线（0.8% 阈值）、方向键微调（Shift 10x）、Delete 删除、层级上下移、六向对齐、复制；素材托盘变化的照片元素可选「取第 N 张」。",
+        "预设": "6 套起点版式：经典白边 / 极简留白 / 暗场压角 / 杂志留白 / 双图拼贴 / 胶片边框。套用只是替换 FrameDoc，之后完全可继续拖 —— 这正是「自由」的含义。",
+        "EXIF 占位符": "{filename}/{date}/{time}/{datetime}/{year}/{shutter}/{aperture}/{iso}/{focal}/{camera}/{lens}/{location}。前端调 read_photo_exif_one（新增的薄命令，复用 photo_scan::read_photo_exif）拿到真值做预览；Python 侧 read_tokens 读同一批 EXIF 字段（Make+Model 去重拼接、LensModel）。填不出来的占位符在两边都**原样保留**（宁可让用户看见 {camera} 也不打印假型号），并已在面板上写明。",
+        "出图计划": "布局只引用一个 srcIndex → 托盘里每张照片各出一张成品（批量加边框）；引用多个 srcIndex → 合成一张拼贴。规则在 frameJobPlan()（前端只做提示）与 workflows/frame.py（真正循环）同源。",
+        "渲染器要点": "canvas_size 只由长边+比例决定；_num() 取代 `x or default` 的取值（透明度 0 是合法值）；contain 留白必须保持画布底色（乘上已有 alpha，而不是把整框 alpha 写成 255）；文字折行按像素宽度逐字量、垂直按行数自适应高度（不按元素框裁切，避免拉矮框就整段消失）；字距逐字绘制（Pillow 无字距参数）。",
+        "持久化": "布局存 localStorage（pm-frame-doc-v1），拖拽期间 400ms 合并写 + 卸载立即刷 —— localStorage 是同步磁盘 IO，pointermove 每次写会让拖动发涩。"
+      },
+      "highlights": [
+        "开源调研结论落档：没有能覆盖「自定义元素与布局」的现成工具，自研只借理念不抄代码",
+        "比例化坐标让「预览 = 出图」成为可能，且换成品尺寸版式不漂移",
+        "EXIF 占位符在预览与出图两侧同源（新增 read_photo_exif_one 命令，顺手补齐 PhotoExif 的 camera/lens 字段）",
+        "批量与拼贴两种出片模式由同一份布局自动判定，前后端同源"
+      ],
+      "tests": [
+        "python -m pytest python/tests/test_frame_render.py → 12 passed（画布尺寸/占位符/contain 留白非黑/cover 铺满/透明度 0/空布局兜底）",
+        "npm test → frameLayout.test.ts 10 项（比例换算、占位符、坏布局容错、编辑不可变、吸附、出图计划、6 套预设可往返）",
+        "npx vue-tsc --noEmit 通过；cargo check 通过",
+        "实跑工作流：2 张素材批量出片（900x1600 长边）成功，产物 IMG_0001_camera_边框.jpg 视觉核对通过"
+      ],
+      "keywords": [
+        "加边框",
+        "边框",
+        "自由排版",
+        "frame",
+        "画布",
+        "EXIF",
+        "拼贴",
+        "Pillow",
+        "layout",
+        "创意工坊"
+      ],
+      "related_files": [
+        "python/ai_studio/frame_render.py",
+        "python/ai_studio/workflows/frame.py",
+        "python/ai_studio/op_catalog.json",
+        "src/utils/frameLayout.ts",
+        "src/components/workshop/FrameCanvas.vue",
+        "src/components/workshop/FrameTool.vue"
+      ],
+      "created_at": "2026-12-13T18:00:00+08:00",
+      "updated_at": "2026-12-13T18:00:00+08:00"
+    },
+    {
+      "id": "FEAT-257",
+      "name": "智能搜索·标签/语义双模式 + 星级过滤",
+      "module": "src/views/SmartSearch.vue；src-tauri/src/db/content.rs；src-tauri/src/content.rs",
+      "status": "done",
+      "date": "2026-12-13",
+      "purpose": "用户要求「搜索栏优化一下，可以分标签搜索、分语义搜索」，并补充「也要支持星级几颗星过滤」。旧版把关键词与两路语义（图像塔/描述塔）RRF 融合成一条结果：用户无法表达「我只要字面命中」或「我只要长得像的照片」，语义模型未就绪时还会静默降级成纯关键词，看起来像搜索引擎坏了。星级此前只能看、不能筛。",
+      "implementation": {
+        "模式开关": "搜索栏上方两个 tab：🏷 标签搜索（include_semantic=false，关键词走 SQL LIKE：内容/描述/地点/AI 标签/用户标签/相册名/路径）与 ✨ 语义搜索（两路向量召回 + 同一套结构化筛选）。切模式不自动重搜（两种模式结果集不同，交给用户按搜索），空态与提示文案按模式切换，并在空结果里互给切换入口。'智能解析'只在标签模式出现（语义模式不需要把自然语言拆成筛选）。",
+        "用户标签进命中集": "db::smart_search 的关键词 LIKE 原本只查 AI 的 label，用户自己在大图里打的标签存在 user_tags 列，永远搜不到。现在把 p.user_tags 加进 OR 命中集 —— 「标签搜索」才名副其实。",
+        "星级过滤": "smart_search 新增 min_rating 参数，在**命令层**对「关键词结果 + 两路语义融合后的全集」统一过滤，且**在 limit 截断之前**。没写进 SQL 的原因：语义召回走 lookup_hits_keyed，不经过关键词那段 SQL，只改 SQL 会出现「标签模式筛了、语义模式没筛」的诡异差异。UI 为「不限 / ★1..★5」贴片，同星再点清除。"
+      },
+      "highlights": [
+        "把「证据型检索」与「感知型检索」显式分开，结果可复现性可解释",
+        "顺手修掉「用户标签搜不到」这个静默缺陷",
+        "星级过滤放在截断之前，避免「先取 300 再筛掉 290」造成结果数量失真"
+      ],
+      "tests": [
+        "npx vue-tsc --noEmit 通过；cargo check 通过",
+        "人工核对：标签模式 include_semantic=false 请求体、语义模式 true；星级参数随 UI 变化"
+      ],
+      "keywords": [
+        "搜索栏",
+        "标签搜索",
+        "语义搜索",
+        "星级",
+        "评分",
+        "user_tags",
+        "smart_search",
+        "SmartSearch"
+      ],
+      "related_files": [
+        "src/views/SmartSearch.vue",
+        "src-tauri/src/db/content.rs",
+        "src-tauri/src/content.rs"
+      ],
+      "created_at": "2026-12-13T18:00:00+08:00",
+      "updated_at": "2026-12-13T18:00:00+08:00"
+    },
+    {
+      "id": "FEAT-258",
+      "name": "大图预览：标签移入右侧信息栏 + 区块全部折叠/展开 + 机型镜头",
+      "module": "src/components/PhotoLightbox.vue；src/types/photo.ts；src-tauri/src/photo_scan.rs",
+      "status": "done",
+      "date": "2026-12-13",
+      "purpose": "用户反馈「图片标签的位置不好看，优化到侧边栏」。旧形态是在照片上方弹出的浮动输入框：既压在画面上（预览器的一条硬约束是照片区零覆盖），又把同一张照片的信息分居两处。",
+      "implementation": {
+        "标签进侧栏": "删除 .lb-tag-panel 浮层；标签成为 lb-meta 里的常驻可编辑区块：已有标签为 chip（✕ 移除），下方输入框回车添加（最多 20 个，上限有提示），空态写明「标签会进到智能搜索 → 标签搜索」，操作栏「标签」按钮改为展开侧栏 + 聚焦输入框。",
+        "区块折叠/全部折叠": "信息栏六块（相机 / AI 识别 / 标签 / 文件 / 影调）的标题从静态小标改成可点按钮（aria-expanded），顶部加吸顶的「全部折叠 / 全部展开」；日期、地点、路径三行常驻不参与折叠 —— 收起是为了把窗口还给照片，不是为了把最核心的信息也藏起来。",
+        "相机机型/镜头": "PhotoExif 新增 camera（Make+Model，Model 已以 Make 开头时不重复）与 lens（LensModel），并新增 read_photo_exif_one 薄命令（与扫描目录共用同一个 read_photo_exif，避免两套解析漂移），供加边框的 {camera}/{lens} 占位符真值预览。"
+      },
+      "highlights": [
+        "照片区零覆盖的约束恢复：标签不再浮在画面上",
+        "侧栏一屏装不下时可用「全部折叠」快速收拢，且核心三行始终可见"
+      ],
+      "tests": [
+        "npx vue-tsc --noEmit 通过；cargo check 通过"
+      ],
+      "keywords": [
+        "标签",
+        "侧边栏",
+        "信息栏",
+        "折叠",
+        "全部折叠",
+        "全部展开",
+        "PhotoLightbox",
+        "camera",
+        "lens"
+      ],
+      "related_files": [
+        "src/components/PhotoLightbox.vue",
+        "src/types/photo.ts",
+        "src-tauri/src/photo_scan.rs"
+      ],
+      "created_at": "2026-12-13T18:00:00+08:00",
+      "updated_at": "2026-12-13T18:00:00+08:00"
+    },
+    {
+      "id": "FEAT-259",
+      "name": "创意工坊左栏：单步工具分组「全部展开 / 全部折叠」",
+      "module": "src/views/Workshop.vue",
+      "status": "done",
+      "date": "2026-12-13",
+      "purpose": "用户要求「侧边栏工具支持全部折叠和展开」。原实现（BUG-2026-1122-009）是严格的「一次只开一组」，理由是可读项收敛到 ≤4；但「全都摊开看一眼」是另一件真实需求（找某个记得名字但记不清归组的工具）。",
+      "implementation": {
+        "状态": "openGroup: string → openGroups: string[]；分组头点击仍走手风琴语义（开了就关、关了则独占展开），新增 toggleAllGroups() 只作用于**当前可见**分组（搜索时点它不该把没命中的组也展开）。",
+        "按钮": "工具搜索框下方一行小动作「全部展开 / 全部折叠」，文案随 allGroupsOpen 切换，无可见分组时禁用；切工具仍 ensureGroupVisible 保证选中的工具所在组展开。"
+      },
+      "highlights": [
+        "保留默认收敛（一组为限），同时提供显式全量视图",
+        "按钮作用域限定为可见分组，避免搜索反被放大成全量列表"
+      ],
+      "tests": [
+        "npx vue-tsc --noEmit 通过；人工核对分组互斥与全展开/全折叠两种状态"
+      ],
+      "keywords": [
+        "侧边栏",
+        "折叠",
+        "展开",
+        "全部展开",
+        "全部折叠",
+        "手风琴",
+        "Workshop",
+        "分组"
+      ],
+      "related_files": [
+        "src/views/Workshop.vue"
+      ],
+      "created_at": "2026-12-13T18:00:00+08:00",
+      "updated_at": "2026-12-13T18:00:00+08:00"
     }
   ],
-  "updated": "2026-12-12T21:46:55+08:00"
+  "updated": "2026-12-13T18:00:00+08:00"
 }
