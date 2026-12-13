@@ -102,15 +102,19 @@ RECIPES: Dict[str, Dict[str, Any]] = {
     #                 目标是「脸的色相与彩度基本不动」，不是「脸被减饱和」。
     #   color_look    照片越接近无色越收敛（0 = 不收敛）。防止黑白/极淡的照片
     #                 被硬塞进青橙。
-    #   exp_norm      曝光归一力度（老口径 0.80）。新版取 0.5：滤镜给风味，
+    #   exp_norm      曝光归一力度（老口径 0.80）。新版取 0.35：滤镜给风味，
     #                 不替用户重新曝光 —— 实测 0.80 会把明亮日光片整体压暗 7%。
+    #                 又实测 0.50 仍然太狠：明亮逆光片被压暗 15%（s_mid=0.851），
+    #                 高光段连带被拉进肩部压死区，原图最亮 5% 的层次从 25.4 级
+    #                 掉到 6.8 级（云、白裙、浪花糊成一片）。降到 0.35 后同样条件下
+    #                 回到 19.5 级，且亮度中位数漂移仍在 ±6% 契约内（0.20 会超）。
     #
     # 色相角口径（CIELAB，h = atan2(b, a)）：
     #   红 ≈ 40 · 黄 ≈ 94 · 绿 ≈ 134 · 青 ≈ 196 · 蓝 ≈ 302 · 品红 ≈ 324 · 肤色 ≈ 20~45
     # =======================================================================
     "provia_base": {
         "name": "富士自然",
-        "gamma": 2.56, "knee": 0.805, "shoulder": 1.72, "fog": 0.004,
+        "gamma": 2.56, "knee": 0.805, "shoulder": 0.861, "fog": 0.004,
         "crosstalk": 0.026, "ch_gamma": (1.000, 1.005, 1.015), "ch_pivot": (0.00, 0.00, 0.01),
         "sat": 1.06, "sat_hi": 0.45, "vibrance": 0.14, "s_base": 1.34,
         "chroma": [(0, 1.04), (40, 1.04), (94, 1.02), (134, 1.08), (180, 1.02),
@@ -120,7 +124,7 @@ RECIPES: Dict[str, Dict[str, Any]] = {
         "hue_strength": 0.90,
         "shadow_tint": (-0.004, 0.003, -0.002), "high_tint": (0.006, 0.002, -0.003),
         "halation": 0.10, "grain": 0.050, "pivot": 0.16, "ev_bias": 0.04,
-        "skin_protect": 0.55, "color_look": 0.30, "exp_norm": 0.50,
+        "skin_protect": 0.55, "color_look": 0.30, "exp_norm": 0.35,
         # 色彩四原理（2026-12-09）：主色保留 / 互补去灰 / 明亮三段分层（dh°, 饱和倍数增量）
         "primary_keep": 0.12, "complement": 0.10,
         "tone_shading": {"shadow": (2.0, 0.03), "mid": (0.0, 0.0), "high": (-2.0, -0.04)},
@@ -133,9 +137,9 @@ RECIPES: Dict[str, Dict[str, Any]] = {
         # 但 20% 的影调损失过头了，柔不等于平。hue_strength 0.70→0.95 让色相偏移读得出来。
         # s_base 定在 1.38 而不是 1.46：1.46 实测 p5-p95 65.23，已经追平青橙（65.10），
         # 丢掉「人像片比电影感更软」这层身份。1.38 刚过闸门（63.45）且仍明显更软。
-        "gamma": 2.80, "knee": 0.775, "shoulder": 1.55, "fog": 0.006,
+        "gamma": 2.80, "knee": 0.775, "shoulder": 0.903, "fog": 0.006,
         "crosstalk": 0.034, "ch_gamma": (1.016, 1.000, 0.980), "ch_pivot": (0.02, 0.00, -0.02),
-        "sat": 0.90, "sat_hi": 0.44, "vibrance": 0.22, "s_base": 1.38,
+        "sat": 0.90, "sat_hi": 0.44, "vibrance": 0.22, "s_base": 1.44,
         "chroma": [(0, 1.02), (30, 1.08), (60, 1.04), (120, 0.92), (180, 0.90),
                    (240, 0.88), (300, 0.94)],
         "hue_shift": [(15, 4), (40, 2), (60, 0), (90, -2), (130, 2), (205, -4),
@@ -143,14 +147,14 @@ RECIPES: Dict[str, Dict[str, Any]] = {
         "hue_strength": 0.95,
         "shadow_tint": (0.002, 0.005, 0.003), "high_tint": (0.026, 0.007, -0.017),
         "halation": 0.16, "grain": 0.045, "pivot": 0.16, "ev_bias": 0.06,
-        "skin_protect": 0.70, "color_look": 0.40, "exp_norm": 0.50,
+        "skin_protect": 0.70, "color_look": 0.40, "exp_norm": 0.35,
         # 人像：保肤/暖主色为主色，暗部微暖、亮部略收；互补轻去灰保通透
         "primary_keep": 0.22, "complement": 0.12,
         "tone_shading": {"shadow": (3.0, 0.05), "mid": (0.0, 0.02), "high": (4.0, -0.03)},
     },
     "teal_orange": {
         "name": "电影青橙",
-        "gamma": 2.60, "knee": 0.790, "shoulder": 1.90, "fog": 0.008,
+        "gamma": 2.60, "knee": 0.790, "shoulder": 0.817, "fog": 0.008,
         "crosstalk": 0.042, "ch_gamma": (1.015, 1.000, 0.975), "ch_pivot": (0.012, 0.00, -0.012),
         "sat": 1.02, "sat_hi": 0.50, "vibrance": 0.10, "s_base": 1.44,
         # 三主色（橙 40 / 黄 94 / 青 196~240）保留并强提；绿（134）与品红（324）狠减饱和
@@ -163,7 +167,7 @@ RECIPES: Dict[str, Dict[str, Any]] = {
         "hue_strength": 1.05,
         "shadow_tint": (-0.024, 0.010, 0.038), "high_tint": (0.052, 0.012, -0.032),
         "halation": 0.14, "grain": 0.050, "pivot": 0.16, "ev_bias": 0.02,
-        "skin_protect": 0.74, "color_look": 0.85, "exp_norm": 0.50,
+        "skin_protect": 0.74, "color_look": 0.85, "exp_norm": 0.35,
         # 青橙（强化版）：背景绿/品红压到主色之外（primary_keep 最强），互补去灰最重；暗部重加青、亮部重加暖
         "primary_keep": 0.28, "complement": 0.26,
         "tone_shading": {"shadow": (-6.0, 0.12), "mid": (0.0, 0.02), "high": (-8.0, -0.06)},
@@ -178,7 +182,7 @@ RECIPES: Dict[str, Dict[str, Any]] = {
     # 同时加大 hue_shift 幅度（原来 -15~+8 太保守），让「冷静」读成风格而不是「发灰」。
     "cc_chrome": {
         "name": "经典纪实",
-        "gamma": 2.52, "knee": 0.810, "shoulder": 1.75, "fog": 0.005,
+        "gamma": 2.52, "knee": 0.810, "shoulder": 0.854, "fog": 0.005,
         "crosstalk": 0.036, "ch_gamma": (0.985, 1.000, 1.025), "ch_pivot": (0.00, 0.00, 0.01),
         "sat": 0.86, "sat_hi": 0.55, "vibrance": 0.16, "s_base": 1.38,
         "chroma": [(0, 1.00), (40, 1.00), (60, 0.92), (120, 0.84), (180, 0.82), (240, 0.80), (300, 0.84)],
@@ -187,7 +191,7 @@ RECIPES: Dict[str, Dict[str, Any]] = {
         "hue_strength": 1.05,
         "shadow_tint": (-0.005, 0.001, 0.002), "high_tint": (0.004, 0.002, -0.001),
         "halation": 0.05, "grain": 0.055, "pivot": 0.16, "ev_bias": 0.03,
-        "skin_protect": 0.70, "color_look": 0.35, "exp_norm": 0.50,
+        "skin_protect": 0.70, "color_look": 0.35, "exp_norm": 0.35,
         # 纪实（Classic Chrome）：低饱和、近中性偏冷、硬朗反差；**不做青橙分离**（与 teal_orange 拉开）
         "primary_keep": 0.10, "complement": 0.12,
         "tone_shading": {"shadow": (0.0, 0.02), "mid": (0.0, 0.05), "high": (-2.0, -0.04)},
@@ -210,7 +214,7 @@ RECIPES: Dict[str, Dict[str, Any]] = {
     # 色相偏移有颜色可推。
     "nc_neg": {
         "name": "复古胶片",
-        "gamma": 2.80, "knee": 0.785, "shoulder": 1.55, "fog": 0.006,
+        "gamma": 2.80, "knee": 0.785, "shoulder": 0.903, "fog": 0.006,
         "crosstalk": 0.046, "ch_gamma": (1.025, 1.012, 0.960), "ch_pivot": (0.04, -0.01, -0.05),
         "sat": 0.86, "sat_hi": 0.40, "vibrance": 0.18, "s_base": 1.46,
         "chroma": [(0, 1.00), (60, 0.98), (120, 0.96), (180, 0.88), (240, 0.84), (300, 0.92)],
@@ -219,7 +223,7 @@ RECIPES: Dict[str, Dict[str, Any]] = {
         "hue_strength": 1.15,
         "shadow_tint": (-0.018, 0.009, -0.006), "high_tint": (0.015, -0.002, -0.009),
         "halation": 0.15, "grain": 0.056, "pivot": 0.16, "ev_bias": 0.0,
-        "skin_protect": 0.80, "color_look": 0.45, "exp_norm": 0.50,
+        "skin_protect": 0.80, "color_look": 0.45, "exp_norm": 0.35,
         # 负片：暗部偏绿、亮部微暖（分层），保留黄绿交叉偏离（偏离合滤镜特点）；主色略收背景
         "primary_keep": 0.18, "complement": 0.14,
         "tone_shading": {"shadow": (-6.0, 0.06), "mid": (0.0, 0.03), "high": (3.0, -0.04)},
@@ -243,7 +247,7 @@ RECIPES: Dict[str, Dict[str, Any]] = {
     # =======================================================================
     "jp_fresh": {
         "name": "日系清新",
-        "gamma": 2.36, "knee": 0.845, "shoulder": 1.66, "fog": 0.008,
+        "gamma": 2.36, "knee": 0.845, "shoulder": 0.876, "fog": 0.008,
         "crosstalk": 0.022, "ch_gamma": (0.975, 1.000, 1.045), "ch_pivot": (0.00, 0.00, 0.012),
         "sat": 0.98, "sat_hi": 0.56, "vibrance": 0.34, "s_base": 1.34,
         "chroma": [(0, 1.00), (40, 1.02), (60, 1.02), (94, 1.04), (134, 1.06),
@@ -253,7 +257,7 @@ RECIPES: Dict[str, Dict[str, Any]] = {
         "hue_strength": 0.95,
         "shadow_tint": (-0.014, 0.006, 0.024), "high_tint": (0.000, 0.007, 0.012),
         "halation": 0.18, "grain": 0.020, "pivot": 0.16, "ev_bias": 0.14,
-        "skin_protect": 0.78, "color_look": 0.60, "exp_norm": 0.45,
+        "skin_protect": 0.78, "color_look": 0.60, "exp_norm": 0.35,
         # 日系（更冷更通透）：整体偏冷（红降蓝升）、提亮去灰、绿/青清透、亮部干净降彩
         "primary_keep": 0.20, "complement": 0.16,
         "tone_shading": {"shadow": (2.0, 0.02), "mid": (0.0, 0.05), "high": (-6.0, -0.07)},
@@ -265,7 +269,7 @@ RECIPES: Dict[str, Dict[str, Any]] = {
     # =======================================================================
     "provia": {
         "name": "Provia 标准",
-        "gamma": 2.56, "knee": 0.805, "shoulder": 1.70, "fog": 0.004,
+        "gamma": 2.56, "knee": 0.805, "shoulder": 0.866, "fog": 0.004,
         "crosstalk": 0.026, "ch_gamma": (1.000, 1.005, 1.015), "ch_pivot": (0.00, 0.00, 0.01),
         "sat": 1.04, "sat_hi": 0.45, "vibrance": 0.12, "s_base": 1.30,
         "chroma": [(0, 1.04), (60, 1.04), (120, 1.10), (180, 1.00), (240, 0.96), (300, 1.00)],
@@ -276,7 +280,7 @@ RECIPES: Dict[str, Dict[str, Any]] = {
     },
     "velvia": {
         "name": "Velvia 浓郁",
-        "gamma": 2.60, "knee": 0.800, "shoulder": 1.95, "fog": 0.002,
+        "gamma": 2.60, "knee": 0.800, "shoulder": 0.805, "fog": 0.002,
         "crosstalk": 0.022, "ch_gamma": (1.000, 1.012, 1.035), "ch_pivot": (0.00, 0.00, 0.02),
         "sat": 1.30, "sat_hi": 0.26, "vibrance": 0.00, "s_base": 1.52,
         "chroma": [(0, 1.14), (60, 1.18), (120, 1.34), (180, 0.95), (240, 0.90), (300, 0.98)],
@@ -287,7 +291,7 @@ RECIPES: Dict[str, Dict[str, Any]] = {
     },
     "astia": {
         "name": "Astia 柔和",
-        "gamma": 2.84, "knee": 0.775, "shoulder": 1.35, "fog": 0.018,
+        "gamma": 2.84, "knee": 0.775, "shoulder": 0.953, "fog": 0.018,
         "crosstalk": 0.030, "ch_gamma": (1.010, 1.000, 0.996), "ch_pivot": (0.02, 0.00, 0.00),
         "sat": 0.90, "sat_hi": 0.52, "vibrance": 0.20, "s_base": 1.16,
         "chroma": [(0, 1.00), (60, 1.02), (120, 1.02), (180, 0.98), (240, 0.98), (300, 1.00)],
@@ -298,7 +302,7 @@ RECIPES: Dict[str, Dict[str, Any]] = {
     },
     "classic_chrome": {
         "name": "Classic Chrome",
-        "gamma": 2.52, "knee": 0.810, "shoulder": 1.75, "fog": 0.005,
+        "gamma": 2.52, "knee": 0.810, "shoulder": 0.854, "fog": 0.005,
         "crosstalk": 0.036, "ch_gamma": (0.950, 1.000, 1.060), "ch_pivot": (0.00, 0.00, 0.01),
         "sat": 0.88, "sat_hi": 0.58, "vibrance": 0.22, "s_base": 1.34,
         "chroma": [(0, 1.00), (60, 0.94), (120, 0.86), (180, 0.78), (240, 0.74), (300, 0.82)],
@@ -309,7 +313,7 @@ RECIPES: Dict[str, Dict[str, Any]] = {
     },
     "classic_neg": {
         "name": "Classic Negative",
-        "gamma": 2.80, "knee": 0.785, "shoulder": 1.55, "fog": 0.026,
+        "gamma": 2.80, "knee": 0.785, "shoulder": 0.903, "fog": 0.026,
         "crosstalk": 0.046, "ch_gamma": (1.025, 1.012, 0.960), "ch_pivot": (0.04, -0.01, -0.05),
         "sat": 0.78, "sat_hi": 0.40, "vibrance": 0.18, "s_base": 1.18,
         "chroma": [(0, 0.90), (60, 0.88), (120, 0.94), (180, 0.82), (240, 0.76), (300, 0.86)],
@@ -320,7 +324,7 @@ RECIPES: Dict[str, Dict[str, Any]] = {
     },
     "eterna": {
         "name": "Eterna 电影",
-        "gamma": 2.88, "knee": 0.765, "shoulder": 1.24, "fog": 0.042,
+        "gamma": 2.88, "knee": 0.765, "shoulder": 0.98, "fog": 0.042,
         "crosstalk": 0.044, "ch_gamma": (1.012, 1.000, 0.975), "ch_pivot": (0.03, 0.00, -0.03),
         "sat": 0.70, "sat_hi": 0.58, "vibrance": 0.06, "s_base": 1.12,
         "chroma": [(0, 1.00), (60, 0.94), (120, 0.86), (180, 0.82), (240, 0.74), (300, 0.86)],
@@ -331,7 +335,7 @@ RECIPES: Dict[str, Dict[str, Any]] = {
     },
     "nostalgic_neg": {
         "name": "Nostalgic Neg",
-        "gamma": 2.64, "knee": 0.795, "shoulder": 1.55, "fog": 0.018,
+        "gamma": 2.64, "knee": 0.795, "shoulder": 0.903, "fog": 0.018,
         "crosstalk": 0.038, "ch_gamma": (1.035, 1.000, 0.960), "ch_pivot": (0.06, -0.01, -0.05),
         "sat": 0.96, "sat_hi": 0.45, "vibrance": 0.12, "s_base": 1.28,
         "chroma": [(0, 1.06), (60, 1.00), (120, 0.94), (180, 0.84), (240, 0.80), (300, 0.88)],
@@ -343,7 +347,7 @@ RECIPES: Dict[str, Dict[str, Any]] = {
     # ---------------- 老版场景化新增（没有同名 LUT；保留供老计划/老产物兼容）
     "kodak_2383": {
         "name": "Kodak 2383（电影）",
-        "gamma": 2.58, "knee": 0.800, "shoulder": 2.05, "fog": 0.018,
+        "gamma": 2.58, "knee": 0.800, "shoulder": 0.78, "fog": 0.018,
         "crosstalk": 0.052, "ch_gamma": (1.020, 1.000, 0.960), "ch_pivot": (0.03, 0.00, -0.03),
         "sat": 0.84, "sat_hi": 0.50, "vibrance": 0.10, "s_base": 1.34,
         "chroma": [(0, 1.04), (60, 1.00), (120, 0.90), (180, 0.88), (240, 0.86), (300, 0.94)],

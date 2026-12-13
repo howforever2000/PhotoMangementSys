@@ -299,7 +299,8 @@ def exposure_for(lin: np.ndarray, f: dict, ev_bias: float = 0.0,
     target_mid = TARGET_MID - 0.014 * f["w_sunset"] - 0.010 * f["w_backlit"]
     s_mid = (target_mid / max(p50, 1e-5)) ** float(norm)
     s_mid *= 2.0 ** ev_bias
-    s_hi = 0.86 / max(p995, 1e-5)
+    s_hi = 0.95 / max(p995, 1e-5)   # 旧值 0.86：把顶部 0.5% 硬压到 0.86 线性以下，
+    #                                 高光段被提前拉进肩部压死区（实测封顶 227/255）
     scale = min(s_mid, s_hi)
     if f["w_night"] > 0.4:
         scale = min(scale, 1.8)
@@ -312,10 +313,30 @@ def exposure_for(lin: np.ndarray, f: dict, ev_bias: float = 0.0,
 
 
 # --------------------------------------------------------------------------- 曲线
-def _soft_shoulder(y: np.ndarray, knee: float, k: float) -> np.ndarray:
-    t = np.maximum(y - knee, 0.0) / (1.0 - knee)
-    g = 1.0 - np.power(1.0 + k * t, -1.0 / k)
-    return np.where(y <= knee, y, knee + (1.0 - knee) * g)
+def _soft_shoulder(y: np.ndarray, knee: float, slope: float) -> np.ndarray:
+    """肩部：knee 以下原样，以上按**固定斜率** slope 接上去，到 1.0 夹住。
+
+    为什么换成线性而不是原来的「渐进饱和」指数式：
+      旧式 `knee+(1-knee)*(1-(1+k*t)^(-1/k))` 的渐近线
+      `knee+(1-knee)*(1-(1+k)^(-1/k))` **恒小于 1** —— k=1.72 时封顶 0.891=227/255，
+      输出空间上方 11% 永远空着（纯白到不了）；斜率还是「先 1 再快速衰减」，
+      中高段只剩 0.35~0.45。两头一起掣肘时，实测原图最亮 5% 的层次从 25.4 级
+      掉到 6.8 级（剩 27%），云、白裙、浪花糊成一片。
+
+    线性形式把「斜率」变成可以直接声明的量：
+      slope = 1.0 → 不压缩（能走到纯白，与基准曲线一致）
+      slope < 1.0 → 压缩（胶片肩部味，但层次按斜率线性损失，可预测）
+      slope > 1.0 → 拉开（会提前夹到 1.0，适合高光范围窄的图）
+    代价是 1.0 处是硬拐点 —— 由下面 `_film_curve_point` 的「高光回归」负责抹平。
+    """
+    return np.where(y <= knee, y, np.minimum(knee + slope * (y - knee), 1.0))
+
+
+def _srgb_encode(x: np.ndarray) -> np.ndarray:
+    """线性光 → 显示值（sRGB 编码）。用于「高光回归」时算出未调色亮度。"""
+    x = np.clip(x, 0.0, 1.0)
+    return np.where(x <= 0.0031308, x * 12.92,
+                    1.055 * np.power(x, 1.0 / 2.4) - 0.055).astype(np.float32)
 
 
 def _contrast_s(y: np.ndarray, p: float) -> np.ndarray:
@@ -334,6 +355,21 @@ def _film_curve_point(E: np.ndarray, p: dict) -> np.ndarray:
     base = _contrast_s(base, float(p.get("s_curve", 1.0)))
     y = _soft_shoulder(base, float(p["knee"]), float(p["shoulder"]))
     y = float(p["fog"]) + (1.0 - float(p["fog"])) * np.clip(y, 0.0, 1.0)
+
+    # 「高光回归」：在最亮那一小段把胶片曲线逐渐让位于**未调色亮度**，把被肩部
+    # 压掉的层次还回来。为什么必须做：肩部无论怎么调（指数、Reinhard、线性）
+    # 都只能把最亮 5% 恢复到 10~12 级，而原图是 25.4 级 —— 因为肩部的输入域
+    # 本身不够宽，无米之炊。直接让最亮处回到未经调色的分离度，是唯一能真正保住
+    # 层次的写法（也是各家胶片滤镜的通用做法）。
+    #
+    # 权重跑在 `base`（肩部**之前**的值）而不是 `y`：y 已经被压到 0.89 以内，
+    # 拿它当自变量的话 smoothstep 永远跑不完，等于没开。base 单调于 E，不会产生条带。
+    hr = float(p.get("hi_return", 1.0))
+    if hr > 1e-3:
+        lo = float(p["knee"])
+        w = smoothstep(base, lo, float(p.get("hi_top", 0.97))) * hr
+        if float(np.max(w)) > 1e-4:
+            y = y * (1.0 - w) + _srgb_encode(E) * w
     return y
 
 
@@ -744,9 +780,15 @@ def adapt_params(recipe: dict, f: dict, palette: dict | None = None) -> dict:
         * (1.0 + 0.12 * (1.0 - smoothstep(np.float32(f["sat_mean"]), 0.10, 0.32))),
         0.35, 1.15,
     ))
-    p["knee"] = float(np.clip(recipe["knee"] + 0.04 * f["w_sunset"] + 0.02 * f["w_bluesky"], 0.80, 0.90))
+    p["knee"] = float(np.clip(recipe["knee"] + 0.04 * f["w_sunset"] + 0.02 * f["w_bluesky"], 0.78, 0.94))
+    # `shoulder` 现在是**斜率**（旧版是「饱和快慢」，越大越硬）。去掉旧的
+    # clip(...,1.2,2.8) —— 那个下限保证了肩部永远偏硬，配方里写多少都没用。
     p["shoulder"] = float(np.clip(
-        recipe["shoulder"] + 0.5 * f["w_backlit"] + 0.25 * f["w_sunset"], 1.2, 2.8))
+        recipe["shoulder"] - 0.10 * f["w_backlit"] - 0.05 * f["w_sunset"], 0.30, 1.30))
+    # 高光回归强度：逆光 / 落日这类高光面积大的场景需要更彻底（不回归就直接一片白）。
+    p["hi_return"] = float(np.clip(recipe.get("hi_return", 1.0), 0.0, 1.0))
+    p["hi_top"] = float(np.clip(
+        float(recipe.get("hi_top", 0.97)) - 0.05 * f["w_backlit"], 0.90, 0.99))
     p["s_curve"] = float(np.clip(
         recipe.get("s_base", 1.20) + 0.14 * f["w_lowcon"] - 0.06 * f["w_backlit"]
         - 0.03 * f["w_sunset"], 1.05, 1.45))

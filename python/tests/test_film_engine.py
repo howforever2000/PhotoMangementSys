@@ -205,6 +205,130 @@ class TestAdaptiveContract(unittest.TestCase):
         self.assertLessEqual(int(np.abs(o0.astype(np.int16) - src.astype(np.int16)).max()), 1)
 
 
+class TestLayering(unittest.TestCase):
+    """层次感契约（2026-12-13）：滤镜不能比原图更平。
+
+    用户口径：「加完滤镜层次感没有原图好了」。量化后确认是真的 —— 原图最亮 5%
+    的像素彼此差 25.4 个色阶，出片后只剩 6.8 级（剩 27%），天空/云/白裙/浪花
+    糊成一片。根因不是光晕（实测只贡献 0.8%），是胩部数学：旧 `_soft_shoulder`
+    的渐近线恒小于 1（k=1.72 时封顶 227/255），且斜率衰减极快。
+
+    这两条测试锁的就是「不许再退回去」：以后改曲线、改胩部、改曝光归一，
+    只要又把高光或纹理压平，这里就会红。
+    """
+
+    @staticmethod
+    def _backlit(h: int = 480, w: int = 640) -> np.ndarray:
+        """明亮逆光场景：上部亮天空（带云带）+ 中部带波纹的水面 + 小块白裙。
+
+        为什么不用 `synth()` / test_fixture_photos：那几张是纯色块，高光层根本
+        没有内部差异（peak == median），测不出胩部压缩 —— 光晕与曲线都不会动。
+
+        云带是必须的：第一版只有平滑天空渐变 + 一块纯白椭圆，最亮 5% 全是平坦区，
+        算出的「高光内跨度」不对应真实照片的行为（在那种图上高光回归反而略差，
+        与湖景/夜景 12/12 全正收益的结论相反）。加了亮度不一的云团后，与真实照片一致。
+        """
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        sky = np.clip(1.0 - yy / (h * 0.45), 0.0, 1.0) ** 0.6
+        img = np.empty((h, w, 3), dtype=np.float32)
+        img[..., 0] = sky * 0.48 + 0.30
+        img[..., 1] = sky * 0.66 + 0.22
+        img[..., 2] = sky * 0.72 + 0.12
+        # 云带：亮度各不相同的几团（这才是真实照片里「高光内部差异」的来源）。
+        # 幅度必须小：天空本身已经 0.78~0.88，加 0.3 会全部夹到 255，反而变成一片死白。
+        for cx, cy, r, amp in ((0.18, 0.10, 0.16, 0.035), (0.46, 0.06, 0.20, 0.090),
+                               (0.72, 0.13, 0.14, 0.020), (0.88, 0.05, 0.11, 0.065)):
+            d2 = ((xx / w - cx) ** 2 + (yy / h - cy) ** 2) / (r * r)
+            img += (np.exp(-d2 * 2.2) * amp)[..., None]
+        rip = 0.09 * np.sin(yy * 0.34 + 2.4 * np.sin(xx * 0.05))
+        water = ((yy > h * 0.30) & (yy < h * 0.88)).astype(np.float32)
+        img[..., 0] += water * (0.16 + rip * 0.7)
+        img[..., 1] += water * (0.34 + rip * 0.9)
+        img[..., 2] += water * (0.42 + rip * 1.1)
+        skirt = ((xx - w * 0.56) ** 2 / (w * 0.07) ** 2
+                 + (yy - h * 0.72) ** 2 / (h * 0.11) ** 2) < 1.0
+        img[skirt] = 0.93
+        return np.clip(img * 255.0 + 0.5, 0, 255).astype(np.uint8)
+
+    @staticmethod
+    def _y(img: np.ndarray) -> np.ndarray:
+        x = img.astype(np.float32) / 255.0
+        return 0.2126 * x[..., 0] + 0.7152 * x[..., 1] + 0.0722 * x[..., 2]
+
+    @classmethod
+    def _hp_sigma(cls, img: np.ndarray) -> float:
+        """局部细节强度：原图减去自身大半径均值（积分图，O(1)/像素）的σ。"""
+        y, r = cls._y(img), 12
+        pad = np.pad(y, r, mode="reflect")
+        c = np.cumsum(np.cumsum(pad, axis=0), axis=1)
+        c = np.pad(c, ((1, 0), (1, 0)))
+        k = 2 * r + 1
+        box = (c[k:, k:] - c[:-k, k:] - c[k:, :-k] + c[:-k, :-k]) / (k * k)
+        return float((y - box).std()) * 255.0
+
+    def test_highlight_layering_is_not_destroyed(self):
+        """最亮 5% 的层次不许崩到原图的一半以下（修复前只剩 27%）。
+
+        阈值取 50%：保真率随**场景与风格**浮动，实测真实照片 71%~83%，
+        这个合成逆光场景偏严（54%~78%）。要防的是回到 27% 那种崩坏，
+        50% 离基线足够远，又不会因场景差异变成随机红灯。
+        """
+        src = self._backlit()
+        y0 = self._y(src)
+        top = y0 >= np.percentile(y0, 95.0)
+        span0 = float(np.percentile(y0[top], 95.0) - np.percentile(y0[top], 5.0)) * 255.0
+        self.assertGreater(span0, 10.0, "合成图高光层本来就平，测试无意义")
+        for sid in film_styles.NEW_STYLES:
+            out, _ = film_render.apply(src, {"style": sid, "engine": "film"})
+            y1 = self._y(out)
+            span1 = float(np.percentile(y1[top], 95.0) - np.percentile(y1[top], 5.0)) * 255.0
+            self.assertGreater(
+                span1, span0 * 0.50,
+                f"{sid} 把高光层次压到 {span1:.1f} 级（原图 {span0:.1f}，"
+                f"只剩 {span1 / span0 * 100:.0f}%）")
+
+    def test_highlight_return_is_load_bearing(self):
+        """高光回归必须真的在起作用：关掉它，真实照片上的高光层次应明显变差。
+
+        为什么用真实照片而不是合成图：合成逆光图无论怎么造，都复现不了真实照片的
+        高光分布 —— 早期版本（平滑天空渐变 + 纯白椭圆）甚至在「关掉回归」时指标更好，
+        与湖景/夜景 12/12 全正收益的实测相反。拿合成图做这条断言只会得到一个假结论。
+
+        为什么需要这条：保底比例那条（≥50%）只卡下限，万一哪天 `hi_return` 默认值
+        被改掉、或者 `hi_top` 被夹错，保底值可能恰好还在，那就成了一条永远绿的假测试。
+        """
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__)))), "night_city.jpg")
+        if not os.path.isfile(path):
+            self.skipTest("night_city.jpg 不在，跳过真实照片断言")
+        src = np.asarray(Image.open(path).convert("RGB"), dtype=np.uint8)
+        st = film_engine.analyze(src)
+        y0 = self._y(src)
+        top = y0 >= np.percentile(y0, 95.0)
+
+        def span_of(**over) -> float:
+            r = dict(film_styles.RECIPES["provia_base"])
+            r.update(over)
+            film_engine._FILM_LUT_CACHE.clear()
+            out, _ = film_engine.render_lut(src, r, st)
+            y1 = self._y(out)
+            return float(np.percentile(y1[top], 95.0) - np.percentile(y1[top], 5.0)) * 255.0
+
+        on, off = span_of(hi_return=1.0), span_of(hi_return=0.0)
+        self.assertGreater(on, off * 1.25,
+                           f"开={on:.1f} 关={off:.1f}，高光回归没起作用")
+
+    def test_local_detail_is_not_softened(self):
+        """局部细节不许比原图低 5% 以上（曲线把反差搬错方向时会掉在这里）。"""
+        src = self._backlit()
+        s0 = self._hp_sigma(src)
+        for sid in film_styles.NEW_STYLES:
+            out, _ = film_render.apply(src, {"style": sid, "engine": "film"})
+            s1 = self._hp_sigma(out)
+            self.assertGreater(s1, s0 * 0.95,
+                               f"{sid} 局部细节掉了 {(1 - s1 / s0) * 100:.1f}%")
+
+
 class TestColorPrinciples(unittest.TestCase):
     """色彩四原理（2026-12-09）：主色保留 / 互补去灰 / 分层 tone_shading。
 

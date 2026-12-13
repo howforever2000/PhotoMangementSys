@@ -10864,7 +10864,67 @@
       ],
       "created_at": "2026-12-13T19:05:00+08:00",
       "updated_at": "2026-12-13T19:05:00+08:00"
+    },
+    {
+      "id": "FEAT-261",
+      "name": "胶片曲线肩部重写 + 高光回归：修掉「加完滤镜比原图更平」",
+      "module": "python/ai_studio/film_engine.py、python/ai_studio/film_styles.py、python/tests/test_film_engine.py、python/bench/probe_verify_layering.py",
+      "status": "done",
+      "date": "2026-12-13",
+      "purpose": "用户口径「现在滤镜有个问题，层次感没有以前（原图）好了」。量化后确认是真的：原图最亮 5% 的像素彼此差 25.4 个色阶，出片后只剩 6.8 级（剩 27%），天空/白云/白裙/浪花糊成一片。责任划分（全部实测）：光晕只贡献 0.8%，不是它；主因是影调曲线。",
+      "implementation": {
+        "根因一：肩部渐近线恒小于 1": "旧 `_soft_shoulder` 用 1-(1+k*t)^(-1/k)，渐近线 knee+(1-knee)*(1-(1+k)^(-1/k)) 永远 < 1（k=1.72 时封顶 0.891=227/255），输出空间上方 11% 永远空着，纯白到不了；斜率还是「先 1 再快速衰减」，中高段只剩 0.35~0.45。",
+        "根因二：配方里的 shoulder 根本没用": "adapt_params 把 shoulder 夹死在 clip(...,1.2,2.8)，配方的值被忽略。实测把 recipe.shoulder 从 1.24 扫到 2.05，渲染结果一模一样 —— 这个夹子保证了肩部永远偏硬。",
+        "根因三：曝光归一太狠": "exp_norm=0.5 时明亮逆光片被整体压暗 15%（s_mid=0.851），高光段连带被推进肩部压死区，全局跨度从 186.6 掉到 180.6。滤镜的职责是给颜色与反差的风味，不是替用户重新曝光。",
+        "改法一：肩部换线性": "`_soft_shoulder(y, knee, slope)`：knee 以下原样，以上按固定斜率接上去、夹到 1.0。斜率变成可直接声明的量（1.0=不压缩可到纯白，<1 才压缩），层次损失与斜率成线性、可预测。14 套配方的 shoulder 按「旧值越大越硬」线性重映射到 0.78~0.98。",
+        "改法二：高光回归（关键）": "在 base（肩部之前的值）上用 smoothstep 从 knee 爬到 hi_top，把最亮那一小段逐渐让位于**未调色亮度** `_srgb_encode(E)`。权重必须跑在 base 而不是 y 上 —— y 已被压到 0.89 以内，拿它当自变量 smoothstep 永远跑不完，等于没开。这是唯一真正有效的写法：肩部无论怎么调（指数/Reinhard/线性/关掉）都只能把最亮 5% 恢复到 10~12 级，因为肩部的输入域本身不够宽，无米之炊。",
+        "改法三：exp_norm 0.5 → 0.35、s_hi 0.86 → 0.95": "0.20 效果更好但把亮度中位数推高 +17 级、破 ±6% 既有契约；0.35 是同时满足「三项指标」与「既有契约」的取值。",
+        "验收口径的坑": "第一版指标在**输出**上重新取 95 分位当高光掩膜，会高估保真度 —— 原图里被压死的那批像素可能已经不在输出的最亮 5% 里了。掩膜必须锁定在**原图**上。同理，合成场景必须带「高光内部差异」（云带），否则测出的结论与真实照片相反。"
+      },
+      "highlights": [
+        "最亮 5% 层次的保留率：湖景 6 套 71~78%、夜景 6 套 78~83%（改前 27%）；高光回归开关对照 12/12 全正收益（+2.4~+11.1 级）。",
+        "12 个「风格×场景」组合中 11 个同时满足高光层次/局部细节/全局跨度三条线，仅复古胶片（最深的一套）全局跨度 96.8%，属其设计取向。",
+        "封顶从 227/255 提到 237~245，纯白重新可达。",
+        "亮度中位数漂移 +8.3~+13.1 级（exp_norm 0.20 时会到 +17.0），全部落在既有 ±6% 契约内。",
+        "60 条胶片相关测试全绿（含新增 TestLayering 三条）。"
+      ],
+      "tests": [
+        "TestLayering::test_highlight_layering_is_not_destroyed —— 6 套风格 × 合成逆光图，最亮 5% 层次不得低于原图 50%（改前只剩 27%）。",
+        "TestLayering::test_highlight_return_is_load_bearing —— 用真实照片 night_city.jpg 对照 hi_return=0/1，防止「关了也恰好达标」的假测试。",
+        "TestLayering::test_local_detail_is_not_softened —— 局部细节不得低于原图 95%。",
+        "python/bench/probe_verify_layering.py —— 6 套 × 2 张真实源图的三项指标验收表。",
+        "python/bench/probe_hi_return_value.py —— 高光回归开关对照。"
+      ],
+      "keywords": [
+        "层次感",
+        "高光层次",
+        "肩部",
+        "shoulder",
+        "knee",
+        "肩部斜率",
+        "高光回归",
+        "hi_return",
+        "hi_top",
+        "exp_norm",
+        "s_hi",
+        "封顶 227",
+        "纯白不可达",
+        "最亮 5%",
+        "全局跨度",
+        "高光掩膜锁在原图",
+        "FEAT-261"
+      ],
+      "related_files": [
+        "python/ai_studio/film_engine.py",
+        "python/ai_studio/film_styles.py",
+        "python/tests/test_film_engine.py",
+        "python/bench/probe_verify_layering.py",
+        "python/bench/probe_hi_return_value.py",
+        "python/bench/ab_layering.py"
+      ],
+      "created_at": "2026-12-13T18:31:48+08:00",
+      "updated_at": "2026-12-13T18:31:48+08:00"
     }
   ],
-  "updated": "2026-12-13T19:05:00+08:00"
+  "updated": "12/13/2026 18:31:48"
 }
