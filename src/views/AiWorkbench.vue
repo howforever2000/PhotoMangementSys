@@ -304,12 +304,15 @@ onMounted(async () => {
     notify.info("已载入工坊素材", `${ui.tray.length} 张照片进入工作集`);
   }
 
+  // 交接只能取一次：先取出来再判条件。如果等到「engine=chain 且不 busy」才取，
+  // 作业跑着时进页会把一份旧版式留在 store 里（下次进工作台莫名多盖一个）。
+  const handoff = ui.takeChainHandoff();
+
   // 落地协议：engine=chain + 可选 op（合法性这里校验，拼装在 workshopHandoff）
   if (q.engine === "chain" && !wb.busy) {
     const op = typeof q.op === "string" ? q.op : "";
     // 工坊带来的参数（加边框的版式）：有就「带参入链」（不重置其它步），
-    // 没有才走旧的「重置为只含该算子」。只能取一次，否则反复进工作台会反复覆盖。
-    const handoff = ui.takeChainHandoff();
+    // 没有才走旧的「重置为只含该算子」。
     if (handoff && handoff.op === op && chainableOps().some((o) => o.id === op)) {
       wb.upsertChainOp(op, handoff.params);
       notify.info("已带入创意组合", `「${opLabel(op)}」沿用当前设置，可继续叠加其它组件`);
