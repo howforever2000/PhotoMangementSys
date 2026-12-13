@@ -255,9 +255,9 @@ function fileNameOf(path: string): string {
                 :disabled="disabled"
                 @input="onRange(step, p.key, $event)"
               />
-              <!-- 版式（加边框）：这里不编辑 JSON，给一个回到画布的入口 -->
+              <!-- 版式（加边框）：这里不编辑 JSON，给一个回到画布的入口。
+                   不再重复一遍摘要：同字段的头行已经写了「1 图 · 4 文字 · …」。 -->
               <div v-else-if="p.kind === 'layout'" class="wbs-layout">
-                <span class="wbs-layout-sum">{{ p.value }}</span>
                 <button type="button" class="wbs-ref-btn" :disabled="disabled" @click="emit('editFrame')">
                   打开加边框调整版式…
                 </button>
@@ -546,18 +546,12 @@ function fileNameOf(path: string): string {
   cursor: default;
 }
 
-/* 版式行（加边框）：摘要 + 跳回画布 —— 复用参考图行的视觉语言 */
+/* 版式行（加边框）：一个回画布的按钮 —— 摘要已在字段头行，不重复 */
 .wbs-layout {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-}
-.wbs-layout-sum {
-  flex: 1;
-  min-width: 0;
-  font-size: var(--fs-meta);
-  color: var(--fg-2);
 }
 
 .wbs-add {
