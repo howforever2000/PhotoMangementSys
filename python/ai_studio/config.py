@@ -95,7 +95,7 @@ def _bundled_file(name: str) -> str:
 # 自行推算会「设置里下载完成、工具仍报模型未就绪」（BUG-2026-1112-005）。
 MODELS_DIR = os.environ.get("AI_STUDIO_MODELS_DIR") or os.path.join(BASE_DIR, "models")
 LOCAL_MODELS_DIR = os.path.join(MODELS_DIR, "local")    # 需下载的大模型
-LUTS_DIR = _bundled_dir("luts")                         # 随包内置的 .cube
+# LUTS_DIR 已随 .cube 下线取消；`_bundled_dir` 仍被 OCR 字典等资产使用，保留。
 FACE_DET_MODEL = os.path.join(MODELS_DIR, "det_10g.onnx")  # 扫描入库已有，直接复用
 
 # ---------------------------------------------------------------------------
@@ -174,21 +174,9 @@ LOCAL_MODELS = [
     },
 ]
 
-# 内置胶片 LUT 清单：id / 显示名 / 文件名（随包发在 python/ai_studio/luts/）
-LUTS = [
-    {"id": "provia", "name": "Provia 标准", "file": "provia.cube"},
-    {"id": "velvia", "name": "Velvia 浓郁", "file": "velvia.cube"},
-    {"id": "astia", "name": "Astia 柔和", "file": "astia.cube"},
-    {"id": "classic_chrome", "name": "Classic Chrome", "file": "classic_chrome.cube"},
-    {"id": "classic_neg", "name": "Classic Negative", "file": "classic_neg.cube"},
-    {"id": "eterna", "name": "Eterna 电影", "file": "eterna.cube"},
-    {"id": "nostalgic_neg", "name": "Nostalgic Neg", "file": "nostalgic_neg.cube"},
-]
+# 内置胶片风格已全部下线（2026-12-13）：老 7 套 .cube 查表的清单也一并移走。
+# 注意 `lutcube` 模块本身保留 —— 自动调色 / 参考调色 / 点融合还在用它做 3D LUT 查表。
 
 
 def local_model_path(file_name: str) -> str:
     return os.path.join(LOCAL_MODELS_DIR, file_name)
-
-
-def lut_path(file_name: str) -> str:
-    return os.path.join(LUTS_DIR, file_name)

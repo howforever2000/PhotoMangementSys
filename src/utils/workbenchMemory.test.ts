@@ -180,10 +180,15 @@ test("枚举不在 catalog 名单内 → 丢弃；在名单内 → 保留", () =
       recipes: { film: { tune: { [lut]: "kodak_9999" } } },
     }),
   });
-  assert.deepEqual(loadWorkbenchParams("film", s).tune, {}, "旧版枚举 id 不许灌进界面");
+  assert.deepEqual(loadWorkbenchParams("film", s).tune, {}, "不存在的枚举 id 不许灌进界面");
 
+  // 2026-12-13 老滤镜下线后 `velvia` 已不在枚举里 —— 它是「丢弃」那一类。
+  // 注意：这只影响**记住的参数**；方案步骤链里的 `velvia` 会原样保留，由后端 ALIASES 映射。
   saveWorkbenchParams("film", { tune: { [lut]: "velvia" } }, s);
-  assert.equal(loadWorkbenchParams("film", s).tune[lut], "velvia");
+  assert.deepEqual(loadWorkbenchParams("film", s).tune, {}, "已下线的风格 id 应被丢弃");
+
+  saveWorkbenchParams("film", { tune: { [lut]: "nc_neg" } }, s);
+  assert.equal(loadWorkbenchParams("film", s).tune[lut], "nc_neg", "在名单内的应保留");
 });
 
 test("数字枚举（local_upscale.scale = 2/4）只认成员值", () => {

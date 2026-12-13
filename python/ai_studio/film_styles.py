@@ -1,10 +1,11 @@
-"""胶片风格注册表：内置 LUT 风格 + 参数化渲染风格（单一真相源）。
+"""胶片风格注册表（单一真相源）。
 
-分层（与「方案_参数化自适应胶片模拟」§4 / §8 对应）：
-  LUT 风格     config.LUTS 里的 7 套 .cube，**行为一个字节都不动**；
-  参数化风格   本文件的 RECIPES，纯标量参数，由 film_engine 渲染。
+只剩一套引擎：本文件的 `RECIPES`（纯标量参数，由 film_engine 参数化渲染）。
+老版的 7 套 .cube 查表风格 + kodak_2383 已于 2026-12-13 下线 —— 理由：两套引擎并存的
+唯一用途是兼容老计划，而用户明确「只要新的这六个滤镜」；继续带着它们意味着每次改
+曲线都要验两套，而 .cube 里封死的旧曲线永远得不到修复。
 
-## 新版目录（UI 只暴露这 6 套）
+## 新版目录（6 套）
 
 用户口径：「现在这套滤镜去掉，换成**自适应**风格 —— 富士 NC / CC / 柯达 Portra 400
 （人像）/ 青橙色调 / 富士 Provia 基准（自然有味道）；都要用照片本身的影调、要自然、
@@ -15,7 +16,7 @@ NC / CC 是**富士的两款经典胶片模拟**，不是一套：
   - CC = CLASSIC CHROME —— 低饱和（尤其红、绿）、暗部反差加强、冷静沉稳，纪实/街拍/建筑
   - NC = CLASSIC Neg.   —— 色彩更浓、影调硬朗、层次更深，复古「老派」感
 
-所以新版 6 套**全部走参数化引擎**（没有 .cube），并且都带：
+6 套全部走参数化引擎（没有 .cube），并且都带：
   - `skin_protect`  肤色蒙版，覆盖彩度 / 色相 / 串色 / 分色调四层；
   - `color_look`    照片越接近无色，越不硬塞颜色（场景收敛）；
   - `exp_norm`      曝光归一力度低于老口径，不替用户重新曝光。
@@ -23,28 +24,19 @@ NC / CC 是**富士的两款经典胶片模拟**，不是一套：
 命名口径：界面主名用**最易懂的中文**（富士自然 / 暖调人像 / 电影青橙 / 经典纪实 /
 复古胶片 / 日系清新），品牌型号放在 `SUBTITLES` 里当副标题，避免用户面对缩写。
 
-## 兼容纪律（老 id 一个都不能删）
+## 老 id 怎么办（别名，而不是报错）
 
-老 id 是**已落盘的产物名**（`_胶片_velvia`）与老配方 / 老计划里写死的值：
-改名会让历史产物变成「未知风格」，参数夹取会把老计划悄悄改成别的风格。
-所以老风格全部留在 RECIPES / config.LUTS 里继续可执行，只是**不再进 UI 目录**
-（`catalog()` 给它们打 `legacy: True`，前端不渲染）。
+老 id 是**已落盘的产物名**（`_胶片_velvia`）与老配方 / 老计划里写死的值。
+直接当「未知风格」报错会让用户以前做好的方案整单跑不动 —— 一个滤镜升级不该造成
+这种事。`ALIASES` 把它们映射到性格最接近的新风格上，`resolve()` 照旧返回配方。
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
-
-from . import config
+from typing import Any, Dict, List
 
 # 新版目录：UI 暴露这几套，全部参数化引擎 + 场景自适应 + 肤色保护
 NEW_STYLES: tuple[str, ...] = (
     "provia_base", "portra400", "teal_orange", "cc_chrome", "nc_neg", "jp_fresh",
-)
-
-# 老版目录：继续可执行（历史产物 / 老配方 / 老计划），但不再进 UI
-LEGACY_STYLES: tuple[str, ...] = (
-    "provia", "velvia", "astia", "classic_chrome", "classic_neg", "eterna",
-    "nostalgic_neg", "kodak_2383",
 )
 
 # 界面主名（通俗中文）+ 副标题（品牌 / 型号 / 一句话性格）
@@ -75,15 +67,6 @@ SCENES: Dict[str, Dict[str, str]] = {
     "cc_chrome": {"scene": "扫街 / 城市 / 建筑 / 纪实", "why": "低饱和（尤其红、绿）、暗部反差加强，颜色退到后面让形状和明暗说话"},
     "nc_neg": {"scene": "街拍 / 逆光 / 复古 / 日常", "why": "色彩更浓、影调硬朗、层次更深；青绿阴影配暖中调，负片味"},
     "jp_fresh": {"scene": "日常 / 人像 / 旅行 / 日系小清新", "why": "提亮拉对比、自然饱和，蓝天偏青、草木偏青绿；阴影轻抬带冷调、高光柔化有空气感"},
-    # ---- 以下为老风格，仅供兼容 ----
-    "kodak_2383": {"scene": "复古 / 怀旧 / 电影氛围", "why": "青橙分离 + 抬黑，印片质感"},
-    "velvia": {"scene": "山 / 海 / 森林 / 旅行", "why": "蓝绿爆发力最强（老版 .cube）"},
-    "classic_chrome": {"scene": "扫街 / 城市 / 建筑 / 纪实", "why": "低饱和高反差、冷静叙事（老版 .cube）"},
-    "provia": {"scene": "通用基准", "why": "中性、轻微提亮（老版 .cube）"},
-    "astia": {"scene": "柔和人像 / 阴天", "why": "低对比、奶雾黑位（老版 .cube）"},
-    "classic_neg": {"scene": "街拍 / 逆光", "why": "青绿阴影 + 暖中调，负片味（老版 .cube）"},
-    "eterna": {"scene": "电影 / 夜景", "why": "抬黑、最寡淡（老版 .cube）"},
-    "nostalgic_neg": {"scene": "怀旧 / 黄昏", "why": "全调琥珀、强光晕（老版 .cube）"},
 }
 
 # ---------------------------------------------------------------------------
@@ -263,99 +246,6 @@ RECIPES: Dict[str, Dict[str, Any]] = {
         "tone_shading": {"shadow": (2.0, 0.02), "mid": (0.0, 0.05), "high": (-6.0, -0.07)},
         "vignette": 0.10,
     },
-    # =======================================================================
-    # 老版（兼容用，不再进 UI）：前 7 套是内置 LUT 的 faithful 复刻配方，
-    # 后 1 套是原来的场景化新增。id 与产物名保持不变，resolve() 行为不变。
-    # =======================================================================
-    "provia": {
-        "name": "Provia 标准",
-        "gamma": 2.56, "knee": 0.805, "shoulder": 0.866, "fog": 0.004,
-        "crosstalk": 0.026, "ch_gamma": (1.000, 1.005, 1.015), "ch_pivot": (0.00, 0.00, 0.01),
-        "sat": 1.04, "sat_hi": 0.45, "vibrance": 0.12, "s_base": 1.30,
-        "chroma": [(0, 1.04), (60, 1.04), (120, 1.10), (180, 1.00), (240, 0.96), (300, 1.00)],
-        "hue_shift": [(15, 3), (55, 1), (90, 2), (130, 5), (205, -4), (250, -8), (290, -7), (335, -1)],
-        "hue_strength": 0.90,
-        "shadow_tint": (-0.004, 0.002, -0.003), "high_tint": (0.003, 0.001, -0.001),
-        "halation": 0.08, "grain": 0.052, "pivot": 0.16, "ev_bias": 0.04,
-    },
-    "velvia": {
-        "name": "Velvia 浓郁",
-        "gamma": 2.60, "knee": 0.800, "shoulder": 0.805, "fog": 0.002,
-        "crosstalk": 0.022, "ch_gamma": (1.000, 1.012, 1.035), "ch_pivot": (0.00, 0.00, 0.02),
-        "sat": 1.30, "sat_hi": 0.26, "vibrance": 0.00, "s_base": 1.52,
-        "chroma": [(0, 1.14), (60, 1.18), (120, 1.34), (180, 0.95), (240, 0.90), (300, 0.98)],
-        "hue_shift": [(15, 9), (55, 3), (90, 4), (130, 10), (205, -8), (250, -16), (290, -14), (335, -3)],
-        "hue_strength": 1.20,
-        "shadow_tint": (-0.005, 0.002, -0.001), "high_tint": (0.006, 0.001, -0.002),
-        "halation": 0.10, "grain": 0.062, "pivot": 0.16, "ev_bias": 0.06,
-    },
-    "astia": {
-        "name": "Astia 柔和",
-        "gamma": 2.84, "knee": 0.775, "shoulder": 0.953, "fog": 0.018,
-        "crosstalk": 0.030, "ch_gamma": (1.010, 1.000, 0.996), "ch_pivot": (0.02, 0.00, 0.00),
-        "sat": 0.90, "sat_hi": 0.52, "vibrance": 0.20, "s_base": 1.16,
-        "chroma": [(0, 1.00), (60, 1.02), (120, 1.02), (180, 0.98), (240, 0.98), (300, 1.00)],
-        "hue_shift": [(15, 3), (55, 1), (90, 2), (130, 4), (205, -5), (250, -10), (290, -10), (335, -3)],
-        "hue_strength": 0.80,
-        "shadow_tint": (-0.003, 0.001, -0.003), "high_tint": (0.003, 0.002, 0.002),
-        "halation": 0.14, "grain": 0.042, "pivot": 0.16, "ev_bias": 0.02,
-    },
-    "classic_chrome": {
-        "name": "Classic Chrome",
-        "gamma": 2.52, "knee": 0.810, "shoulder": 0.854, "fog": 0.005,
-        "crosstalk": 0.036, "ch_gamma": (0.950, 1.000, 1.060), "ch_pivot": (0.00, 0.00, 0.01),
-        "sat": 0.88, "sat_hi": 0.58, "vibrance": 0.22, "s_base": 1.34,
-        "chroma": [(0, 1.00), (60, 0.94), (120, 0.86), (180, 0.78), (240, 0.74), (300, 0.82)],
-        "hue_shift": [(15, 8), (55, -5), (90, -2), (130, 7), (205, -7), (250, -14), (290, -15), (335, -4)],
-        "hue_strength": 1.20,
-        "shadow_tint": (-0.008, 0.002, 0.005), "high_tint": (0.015, 0.009, -0.009),
-        "halation": 0.06, "grain": 0.055, "pivot": 0.16, "ev_bias": 0.04,
-    },
-    "classic_neg": {
-        "name": "Classic Negative",
-        "gamma": 2.80, "knee": 0.785, "shoulder": 0.903, "fog": 0.026,
-        "crosstalk": 0.046, "ch_gamma": (1.025, 1.012, 0.960), "ch_pivot": (0.04, -0.01, -0.05),
-        "sat": 0.78, "sat_hi": 0.40, "vibrance": 0.18, "s_base": 1.18,
-        "chroma": [(0, 0.90), (60, 0.88), (120, 0.94), (180, 0.82), (240, 0.76), (300, 0.86)],
-        "hue_shift": [(15, 10), (55, -4), (90, -6), (130, 16), (205, -6), (250, -7), (290, -8), (335, 3)],
-        "hue_strength": 1.15,
-        "shadow_tint": (-0.018, 0.009, -0.006), "high_tint": (0.015, -0.002, -0.009),
-        "halation": 0.15, "grain": 0.056, "pivot": 0.16, "ev_bias": 0.0,
-    },
-    "eterna": {
-        "name": "Eterna 电影",
-        "gamma": 2.88, "knee": 0.765, "shoulder": 0.98, "fog": 0.042,
-        "crosstalk": 0.044, "ch_gamma": (1.012, 1.000, 0.975), "ch_pivot": (0.03, 0.00, -0.03),
-        "sat": 0.70, "sat_hi": 0.58, "vibrance": 0.06, "s_base": 1.12,
-        "chroma": [(0, 1.00), (60, 0.94), (120, 0.86), (180, 0.82), (240, 0.74), (300, 0.86)],
-        "hue_shift": [(15, 4), (55, 2), (90, 3), (130, 5), (205, -8), (250, -16), (290, -18), (335, -6)],
-        "hue_strength": 1.10,
-        "shadow_tint": (-0.005, 0.005, 0.003), "high_tint": (0.007, 0.002, -0.004),
-        "halation": 0.13, "grain": 0.050, "pivot": 0.16, "ev_bias": 0.0,
-    },
-    "nostalgic_neg": {
-        "name": "Nostalgic Neg",
-        "gamma": 2.64, "knee": 0.795, "shoulder": 0.903, "fog": 0.018,
-        "crosstalk": 0.038, "ch_gamma": (1.035, 1.000, 0.960), "ch_pivot": (0.06, -0.01, -0.05),
-        "sat": 0.96, "sat_hi": 0.45, "vibrance": 0.12, "s_base": 1.28,
-        "chroma": [(0, 1.06), (60, 1.00), (120, 0.94), (180, 0.84), (240, 0.80), (300, 0.88)],
-        "hue_shift": [(15, 14), (55, -1), (90, -2), (130, 4), (205, -6), (250, -13), (290, -17), (335, 0)],
-        "hue_strength": 1.20,
-        "shadow_tint": (0.008, -0.001, -0.011), "high_tint": (0.018, -0.002, -0.026),
-        "halation": 0.17, "grain": 0.060, "pivot": 0.16, "ev_bias": 0.0,
-    },
-    # ---------------- 老版场景化新增（没有同名 LUT；保留供老计划/老产物兼容）
-    "kodak_2383": {
-        "name": "Kodak 2383（电影）",
-        "gamma": 2.58, "knee": 0.800, "shoulder": 0.78, "fog": 0.018,
-        "crosstalk": 0.052, "ch_gamma": (1.020, 1.000, 0.960), "ch_pivot": (0.03, 0.00, -0.03),
-        "sat": 0.84, "sat_hi": 0.50, "vibrance": 0.10, "s_base": 1.34,
-        "chroma": [(0, 1.04), (60, 1.00), (120, 0.90), (180, 0.88), (240, 0.86), (300, 0.94)],
-        "hue_shift": [(15, 6), (60, -2), (90, 2), (130, 4), (205, -6), (250, -9), (290, -7), (335, 0)],
-        "hue_strength": 0.90,
-        "shadow_tint": (-0.018, 0.018, 0.034), "high_tint": (0.048, 0.012, -0.034),
-        "halation": 0.22, "grain": 0.052, "pivot": 0.16, "ev_bias": 0.0,
-    },
 }
 
 # L2 后调层（「滤镜 + 后调」的后调）：在风格渲染结果上叠的分色调 / 降饱和 / 对比 / 抬黑
@@ -378,55 +268,62 @@ GRADES: Dict[str, Dict[str, Any]] = {
 }
 
 
-def lut_entry(style_id: str) -> Optional[dict]:
-    return next((l for l in config.LUTS if l["id"] == style_id), None)
-
-
-def has_lut(style_id: str) -> bool:
-    return lut_entry(style_id) is not None
+# 老 id → 新 id 的别名表（老滤镜下线后的兼容层）。
+#
+# 为什么需要它：老 id 是**已落盘的产物名**（`_胶片_velvia`）与老配方 / 老计划里
+# 写死的值。直接把它们当「未知风格」报错，会让用户以前做好的方案整单跑不动 ——
+# 一个滤镜升级不该造成这种事。所以映射到性格最接近的新风格上，渲染照旧出片。
+#
+# 映射依据是各自 SCENES 里写的性格，不是随手配：
+#   provia      中性基准             → provia_base 富士自然
+#   velvia      蓝绿爆发、高饱和     → teal_orange 电影青橙（饱和最高的一套）
+#   astia       低对比、柔和人像     → jp_fresh 日系清新（最柔最透）
+#   classic_chrome 低饱和高反差纪实 → cc_chrome 经典纪实（同一卷）
+#   classic_neg 色彩浓、层次深      → nc_neg 复古胶片（同一卷）
+#   eterna      抬黑、最寡淡电影感   → teal_orange 电影青橙
+#   nostalgic_neg 全调琥珀、怀旧      → portra400 暖调人像（暖调最接近）
+#   kodak_2383  青橙分离 + 抬黑印片  → portra400 暖调人像
+ALIASES: Dict[str, str] = {
+    "provia": "provia_base",
+    "velvia": "teal_orange",
+    "astia": "jp_fresh",
+    "classic_chrome": "cc_chrome",
+    "classic_neg": "nc_neg",
+    "eterna": "teal_orange",
+    "nostalgic_neg": "portra400",
+    "kodak_2383": "portra400",
+}
 
 
 def known(style_id: str) -> bool:
-    return style_id in RECIPES
+    return style_id in RECIPES or style_id in ALIASES
 
 
 def resolve(style_id: str, engine: str = "auto") -> tuple[str, dict]:
     """把 (风格 id, 引擎) 解析成 (实际引擎, 配方)。
 
-    规则：
-      - auto：有 LUT 走 lut（**老行为优先**），没有 LUT 才走 film；
-      - lut ：必须真有 .cube，否则明确报错（不悄悄换引擎）；
-      - film：必须有配方（全部都有），老 id 显式走 film = 用户主动选参数化版。
+    老滤镜下线后只剩一个引擎，但函数签名保留 `engine`：老计划里可能写着
+    `engine=lut`，那不能直接报错（会让整单跑不动），统一走 film 就行 ——
+    能渲染的只有参数化引擎，静默降级比报错克制。
 
-    空 id 的默认值从 `provia` 改成 `provia_base`：新计划不再默认落到老 .cube 上，
-    显式写了老 id 的老计划 / 老配方 / 老产物不受影响。
+    老 id 走 `ALIASES` 映射到性格最接近的新风格；完全不认识的 id 才报错。
     """
     sid = (style_id or "provia_base").strip() or "provia_base"
-    if not known(sid):
-        raise ValueError(f"未知的胶片风格: {sid}")
-    eng = (engine or "auto").strip().lower() or "auto"
-    if eng == "auto":
-        eng = "lut" if has_lut(sid) else "film"
-    if eng == "lut":
-        if not has_lut(sid):
-            raise ValueError(
-                f"「{RECIPES[sid]['name']}」没有对应的 .cube，只能用参数化引擎（engine=film）"
-            )
-        return "lut", RECIPES[sid]
-    if eng == "film":
-        return "film", RECIPES[sid]
-    raise ValueError(f"未知的引擎: {engine}（可选 auto / lut / film）")
+    sid = ALIASES.get(sid, sid)
+    if sid not in RECIPES:
+        raise ValueError(f"未知的胶片风格: {style_id}")
+    return "film", RECIPES[sid]
 
 
 def catalog() -> List[dict]:
-    """给 /local/models 的风格清单。
+    """给 /local/models 的风格清单：只剩新版 6 套参数化风格。
 
-    顺序：**新版 6 套在前**（UI 只渲染 `legacy: false` 的），老版 7 套 LUT + 2383 在后
-    并打上 `legacy: True`。老条目继续返回，是为了让「老计划为什么还能跑」可查，
-    以及前端在收到老 id 时能回落而不是显示空白。
+    老 7 套 .cube + 2383 已下线：`config.LUTS` 与老 `RECIPES` 已删，`.cube` 文件也已
+    移出仓库。老 id 不再出现在清单里，但 `resolve()` 仍能通过 `ALIASES` 认识它们，
+    所以老计划 / 老产物能照常出片（只是风格落在性格最接近的新一套上）。
 
-    新版条目多带一个 `subtitle`：界面主名（`name`）是最易懂的中文，品牌 / 型号放在
-    副标题里，用户不需要认识 Provia / Portra / CLASSIC CHROME 这些缩写。
+    仍保留 `legacy` / `hasLut` / `file` 字段：前端与产物命名逻辑在吃，删字段会连带
+    改动一片调用方，而这些字段本身无歧义（恒为 False / ""）。
     """
     out: List[dict] = []
     for sid in NEW_STYLES:
@@ -444,41 +341,6 @@ def catalog() -> List[dict]:
                 "why": SCENES.get(sid, {}).get("why", ""),
                 "new": True,
                 "legacy": False,
-            }
-        )
-    for lut in config.LUTS:
-        sid = lut["id"]
-        out.append(
-            {
-                "id": sid,
-                "name": lut["name"],
-                "file": lut["file"],
-                "exists": True,
-                "engine": "lut",
-                "hasLut": True,
-                "film": sid in RECIPES,
-                "scene": SCENES.get(sid, {}).get("scene", ""),
-                "why": SCENES.get(sid, {}).get("why", ""),
-                "new": False,
-                "legacy": True,
-            }
-        )
-    for sid in LEGACY_STYLES:
-        if has_lut(sid):
-            continue
-        out.append(
-            {
-                "id": sid,
-                "name": RECIPES[sid]["name"],
-                "file": "",
-                "exists": True,
-                "engine": "film",
-                "hasLut": False,
-                "film": True,
-                "scene": SCENES.get(sid, {}).get("scene", ""),
-                "why": SCENES.get(sid, {}).get("why", ""),
-                "new": False,
-                "legacy": True,
             }
         )
     return out

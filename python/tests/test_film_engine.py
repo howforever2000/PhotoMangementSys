@@ -35,63 +35,80 @@ def synth() -> np.ndarray:
 
 
 class TestStyleCatalog(unittest.TestCase):
-    def test_old_ids_keep_lut_engine(self):
-        for sid in ("provia", "velvia", "classic_chrome", "classic_neg", "eterna"):
-            eng, _ = film_styles.resolve(sid, "auto")
-            self.assertEqual(eng, "lut", f"{sid} 默认引擎必须仍是 lut（老行为逐位不变）")
+    """风格目录与 resolve 契约（2026-12-13 老滤镜下线后的口径）。
 
-    def test_new_ids_are_film_only(self):
-        for sid in film_styles.NEW_STYLES:
-            self.assertFalse(film_styles.has_lut(sid), f"{sid} 不该有 .cube")
-            eng, recipe = film_styles.resolve(sid, "auto")
+    背景：老 7 套 .cube + kodak_2383 已下线，只剩 6 套参数化风格。但老 id 是**已落盘的
+    产物名**与老计划里写死的值，直接报错会让用户以前的方案整单跑不动，所以用 ALIASES
+    映射到性格最接近的新风格。下面这组测试锁的就是这两件事：目录不含老的，
+    但老的仍能出片。
+    """
+
+    def test_catalog_has_only_six_new_styles(self):
+        cat = film_styles.catalog()
+        self.assertEqual([c["id"] for c in cat], list(film_styles.NEW_STYLES))
+        self.assertTrue(all(c["new"] and not c["legacy"] for c in cat))
+        self.assertTrue(all(c["engine"] == "film" for c in cat))
+        self.assertTrue(all(not c["hasLut"] for c in cat))
+
+    def test_recipes_has_no_legacy_left(self):
+        self.assertEqual(set(film_styles.RECIPES), set(film_styles.NEW_STYLES))
+        for sid in ("provia", "velvia", "astia", "classic_chrome", "classic_neg",
+                    "eterna", "nostalgic_neg", "kodak_2383"):
+            self.assertNotIn(sid, film_styles.RECIPES, f"老风格 {sid} 应已下线")
+
+    def test_legacy_ids_resolve_via_alias(self):
+        """老 id 一个都不能报错：必须映射到存在的新风格上。"""
+        for old, new in film_styles.ALIASES.items():
+            eng, recipe = film_styles.resolve(old, "auto")
+            self.assertEqual(eng, "film", f"{old} 应走参数化引擎")
+            self.assertIs(recipe, film_styles.RECIPES[new], f"{old} 应映射到 {new}")
+        self.assertEqual(len(film_styles.ALIASES), 8, "8 个老 id 都要有归属")
+
+    def test_old_plan_engine_lut_degrades_silently(self):
+        """老计划写着 engine=lut 不能报错 —— 能渲染的只有参数化引擎，静默降级。"""
+        for eng_in in ("lut", "auto", "film", ""):
+            eng, recipe = film_styles.resolve("velvia", eng_in)
             self.assertEqual(eng, "film")
             self.assertIn("gamma", recipe)
 
+    def test_unknown_id_still_raises(self):
+        with self.assertRaises(ValueError):
+            film_styles.resolve("no_such_style", "auto")
+
     def test_new_ids_all_declare_adaptive_keys(self):
-        """新版 5 套必须同时声明肤色保护 / 场景收敛 / 曝光归一力度 —— 少了就是「不自适应」。"""
+        """6 套必须同时声明肤色保护 / 场景收敛 / 曝光归一力度 —— 少了就是「不自适应」。"""
         for sid in film_styles.NEW_STYLES:
             r = film_styles.RECIPES[sid]
             self.assertGreater(r.get("skin_protect", 0.0), 0.3, f"{sid} 缺肤色保护")
             self.assertGreater(r.get("color_look", 0.0), 0.0, f"{sid} 缺场景收敛")
             self.assertLess(r.get("exp_norm", 0.8), 0.8, f"{sid} 曝光归一不该用老口径")
 
-    def test_legacy_ids_still_executable(self):
-        """老 id 一个都不能删：历史产物名与老配方里写死了它们。"""
-        for sid in film_styles.LEGACY_STYLES:
-            self.assertIn(sid, film_styles.RECIPES, f"老风格 {sid} 的配方被删了")
-            eng, _ = film_styles.resolve(sid, "auto")
-            self.assertIn(eng, ("lut", "film"))
-
-    def test_lut_engine_on_new_style_raises(self):
-        with self.assertRaises(ValueError):
-            film_styles.resolve("provia_base", "lut")
-
     def test_default_style_is_new_baseline(self):
         eng, recipe = film_styles.resolve("", "auto")
         self.assertEqual(eng, "film")
         self.assertEqual(recipe["name"], film_styles.RECIPES["provia_base"]["name"])
 
-    def test_catalog_new_first_legacy_flagged(self):
-        cat = film_styles.catalog()
-        ids = [c["id"] for c in cat]
-        n = len(film_styles.NEW_STYLES)
-        self.assertEqual(ids[:n], list(film_styles.NEW_STYLES))
-        self.assertTrue(all(c["new"] and not c["legacy"] for c in cat[:n]))
-        self.assertTrue(all(c["legacy"] for c in cat[n:]))
-        self.assertIn("kodak_2383", ids, "老版 2383 必须仍在清单里（兼容）")
-        self.assertTrue(all(c["hasLut"] for c in cat if c["engine"] == "lut"))
+    def test_no_cube_files_shipped(self):
+        """.cube 数据已移出仓库；只剩 NOTICE.txt（第三方归属声明，必须保留）。"""
+        d = os.path.join(os.path.dirname(config.__file__), "luts")
+        if not os.path.isdir(d):
+            self.skipTest("luts 目录不存在")
+        names = os.listdir(d)
+        self.assertFalse([n for n in names if n.endswith(".cube")], "不应再分发 .cube")
+        self.assertIn("NOTICE.txt", names, "第三方 LUT 归属声明必须保留")
 
 
 class TestLutPathUnchanged(unittest.TestCase):
-    def test_lut_branch_matches_apply_cube(self):
-        rgb = synth()
-        out, meta = film_render.apply(
-            rgb, {"lut": "provia", "engine": "lut", "strength": 1.0},
-            lut_file_path=config.lut_path("provia.cube"),
-        )
-        ref = lutcube.apply_cube(rgb, config.lut_path("provia.cube"), strength=1.0)
-        self.assertEqual(meta["engine"], "lut")
-        self.assertTrue(np.array_equal(out, ref))
+    """原「engine=lut 与 apply_cube 逐位一致」契约已随 LUT 路径一起下线（2026-12-13）。
+
+    `lutcube.apply_cube` 本体保留 —— 自动调色 / 参考调色 / 点融合还在用它，
+    但胶片模拟不再走它，所以这里不再有「两条路逐位对齐」可测。
+    """
+
+    def test_lutcube_still_available_for_other_tools(self):
+        self.assertTrue(hasattr(lutcube, "apply_cube"))
+        self.assertTrue(hasattr(lutcube, "apply_grain"))
+        self.assertTrue(hasattr(lutcube, "apply_vignette"))
 
 
 class TestFilmOutput(unittest.TestCase):

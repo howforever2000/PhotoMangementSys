@@ -218,9 +218,10 @@ const RANGE_MAX_RAW = 1;
  * 单一真相源：步骤链与单步微调共用这一份；id 与 `python/ai_studio/film_styles.NEW_STYLES` 对齐。
  * `local_film.lut` 在 `op_catalog.json` 里只有 id 枚举、没有中文标签，标签只在前端。
  *
- * 只列**新版 6 套自适应风格**：老 .cube 风格（provia / velvia / astia / classic_chrome /
- * classic_neg / eterna / nostalgic_neg / kodak_2383）仍留在 catalog 的 `values` 里，
- * 保证老计划 / 老配方 / 历史产物继续可执行，但不再出现在下拉里。
+ * 只列这 6 套参数化风格。老 .cube 风格（provia / velvia / astia / classic_chrome /
+ * classic_neg / eterna / nostalgic_neg / kodak_2383）已从 catalog 的 `values` 里下线，
+ * 后端用 `film_styles.ALIASES` 把它们映射到性格最接近的新风格，所以老计划仍能出片；
+ * 前端这边只需要把「下拉里没有的旧 id」原样留住、不篡改用户存的参数（见下方枚举分支）。
  *
  * 命名口径：主名用**最易懂的中文**，品牌 / 型号放 `sub`（副标题）。用户不需要认识
  * Provia / Portra / CLASSIC CHROME 这些缩写 —— 看到「自然 / 人像 / 青橙 / 纪实 / 复古」就能选。
@@ -319,11 +320,13 @@ export function paramViews(step: WbChainStep): ChainParamView[] {
     if (p.type === "enum") {
       const opts = enumOptions(step.op, key);
       const raw = String(step.params[key] ?? p.default);
-      // 老链条里可能还带着已下架的风格 id（例如 `velvia`）：options 里没有它时
-      // 补一个「旧版」占位，否则 <select> 会显示成空白，用户以为参数丢了。
+      // 老链条里可能还带着已下线的风格 id（例如 `velvia`，它会由后端 ALIASES 映射到新风格）：
+      // options 里没有它时补一个占位，否则 <select> 会显示成空白，用户以为参数丢了。
+      // 这里**故意不自动改写**成映射后的新 id —— 一保存就把用户原本选的风格永久换掉，
+      // 而映射关系属于后端策略（以后可能调整），前端不应把它固化进用户的方案。
       const options =
         opts.length && !opts.some((o) => o.value === raw)
-          ? [{ value: raw, label: `${raw}（旧版）` }, ...opts]
+          ? [{ value: raw, label: `${raw}（旧版，自动映射）` }, ...opts]
           : opts;
       return {
         key,

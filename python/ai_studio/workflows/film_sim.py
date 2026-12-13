@@ -58,32 +58,22 @@ def run(req, progress, cancel) -> dict:
     vignette = _num(opts, "vignette", 0.0)
     halation = _num(opts, "halation", 1.0)
 
-    lut_path = None
-    if engine == "lut":
-        entry = film_styles.lut_entry(style_id)
-        if entry is None:
-            raise ValueError(f"未知的胶片风格: {style_id}")
-        lut_path = config.lut_path(entry["file"])
-        if not os.path.isfile(lut_path):
-            raise FileNotFoundError(f"内置 LUT 缺失: {entry['file']}")
-
     # 老 id 显式走 film 时另起后缀：否则会和同一风格的历史 LUT 产物同名互相覆盖
-    name_base = f"{style_id}_film" if (engine == "film" and film_styles.has_lut(style_id)) else style_id
+    name_base = style_id
 
     # 颗粒的种子用**照片下标**而不是完成顺序：并行后同一个文件多次运行应得到
     # 同一张颗粒图（可复现），而 seed=i 的语义与旧串行版逐位一致。
     def process(index: int, p: str) -> Outcome:
         img = read_image(p)
         arr = np.asarray(img, dtype=np.uint8)
-        stats = film_render.film_engine.analyze(arr) if engine == "film" else None
+        stats = None
         out, _meta = film_render.apply(
             arr,
             {
-                "style": style_id, "engine": engine, "strength": strength, "look": look,
+                "style": style_id, "strength": strength, "look": look,
                 "grade": grade, "grade_strength": grade_strength, "anchor": anchor,
                 "grain": grain, "vignette": vignette, "halation": halation,
             },
-            lut_file_path=lut_path,
             seed=index,
             stats=stats,
         )

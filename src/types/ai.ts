@@ -183,8 +183,8 @@ export interface LocalLutEntry {
   /** 本次新增（没有对应 .cube） */
   new?: boolean;
   /**
-   * 已下架的老风格：后端仍然认（历史产物名 / 老配方写死了这些 id），
-   * 但界面不再渲染。`film_styles.catalog()` 给老 .cube 与 kodak_2383 打上这个标记。
+   * 老滤镜已全部下线（2026-12-13），字段保留但恒为 false：
+   * 删字段会连带改动一片读它的调用方，而这个字段本身无歧义。
    */
   legacy?: boolean;
 }
@@ -193,5 +193,4 @@ export interface LocalModelsStatus {
   models: LocalModelEntry[];
   luts: LocalLutEntry[];
   modelsDir: string;
-  lutsDir: string;
 }

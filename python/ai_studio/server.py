@@ -121,17 +121,11 @@ def local_models() -> dict:
                 "sizeBytes": os.path.getsize(p) if exists else 0,
             }
         )
-    luts = []
-    for item in film_styles.catalog():
-        # 老 7 套的 exists 仍按 .cube 实际存在与否；新增风格没有 .cube，恒为「可用」
-        if item["file"]:
-            item["exists"] = os.path.isfile(config.lut_path(item["file"]))
-        luts.append(item)
+    luts = film_styles.catalog()
     return {
         "models": models,
         "luts": luts,
         "modelsDir": config.LOCAL_MODELS_DIR,
-        "lutsDir": config.LUTS_DIR,
     }
 
 

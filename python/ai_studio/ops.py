@@ -169,23 +169,13 @@ def op_local_film(
     避免「预览一个样、出片另一个样」。
     """
     style_id = str(params.get("style") or params.get("lut") or "provia_base")
-    engine, _recipe = film_styles.resolve(style_id, str(params.get("engine") or "auto"))
-
-    lut_path = None
-    if engine == "lut":
-        entry = film_styles.lut_entry(style_id)
-        if entry is None:
-            raise ValueError(f"未知的胶片风格: {style_id}")
-        lut_path = config.lut_path(entry["file"])
-        if not os.path.isfile(lut_path):
-            raise FileNotFoundError(f"内置 LUT 缺失: {entry['file']}")
+    _engine, _recipe = film_styles.resolve(style_id, str(params.get("engine") or "auto"))
 
     arr = np.asarray(img.convert("RGB"), dtype=np.uint8)
     out, _meta = film_render.apply(
         arr,
         {
             "style": style_id,
-            "engine": engine,
             "strength": _clamp01(params.get("strength", 1.0), 1.0),
             "look": float(params.get("look", 1.0) or 1.0),
             "grade": str(params.get("grade") or ""),
@@ -195,7 +185,6 @@ def op_local_film(
             "vignette": _clamp01(params.get("vignette", 0.0), 0.0),
             "halation": _clamp_mul(params.get("halation", 1.0), 1.0),
         },
-        lut_file_path=lut_path,
         seed=0,
     )
     return Image.fromarray(out)
@@ -290,9 +279,6 @@ def local_op_ready(op: str) -> bool:
     if spec is None or spec.get("backend") != "local":
         return True
     req = spec.get("requires") or {}
-    if req.get("luts"):
-        if not any(os.path.isfile(config.lut_path(lut["file"])) for lut in config.LUTS):
-            return False
     for model_id in req.get("models") or []:
         ready = _MODEL_READY.get(model_id)
         if ready is not None and not ready():

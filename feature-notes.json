@@ -10924,7 +10924,61 @@
       ],
       "created_at": "2026-12-13T18:31:48+08:00",
       "updated_at": "2026-12-13T18:31:48+08:00"
+    },
+    {
+      "id": "FEAT-262",
+      "name": "老 8 套 .cube 滤镜彻底下线 + 老 id 别名兼容（只留 6 套参数化风格）",
+      "module": "python/ai_studio/{film_styles,film_render,config,ops,server}.py、python/ai_studio/workflows/film_sim.py、python/ai_studio/op_catalog.json、python/ai_studio/luts/、python/ai-studio.spec、python/tests/test_film_engine.py、src/utils/workbenchPlan.ts、src/types/ai.ts、src/utils/workbenchMemory.test.ts",
+      "status": "done",
+      "date": "2026-12-13",
+      "purpose": "用户口径：「去掉老的滤镜，现在只要新的这六个滤镜」。此前老 8 套（7 套 .cube + kodak_2383）虽然已不在前端下拉里，但仍留在后端做兼容 —— 两套引擎并存的代价是每次改曲线都要验两遍，而 .cube 里封死的旧曲线永远得不到修复（FEAT-261 的高光层次修复就只作用在参数化引擎上）。",
+      "implementation": {
+        "删掉的东西": "film_styles.RECIPES 的 8 套老配方 + LEGACY_STYLES + 老 SCENES 标签；config.LUTS / lut_path / LUTS_DIR；lut_entry / has_lut；resolve 的 engine=lut 分支；film_render.lut_array 与 apply 的 lut 分支及 lut_file_path 参数；7 个 .cube（5.47MB）。",
+        "老 id 别名兼容（关键）": "老 id 是**已落盘的产物名**（_胶片_velvia）与老计划里写死的值，直接当未知风格报错会让用户以前的方案整单跑不动。新增 ALIASES 把 8 个老 id 映射到性格最接近的新风格（provia→provia_base、velvia→teal_orange、astia→jp_fresh、classic_chrome→cc_chrome、classic_neg→nc_neg、eterna→teal_orange、nostalgic_neg→portra400、kodak_2383→portra400）。老计划里写着 engine=lut 也不报错，静默降级到参数化引擎。",
+        "会弄没工具的那个坑": "`local_film` 在 op_catalog 里带 `requires: {luts: true}`，ops.py 用它判断本机组件是否可用，判据是「config.LUTS 里至少有一个 .cube 文件存在」。.cube 全删后这个判据恒假，**整个胶片模拟会从工坊消失**。必须先摘掉 requires.luts（现在 requires 键已整体移除）。",
+        "NOTICE.txt 没有删": "那批 LUT 是 CC BY-NC-SA 4.0。虽然 .cube 文件已不再分发，但现有 6 套参数化风格在调校时参考过它们的观感，撤回归属声明有许可风险。只在 NOTICE 末尾追加一段准确说明，并让 ai-studio.spec 继续把它打包进去。",
+        "lutcube 模块保留": "`lutcube.apply_cube` 仍被自动调色 / 参考调色 / 点融合 / LUT 导出使用，删了会连带崩一片。只删胶片专用的接线。",
+        "前端": "下拉本来就只有 6 套；这次只把「（旧版）」占位标签改成「（旧版，自动映射）」并补注释说明**故意不自动改写**成新 id —— 映射关系属于后端策略，前端固化进用户方案后以后调不了。src/types/ai.ts 去掉已无意义的 lutsDir 字段。"
+      },
+      "highlights": [
+        "安装包少 5.47MB（7 个 .cube），op_catalog 的 lut 枚举 14 → 6。",
+        "老 id 8 个全部有归属，老计划照常出片（冒烟：velvia + engine=lut → film / 电影青橙）。",
+        "未知 id 仍明确报错，不会悄悄换成默认风格。",
+        "删除后 437 条 Python 测试通过（10 条失败为既有的 eye_crop / ov_runtime 环境问题，与改动前同批）；前端 489 条全绿；vue-tsc 无错误。"
+      ],
+      "tests": [
+        "test_catalog_has_only_six_new_styles / test_recipes_has_no_legacy_left —— 目录与配方只剩 6 套。",
+        "test_legacy_ids_resolve_via_alias —— 8 个老 id 都映射到存在的新风格。",
+        "test_old_plan_engine_lut_degrades_silently —— engine=lut 静默降级，不报错。",
+        "test_unknown_id_still_raises —— 未知 id 仍报错，防止「兜底兜成默认风格」。",
+        "test_no_cube_files_shipped —— 不再分发 .cube，但 NOTICE.txt 必须留着。",
+        "test_lutcube_still_available_for_other_tools —— 自动调色/点融合依赖的 apply_cube 没被误删。",
+        "workbenchMemory.test.ts 更新：已下线风格 id 从「记住的参数」里丢弃（方案链里仍原样保留）。"
+      ],
+      "keywords": [
+        "老滤镜下线",
+        "删除 .cube",
+        "只留 6 套",
+        "ALIASES",
+        "老 id 别名",
+        "engine=lut 降级",
+        "requires.luts 坑",
+        "NOTICE 保留",
+        "LEGACY_STYLES",
+        "lutcube 保留",
+        "FEAT-262"
+      ],
+      "related_files": [
+        "python/ai_studio/film_styles.py",
+        "python/ai_studio/film_render.py",
+        "python/ai_studio/op_catalog.json",
+        "python/ai_studio/luts/NOTICE.txt",
+        "python/tests/test_film_engine.py",
+        "src/utils/workbenchPlan.ts"
+      ],
+      "created_at": "2026-12-13T18:37:15+08:00",
+      "updated_at": "2026-12-13T18:37:15+08:00"
     }
   ],
-  "updated": "12/13/2026 18:31:48"
+  "updated": "12/13/2026 18:37:15"
 }

@@ -5,7 +5,7 @@
  * 面板怎么用（每个工具有滑条的面板只加三行）
  * ──────────────────────────────────────────────────────────────────────────
  *   const { params, resetToDefault } = useRememberedParams("film_sim", {
- *     lut: "provia", strength: 100, look: 100, grade: "", gradeStrength: 100,
+ *     lut: "provia_base", strength: 100, look: 100, grade: "", gradeStrength: 100,
  *     grain: 0, vignette: 0,
  *   }, { clamp: { strength: [0, 100], look: [60, 140] } });
  *   const strength = toRef(params, "strength");

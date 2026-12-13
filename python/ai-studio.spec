@@ -17,9 +17,11 @@
 #   而是**整个 ai-server.exe 在 import 阶段就崩**，云端工具也一起不可用。
 #   发布版要做到「下载即用」，这两个包必须随包分发。
 #
-# 为什么把 ai_studio/luts 作为 datas 打包：
-#   `config.LUTS_DIR` 指向包目录下的 luts/；单文件模式下代码在 PYZ、资产解包到
-#   sys._MEIPASS，datas 的落位目标与 config.py 的 _MEIPASS 兜底路径严格对齐。
+# 为什么仍把 ai_studio/luts 作为 datas 打包：
+#   里面只剩 NOTICE.txt（第三方 LUT 的 CC-BY-NC-SA 归属声明）。
+#   .cube 数据已于 2026-12-13 全部移除（胶片模拟改为纯参数化引擎），
+#   但归属声明继续随分发保留 —— 现有 6 套参数化风格在调校时参考过那批 LUT 的观感，
+#   为稳妥起见不因「文件已删」而撤销声明。删掉这个 datas 会让声明包不进去。
 #
 # FEAT-168：hiddenimports 与两份 JSON 清单由 op_catalog.json 生成，不再手抄模块名。
 # 新增算子 / 工具只改那一份 JSON，打包不会静默漏模块（既有坑见 local-enhance.md §7）。
@@ -52,7 +54,7 @@ a = Analysis(
     pathex=['.'],
     binaries=[],
     datas=[
-        # 内置胶片 LUT（含 NOTICE.txt：CC-BY-NC-SA 要求随分发保留归属）
+        # 只剩 NOTICE.txt（第三方 LUT 归属声明）；.cube 已移除但声明必须继续随包
         ('ai_studio/luts', 'ai_studio/luts'),
         # 唯一真相源清单：运行时由 catalog.py / recipecatalog.py 读取，
         # 必须随包分发（漏一份 → 启动或首次使用该工具时 FileNotFoundError）

@@ -76,15 +76,7 @@
       "teal_orange",
       "cc_chrome",
       "nc_neg",
-      "jp_fresh",
-      "provia",
-      "velvia",
-      "astia",
-      "classic_chrome",
-      "classic_neg",
-      "eterna",
-      "nostalgic_neg",
-      "kodak_2383"
+      "jp_fresh"
      ],
      "default": "provia_base",
      "label": "风格"
@@ -93,7 +85,6 @@
      "type": "enum",
      "values": [
       "auto",
-      "lut",
       "film"
      ],
      "default": "auto",
@@ -174,9 +165,6 @@
      "label": "暗角",
      "hidden": true
     }
-   },
-   "requires": {
-    "luts": true
    },
    "requiresBefore": [
     "auto_grade"

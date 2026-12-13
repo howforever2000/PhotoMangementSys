@@ -21,3 +21,8 @@ Fujifilm Camera Profiles — 3D LUT (.cube)
   nostalgic_neg.cube    — Fujifilm Nostalgic Neg.
 
 说明：以上为 sRGB 输入的 Adobe .cube 3D LUT（red 变化最快，轴序 [b,g,r]）。
+
+--- 2026-12-13 更新 ---
+本目录下的 .cube 文件已全部移除（胶片模拟改为纯参数化引擎，不再分发任何 LUT 数据）。
+本 NOTICE 保留：现有 6 套参数化风格在调校过程中曾参考上述 LUT 的观感，为稳妥起见继续
+随分发保留归属与许可声明，不以「文件已删除」为由撤销。
