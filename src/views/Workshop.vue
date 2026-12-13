@@ -48,6 +48,7 @@ import LocalBeautyTool from "../components/workshop/ai/LocalBeautyTool.vue";
 import LocalReshapeTool from "../components/workshop/ai/LocalReshapeTool.vue";
 import OcrTool from "../components/workshop/ai/OcrTool.vue";
 import FrameTool from "../components/workshop/FrameTool.vue";
+import CollageTool from "../components/workshop/CollageTool.vue";
 import OriginTag from "../components/workshop/ai/OriginTag.vue";
 import { pickPhotos } from "../composables/useOpenDialog";
 import {
@@ -122,6 +123,7 @@ const TOOL_COMPONENTS: Record<string, unknown> = {
   film_sim: FilmSimTool,
   ocr: OcrTool,
   frame: FrameTool,
+  collage: CollageTool,
   color_transfer: ColorTransferTool,
   restore: RestoreTool,
   auto_grade: AutoGradeTool,

@@ -27,6 +27,15 @@ def _photo_indices(doc: dict) -> list[int]:
 
 
 def run(req, progress, cancel) -> dict:
+    return _run(req, progress, cancel)
+
+
+def run_collage(req, progress, cancel) -> dict:
+    """拼图（FEAT-264）：同一套流程，只把拼贴成品的名字换成「拼图」。"""
+    return _run(req, progress, cancel, collage_name="拼图")
+
+
+def _run(req, progress, cancel, collage_name: str | None = None) -> dict:
     out_dir = (req.outputDir or "").strip()
     if not out_dir:
         raise ValueError("未指定输出目录")
@@ -66,7 +75,9 @@ def run(req, progress, cancel) -> dict:
         progress(20, "渲染拼贴", f"{len(pairs)} 张")
         img = frame_render.render(doc, pairs, extra_tokens)
         stem = stem_of(req.paths[0]) if len(req.paths) == 1 else "拼贴"
-        outputs.append(save_image(img, out_dir, f"{stem}_边框", ".jpg", quality=94))
+        outputs.append(
+            save_image(img, out_dir, collage_name or f"{stem}_边框", ".jpg", quality=94)
+        )
         mode = "collage"
 
     progress(100, "完成", f"{len(outputs)} 张")

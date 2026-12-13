@@ -1,913 +1,930 @@
 {
- "version": 1,
- "note": "创意工坊算子/工具唯一真相源。Python 直接载入；前端经 Vite 构建期内联；Rust 用 parity 测试解析；ai-studio.spec 用 json.load 生成 hiddenimports。新增工具只改本文件一处。",
- "groups": [
-  {
-   "id": "tone",
-   "label": "影调与滤镜",
-   "desc": "只改颜色与质感，构图与物体形状保持不变"
-  },
-  {
-   "id": "portrait",
-   "label": "人像",
-   "desc": "人脸与皮肤；默认只动皮肤质感，不动脸型"
-  },
-  {
-   "id": "quality",
-   "label": "画质",
-   "desc": "分辨率与清晰度"
-  },
-  {
-   "id": "creative",
-   "label": "创作",
-   "desc": "让模型理解画面并生成新内容"
-  },
-  {
-   "id": "utility",
-   "label": "处理",
-   "desc": "与视觉效果无关的通用处理"
-  }
- ],
- "ops": [
-  {
-   "id": "auto_grade",
-   "label": "自适应调色",
-   "desc": "按本图明暗与色偏统计推导 LUT，逐图不同；不过网、零模型",
-   "backend": "local",
-   "stage": 0,
-   "module": "ai_studio.ops_local",
-   "params": {
-    "style": {
-     "type": "enum",
-     "values": [
-      "natural",
-      "vivid",
-      "warm",
-      "cool"
-     ],
-     "default": "natural",
-     "label": "风格"
+  "version": 1,
+  "note": "创意工坊算子/工具唯一真相源。Python 直接载入；前端经 Vite 构建期内联；Rust 用 parity 测试解析；ai-studio.spec 用 json.load 生成 hiddenimports。新增工具只改本文件一处。",
+  "groups": [
+    {
+      "id": "tone",
+      "label": "影调与滤镜",
+      "desc": "只改颜色与质感，构图与物体形状保持不变"
     },
-    "strength": {
-     "type": "range",
-     "min": 0,
-     "max": 1,
-     "default": 1.0,
-     "step": 0.05,
-     "label": "强度"
+    {
+      "id": "portrait",
+      "label": "人像",
+      "desc": "人脸与皮肤；默认只动皮肤质感，不动脸型"
+    },
+    {
+      "id": "quality",
+      "label": "画质",
+      "desc": "分辨率与清晰度"
+    },
+    {
+      "id": "creative",
+      "label": "创作",
+      "desc": "让模型理解画面并生成新内容"
+    },
+    {
+      "id": "utility",
+      "label": "处理",
+      "desc": "与视觉效果无关的通用处理"
     }
-   },
-   "requires": {},
-   "requiresBefore": []
-  },
-  {
-   "id": "local_film",
-   "label": "胶片模拟",
-   "desc": "6 套自适应风格（富士自然 / 暖调人像 / 电影青橙 / 经典纪实 CC / 复古胶片 NC / 日系清新）：都按照片自身影调渲染，并带肤色蒙版保护。风格细节全部在后端，界面只给风格、强度与光晕",
-   "backend": "local",
-   "stage": 1,
-   "module": "ai_studio.ops",
-   "params": {
-    "lut": {
-     "type": "enum",
-     "values": [
-      "provia_base",
-      "portra400",
-      "teal_orange",
-      "cc_chrome",
-      "nc_neg",
-      "jp_fresh"
-     ],
-     "default": "provia_base",
-     "label": "风格"
+  ],
+  "ops": [
+    {
+      "id": "auto_grade",
+      "label": "自适应调色",
+      "desc": "按本图明暗与色偏统计推导 LUT，逐图不同；不过网、零模型",
+      "backend": "local",
+      "stage": 0,
+      "module": "ai_studio.ops_local",
+      "params": {
+        "style": {
+          "type": "enum",
+          "values": [
+            "natural",
+            "vivid",
+            "warm",
+            "cool"
+          ],
+          "default": "natural",
+          "label": "风格"
+        },
+        "strength": {
+          "type": "range",
+          "min": 0,
+          "max": 1,
+          "default": 1.0,
+          "step": 0.05,
+          "label": "强度"
+        }
+      },
+      "requires": {},
+      "requiresBefore": []
     },
-    "engine": {
-     "type": "enum",
-     "values": [
-      "auto",
-      "film"
-     ],
-     "default": "auto",
-     "label": "引擎",
-     "hidden": true
+    {
+      "id": "local_film",
+      "label": "胶片模拟",
+      "desc": "6 套自适应风格（富士自然 / 暖调人像 / 电影青橙 / 经典纪实 CC / 复古胶片 NC / 日系清新）：都按照片自身影调渲染，并带肤色蒙版保护。风格细节全部在后端，界面只给风格、强度与光晕",
+      "backend": "local",
+      "stage": 1,
+      "module": "ai_studio.ops",
+      "params": {
+        "lut": {
+          "type": "enum",
+          "values": [
+            "provia_base",
+            "portra400",
+            "teal_orange",
+            "cc_chrome",
+            "nc_neg",
+            "jp_fresh"
+          ],
+          "default": "provia_base",
+          "label": "风格"
+        },
+        "engine": {
+          "type": "enum",
+          "values": [
+            "auto",
+            "film"
+          ],
+          "default": "auto",
+          "label": "引擎",
+          "hidden": true
+        },
+        "look": {
+          "type": "range",
+          "min": 0.6,
+          "max": 1.4,
+          "default": 1.0,
+          "step": 0.1,
+          "label": "风格强度",
+          "hidden": true
+        },
+        "grade": {
+          "type": "enum",
+          "values": [
+            "",
+            "teal_orange",
+            "vintage_amber",
+            "cold_cyan"
+          ],
+          "default": "",
+          "label": "后调",
+          "hidden": true
+        },
+        "grade_strength": {
+          "type": "range",
+          "min": 0,
+          "max": 1.4,
+          "default": 1.0,
+          "step": 0.1,
+          "label": "后调强度",
+          "hidden": true
+        },
+        "strength": {
+          "type": "range",
+          "min": 0,
+          "max": 1,
+          "default": 1.0,
+          "step": 0.05,
+          "label": "强度"
+        },
+        "halation": {
+          "type": "range",
+          "min": 0,
+          "max": 2,
+          "default": 1.0,
+          "step": 0.1,
+          "label": "光晕",
+          "hidden": true
+        },
+        "anchor": {
+          "type": "range",
+          "min": 0,
+          "max": 1,
+          "default": 0.0,
+          "step": 0.05,
+          "label": "黑白场还原",
+          "hidden": true
+        },
+        "grain": {
+          "type": "range",
+          "min": 0,
+          "max": 1,
+          "default": 0.0,
+          "step": 0.05,
+          "label": "颗粒",
+          "hidden": true
+        },
+        "vignette": {
+          "type": "range",
+          "min": 0,
+          "max": 1,
+          "default": 0.0,
+          "step": 0.05,
+          "label": "暗角",
+          "hidden": true
+        }
+      },
+      "requiresBefore": [
+        "auto_grade"
+      ]
     },
-    "look": {
-     "type": "range",
-     "min": 0.6,
-     "max": 1.4,
-     "default": 1.0,
-     "step": 0.1,
-     "label": "风格强度",
-     "hidden": true
+    {
+      "id": "local_clarity",
+      "label": "局部层次",
+      "desc": "多尺度局部对比（清晰度）：该亮的更亮、该暗的更暗，补上全局影调给不了的层次；带暗部兜底、高光收口与肤色压制，不改变整体亮度与色相。0 = 不做",
+      "backend": "local",
+      "stage": 2,
+      "group": "tone",
+      "module": "ai_studio.ops_local",
+      "params": {
+        "clarity": {
+          "type": "range",
+          "min": 0,
+          "max": 1,
+          "default": 0.5,
+          "step": 0.05,
+          "label": "层次"
+        }
+      },
+      "requires": {},
+      "requiresBefore": [
+        "auto_grade"
+      ]
     },
-    "grade": {
-     "type": "enum",
-     "values": [
-      "",
-      "teal_orange",
-      "vintage_amber",
-      "cold_cyan"
-     ],
-     "default": "",
-     "label": "后调",
-     "hidden": true
+    {
+      "id": "face_reshape",
+      "label": "人像形变",
+      "desc": "68 点关键点驱动的瘦脸 + 大眼 + 眼睛提亮 + 鼻翼收窄：局部液化，五官比例不变；瘦脸逐脸按发长收敛（男性约为滑条值的 2/3），大眼与眼睛提亮不分性别；鼻翼收窄（默认 0，不动）只横向压窄鼻翼，不放大也不是鼻梁高度",
+      "backend": "local",
+      "stage": 3,
+      "module": "ai_studio.ops_local",
+      "params": {
+        "slim": {
+          "type": "range",
+          "min": 0,
+          "max": 0.8,
+          "default": 0.15,
+          "step": 0.05,
+          "label": "瘦脸"
+        },
+        "eyes": {
+          "type": "range",
+          "min": 0,
+          "max": 0.5,
+          "default": 0.2,
+          "step": 0.05,
+          "label": "大眼"
+        },
+        "eye_bright": {
+          "type": "range",
+          "min": 0,
+          "max": 1,
+          "default": 0.1,
+          "step": 0.05,
+          "label": "眼睛提亮"
+        },
+        "nose": {
+          "type": "range",
+          "min": 0,
+          "max": 0.5,
+          "default": 0,
+          "step": 0.05,
+          "label": "鼻翼收窄"
+        }
+      },
+      "requires": {
+        "models": [
+          "det_10g",
+          "face_landmark_68"
+        ]
+      },
+      "requiresBefore": [
+        "local_film"
+      ]
     },
-    "grade_strength": {
-     "type": "range",
-     "min": 0,
-     "max": 1.4,
-     "default": 1.0,
-     "step": 0.1,
-     "label": "后调强度",
-     "hidden": true
+    {
+      "id": "skin_smooth",
+      "label": "分区磨皮",
+      "desc": "只磨皮肤区，五官与眼饰强制排除；默认先祛痘去红印（按局部偏色/偏暗判别，不吃毛孔），再压高频并回注毛孔质感；形变之后执行才对得上掩码",
+      "backend": "local",
+      "stage": 4,
+      "module": "ai_studio.ops_local",
+      "params": {
+        "strength": {
+          "type": "range",
+          "min": 0,
+          "max": 1,
+          "default": 0.45,
+          "step": 0.05,
+          "label": "磨皮"
+        },
+        "texture": {
+          "type": "range",
+          "min": 0,
+          "max": 1,
+          "default": 0.55,
+          "step": 0.05,
+          "label": "保留质感"
+        }
+      },
+      "requires": {
+        "models": [
+          "det_10g",
+          "face_parsing_r34"
+        ]
+      },
+      "requiresBefore": [
+        "face_reshape"
+      ]
     },
-    "strength": {
-     "type": "range",
-     "min": 0,
-     "max": 1,
-     "default": 1.0,
-     "step": 0.05,
-     "label": "强度"
+    {
+      "id": "skin_tone",
+      "label": "肤色保真",
+      "desc": "以原图肤色为锚，抵消调色/胶片带来的偏色；一个滑条控制白皙↔黝黑——中点 50 为中性，往右自然白（提亮 + 白黄收红 + 彩度往白净收，不是干提曝光也不是更红）带高光保护，往左晒黑暖调带暗部保护。逐像素增量保留面部色相层次，只作用识别出的皮肤区（含鼻部，调色推红的鼻头也会被拉回原图）。逐脸按发长侧重：长发连嫩红一起生效，其余只去掉嫩红、白度照档位（磨皮之后执行可复用其人脸分析，不重复推理）",
+      "backend": "local",
+      "stage": 5,
+      "group": "portrait",
+      "module": "ai_studio.ops_local",
+      "params": {
+        "brighten": {
+          "type": "range",
+          "min": -4,
+          "max": 4,
+          "default": 0,
+          "step": 0.2,
+          "label": "黝黑 ↔ 白皙"
+        },
+        "blush": {
+          "type": "range",
+          "min": 0,
+          "max": 3,
+          "default": 0.15,
+          "step": 0.2,
+          "label": "红嫩"
+        }
+      },
+      "requires": {
+        "models": [
+          "det_10g",
+          "face_parsing_r34"
+        ]
+      },
+      "requiresBefore": [
+        "auto_grade",
+        "local_film",
+        "color_transfer",
+        "skin_smooth"
+      ]
     },
-    "halation": {
-     "type": "range",
-     "min": 0,
-     "max": 2,
-     "default": 1.0,
-     "step": 0.1,
-     "label": "光晕",
-     "hidden": true
+    {
+      "id": "local_vibrance",
+      "label": "自然饱和度",
+      "desc": "两个独立的色彩浓度旋钮：饱和度整体缩放彩度（不分淡艳）；自然饱和度只提淡色、艳色不动。都是双向，0 = 不做，滑条中间 50 即中性",
+      "backend": "local",
+      "stage": 7,
+      "group": "tone",
+      "module": "ai_studio.ops_local",
+      "params": {
+        "saturation": {
+          "type": "range",
+          "min": -0.4,
+          "max": 0.4,
+          "default": 0.0,
+          "step": 0.05,
+          "label": "饱和度"
+        },
+        "vibrance": {
+          "type": "range",
+          "min": -0.6,
+          "max": 0.6,
+          "default": 0.0,
+          "step": 0.05,
+          "label": "自然饱和度"
+        }
+      },
+      "requires": {},
+      "requiresBefore": []
     },
-    "anchor": {
-     "type": "range",
-     "min": 0,
-     "max": 1,
-     "default": 0.0,
-     "step": 0.05,
-     "label": "黑白场还原",
-     "hidden": true
+    {
+      "id": "local_upscale",
+      "label": "本机超分",
+      "desc": "Real-ESRGAN 2×/4×，最贵，放链路最后避免前面都跑在高分辨率上",
+      "backend": "local",
+      "preview": false,
+      "stage": 6,
+      "module": "ai_studio.ops",
+      "params": {
+        "scale": {
+          "type": "enum",
+          "values": [
+            2,
+            4
+          ],
+          "default": 4,
+          "label": "倍率"
+        }
+      },
+      "requires": {
+        "models": [
+          "real_esrgan_x4"
+        ]
+      },
+      "requiresBefore": [
+        "skin_smooth"
+      ]
     },
-    "grain": {
-     "type": "range",
-     "min": 0,
-     "max": 1,
-     "default": 0.0,
-     "step": 0.05,
-     "label": "颗粒",
-     "hidden": true
+    {
+      "id": "color_transfer",
+      "label": "参考图调色",
+      "desc": "按参考图迁移色调与影调（adaptive 三层解耦 / Reinhard / 直方图），须给定参考图路径；可多张用 | 拼接提取共性",
+      "backend": "local",
+      "stage": 1,
+      "module": "ai_studio.ops_local",
+      "params": {
+        "method": {
+          "type": "enum",
+          "values": [
+            "reinhard",
+            "histogram",
+            "adaptive"
+          ],
+          "default": "adaptive",
+          "label": "方法",
+          "hidden": true
+        },
+        "strength": {
+          "type": "range",
+          "min": 0,
+          "max": 1,
+          "default": 1.0,
+          "step": 0.05,
+          "label": "强度"
+        },
+        "tone_weight": {
+          "type": "range",
+          "min": 0,
+          "max": 1,
+          "default": 0.85,
+          "step": 0.05,
+          "label": "影调强度",
+          "hidden": true
+        },
+        "chroma_weight": {
+          "type": "range",
+          "min": 0,
+          "max": 1,
+          "default": 1.0,
+          "step": 0.05,
+          "label": "色调强度",
+          "hidden": true
+        },
+        "keep_exposure": {
+          "type": "bool",
+          "default": true,
+          "label": "保持曝光",
+          "hidden": true
+        },
+        "protect_skin": {
+          "type": "bool",
+          "default": false,
+          "label": "保护肤色",
+          "hidden": true
+        },
+        "l_weight": {
+          "type": "range",
+          "min": 0,
+          "max": 1,
+          "default": 1.0,
+          "step": 0.05,
+          "label": "明度迁移",
+          "hidden": true
+        },
+        "reference_path": {
+          "type": "string",
+          "default": "",
+          "label": "参考图"
+        }
+      },
+      "requires": {},
+      "requiresBefore": [
+        "auto_grade"
+      ]
     },
-    "vignette": {
-     "type": "range",
-     "min": 0,
-     "max": 1,
-     "default": 0.0,
-     "step": 0.05,
-     "label": "暗角",
-     "hidden": true
+    {
+      "id": "beauty",
+      "label": "人物美颜",
+      "desc": "外部图像编辑模型精修",
+      "backend": "cloud",
+      "stage": 0,
+      "module": "ai_studio.ops",
+      "params": {
+        "style": {
+          "type": "enum",
+          "values": [
+            "natural",
+            "crisp",
+            "film"
+          ],
+          "default": "natural",
+          "label": "风格"
+        },
+        "level": {
+          "type": "enum",
+          "values": [
+            "light",
+            "medium",
+            "strong"
+          ],
+          "default": "medium",
+          "label": "级别"
+        }
+      },
+      "requires": {
+        "providers": [
+          "edit"
+        ]
+      },
+      "requiresBefore": []
+    },
+    {
+      "id": "style_transfer",
+      "label": "调色 / 滤镜迁移",
+      "desc": "按参考图迁移影调，或一句话自动调色；物体形状与构图保持不变",
+      "backend": "cloud",
+      "stage": 1,
+      "module": "ai_studio.ops",
+      "params": {
+        "mode": {
+          "type": "enum",
+          "values": [
+            "autograde",
+            "transfer"
+          ],
+          "default": "autograde",
+          "label": "模式"
+        },
+        "referenceDesc": {
+          "type": "string",
+          "default": "",
+          "label": "参考风格"
+        },
+        "extra": {
+          "type": "string",
+          "default": "",
+          "label": "补充要求"
+        }
+      },
+      "requires": {
+        "providers": [
+          "edit"
+        ]
+      },
+      "requiresBefore": [
+        "beauty"
+      ]
+    },
+    {
+      "id": "upscale",
+      "label": "云端超分",
+      "desc": "外部超分 / 图像编辑模型",
+      "backend": "cloud",
+      "stage": 4,
+      "module": "ai_studio.ops",
+      "params": {
+        "scale": {
+          "type": "range",
+          "min": 1,
+          "max": 4,
+          "default": 2,
+          "step": 1,
+          "label": "倍率"
+        }
+      },
+      "requires": {
+        "providers": [
+          "upscale"
+        ]
+      },
+      "requiresBefore": [
+        "style_transfer"
+      ]
+    },
+    {
+      "id": "refine",
+      "label": "反思微调",
+      "desc": "仅反思循环内部调用，不允许 planner / 配方直接编排",
+      "backend": "cloud",
+      "stage": 5,
+      "module": "ai_studio.ops",
+      "internal": true,
+      "params": {
+        "issues": {
+          "type": "string",
+          "default": "",
+          "label": "问题点"
+        },
+        "extra": {
+          "type": "string",
+          "default": "",
+          "label": "补充要求"
+        }
+      },
+      "requires": {
+        "providers": [
+          "edit"
+        ]
+      },
+      "requiresBefore": []
+    },
+    {
+      "id": "frame",
+      "label": "加边框",
+      "desc": "按版式给成品加留白边框与文字/色块（版式在「加边框」工具里调好；留空 = 默认白边 + 底部拍摄参数）",
+      "backend": "local",
+      "stage": 90,
+      "group": "creative",
+      "module": "ai_studio.ops_local",
+      "params": {
+        "layout": {
+          "type": "string",
+          "default": "",
+          "label": "版式",
+          "maxLen": 20000
+        }
+      },
+      "requires": {},
+      "requiresBefore": []
+    },
+    {
+      "id": "ocr",
+      "label": "文字提取",
+      "desc": "PaddleOCR det+rec 本机离线识别，仅由 ocr 工作流编排，不允许 planner / 配方直接调用",
+      "backend": "local",
+      "stage": 0,
+      "module": "ai_studio.ocr_engine",
+      "internal": true,
+      "params": {},
+      "requires": {
+        "models": [
+          "paddleocr_rec"
+        ],
+        "notes": "det 模型是扫描区共享件（模型管理下载，非工坊区），由 workflows/ocr.py 运行时自检并给可操作报错"
+      },
+      "requiresBefore": []
     }
-   },
-   "requiresBefore": [
-    "auto_grade"
-   ]
-  },
-  {
-   "id": "local_clarity",
-   "label": "局部层次",
-   "desc": "多尺度局部对比（清晰度）：该亮的更亮、该暗的更暗，补上全局影调给不了的层次；带暗部兜底、高光收口与肤色压制，不改变整体亮度与色相。0 = 不做",
-   "backend": "local",
-   "stage": 2,
-   "group": "tone",
-   "module": "ai_studio.ops_local",
-   "params": {
-    "clarity": {
-     "type": "range",
-     "min": 0,
-     "max": 1,
-     "default": 0.5,
-     "step": 0.05,
-     "label": "层次"
+  ],
+  "tools": [
+    {
+      "id": "recipe",
+      "label": "一键出片",
+      "desc": "选图 → 选配方 → 出片；调色 / 滤镜 / 人像 / 高清一条链跑完",
+      "icon": "produce",
+      "runtime": "python",
+      "backend": "local",
+      "module": "ai_studio.workflows.recipe",
+      "costModel": "local-free",
+      "surface": "primary",
+      "group": "primary",
+      "ready": true,
+      "providerPolicy": "none"
+    },
+    {
+      "id": "auto_grade",
+      "label": "智能调色",
+      "desc": "按画面明暗与色偏自动调色，可导出 .cube 当滤镜复用（本机、免费）",
+      "icon": "auto_grade",
+      "runtime": "python",
+      "backend": "local",
+      "module": "ai_studio.workflows.auto_grade",
+      "op": "auto_grade",
+      "costModel": "local-free",
+      "surface": "single",
+      "group": "tone",
+      "order": 10,
+      "ready": true,
+      "providerPolicy": "none"
+    },
+    {
+      "id": "film_sim",
+      "label": "胶片模拟",
+      "desc": "6 套自适应风格：富士自然 / 暖调人像 / 电影青橙 / 经典纪实 / 复古胶片 / 日系清新。都按照片自身影调渲染，带肤色蒙版保护（本机、免费）",
+      "icon": "film",
+      "runtime": "python",
+      "backend": "local",
+      "module": "ai_studio.workflows.film_sim",
+      "op": "local_film",
+      "costModel": "local-free",
+      "surface": "single",
+      "group": "tone",
+      "order": 20,
+      "ready": true,
+      "providerPolicy": "none"
+    },
+    {
+      "id": "color_transfer",
+      "label": "参考图调色",
+      "desc": "把参考图的色调与影调迁移到素材图（本机、免费）；默认三层解耦，可多张参考图聚类提取共性",
+      "icon": "transfer",
+      "runtime": "python",
+      "backend": "local",
+      "module": "ai_studio.workflows.color_transfer",
+      "op": "color_transfer",
+      "costModel": "local-free",
+      "params": {
+        "method": {
+          "type": "enum",
+          "values": [
+            "adaptive",
+            "reinhard",
+            "histogram"
+          ],
+          "default": "adaptive",
+          "label": "方法",
+          "hidden": true
+        },
+        "strength": {
+          "type": "range",
+          "min": 0,
+          "max": 1,
+          "default": 1.0,
+          "step": 0.05,
+          "label": "强度"
+        },
+        "tone_weight": {
+          "type": "range",
+          "min": 0,
+          "max": 1,
+          "default": 0.85,
+          "step": 0.05,
+          "label": "影调强度",
+          "hidden": true
+        },
+        "chroma_weight": {
+          "type": "range",
+          "min": 0,
+          "max": 1,
+          "default": 1.0,
+          "step": 0.05,
+          "label": "色调强度",
+          "hidden": true
+        },
+        "keep_exposure": {
+          "type": "bool",
+          "default": true,
+          "label": "保持曝光",
+          "hidden": true
+        },
+        "protect_skin": {
+          "type": "bool",
+          "default": false,
+          "label": "保护肤色",
+          "hidden": true
+        },
+        "l_weight": {
+          "type": "range",
+          "min": 0,
+          "max": 1,
+          "default": 1.0,
+          "step": 0.05,
+          "label": "明度迁移",
+          "hidden": true
+        }
+      },
+      "surface": "single",
+      "group": "tone",
+      "order": 30,
+      "ready": true,
+      "providerPolicy": "none"
+    },
+    {
+      "id": "restore",
+      "label": "画质修复",
+      "desc": "Real-ESRGAN 2×/4× 超分 + 人脸修复，输出高清 JPG 副本（本机、免费）",
+      "icon": "restore",
+      "runtime": "python",
+      "backend": "local",
+      "module": "ai_studio.workflows.restore",
+      "op": "local_upscale",
+      "costModel": "local-free",
+      "surface": "single",
+      "group": "quality",
+      "order": 40,
+      "ready": true,
+      "providerPolicy": "none"
+    },
+    {
+      "id": "local_beauty",
+      "label": "本地美颜",
+      "desc": "默认先祛痘去红印、再只磨皮肤并保留毛孔质感，五官与背景像素原样保留（本机、免费）",
+      "icon": "local_beauty",
+      "runtime": "python",
+      "backend": "local",
+      "module": "ai_studio.workflows.local_beauty",
+      "op": "skin_smooth",
+      "costModel": "local-free",
+      "surface": "single",
+      "group": "portrait",
+      "order": 50,
+      "ready": true,
+      "providerPolicy": "none"
+    },
+    {
+      "id": "face_reshape",
+      "label": "人像形变",
+      "desc": "自动瘦脸 + 大眼：按 68 点关键点局部液化（本机、免费）",
+      "icon": "reshape",
+      "runtime": "python",
+      "backend": "local",
+      "module": "ai_studio.workflows.reshape",
+      "op": "face_reshape",
+      "costModel": "local-free",
+      "surface": "single",
+      "group": "portrait",
+      "order": 60,
+      "ready": true,
+      "providerPolicy": "none"
+    },
+    {
+      "id": "smart_edit",
+      "label": "智能修图",
+      "desc": "一句话描述效果，AI 规划修图步骤并逐步执行；可开启多轮反思",
+      "icon": "smart_edit",
+      "runtime": "python",
+      "backend": "cloud",
+      "module": "ai_studio.workflows.smart_edit",
+      "costModel": "cloud",
+      "surface": "single",
+      "group": "creative",
+      "order": 110,
+      "ready": true,
+      "providerPolicy": "vision+edit"
+    },
+    {
+      "id": "journal",
+      "label": "主题手账",
+      "desc": "从一组照片提炼主题、写配文并做风格化，排成一本手账",
+      "icon": "journal",
+      "runtime": "python",
+      "backend": "cloud",
+      "module": "ai_studio.workflows.journal",
+      "costModel": "cloud",
+      "surface": "single",
+      "group": "creative",
+      "order": 120,
+      "ready": true,
+      "providerPolicy": "vision+edit"
+    },
+    {
+      "id": "frame",
+      "label": "加边框",
+      "desc": "留白边框 + 自由排版：照片、EXIF 文字、色块、线条随意摆放，多图可拼贴；纯本机 Pillow 渲染",
+      "icon": "frame",
+      "runtime": "python",
+      "backend": "local",
+      "module": "ai_studio.workflows.frame",
+      "op": "frame",
+      "costModel": "local-free",
+      "surface": "single",
+      "group": "creative",
+      "order": 125,
+      "ready": true,
+      "providerPolicy": "none"
+    },
+    {
+      "id": "collage",
+      "label": "拼图",
+      "desc": "把多张照片拼成一张：常用模板（两格 / 三格 / 四宫格 / 五格 / 六宫格 / 九宫格）、可调间距与圆角，本机 Pillow 渲染",
+      "icon": "collage",
+      "runtime": "python",
+      "backend": "local",
+      "module": "ai_studio.workflows.collage",
+      "op": "frame",
+      "costModel": "local-free",
+      "surface": "single",
+      "group": "creative",
+      "order": 126,
+      "ready": true,
+      "providerPolicy": "none"
+    },
+    {
+      "id": "beauty",
+      "label": "人物美颜",
+      "desc": "预设美颜风格与级别，只做皮肤质感与细节，脸型体型保持不变",
+      "icon": "beauty",
+      "runtime": "python",
+      "backend": "cloud",
+      "module": "ai_studio.workflows.beauty",
+      "op": "beauty",
+      "costModel": "cloud",
+      "surface": "single",
+      "group": "portrait",
+      "order": 130,
+      "ready": true,
+      "providerPolicy": "edit"
+    },
+    {
+      "id": "style_transfer",
+      "label": "滤镜迁移",
+      "desc": "按参考图迁移影调，或一句话自动调色；构图与物体形状保持不变",
+      "icon": "filter",
+      "runtime": "python",
+      "backend": "cloud",
+      "module": "ai_studio.workflows.style_transfer",
+      "op": "style_transfer",
+      "costModel": "cloud",
+      "surface": "single",
+      "group": "tone",
+      "order": 140,
+      "ready": true,
+      "providerPolicy": "edit"
+    },
+    {
+      "id": "upscale",
+      "label": "画质增强",
+      "desc": "Real-ESRGAN 2×/4× 超分放大 + 去噪，输出高清 JPG 副本（本机、免费）",
+      "icon": "upscale",
+      "runtime": "python",
+      "backend": "local",
+      "module": "ai_studio.workflows.upscale",
+      "op": "local_upscale",
+      "costModel": "local-free",
+      "surface": "single",
+      "group": "quality",
+      "order": 150,
+      "ready": true,
+      "providerPolicy": "none"
+    },
+    {
+      "id": "compress",
+      "label": "图像压缩",
+      "desc": "体积瘦身：指定目标大小、长边上限与居中裁切，输出 JPEG 副本，原图不动",
+      "icon": "compress",
+      "runtime": "rust",
+      "backend": "local",
+      "costModel": "local-free",
+      "surface": "single",
+      "group": "utility",
+      "order": 0,
+      "ready": true,
+      "providerPolicy": "none"
+    },
+    {
+      "id": "ocr",
+      "label": "文字提取",
+      "desc": "识别照片里的文字，生成可复制的 TXT 文本（本机、免费、离线）",
+      "icon": "text",
+      "runtime": "python",
+      "backend": "local",
+      "module": "ai_studio.workflows.ocr",
+      "op": "ocr",
+      "costModel": "local-free",
+      "surface": "single",
+      "group": "utility",
+      "order": 70,
+      "ready": true,
+      "providerPolicy": "none"
     }
-   },
-   "requires": {},
-   "requiresBefore": [
-    "auto_grade"
-   ]
-  },
-  {
-   "id": "face_reshape",
-   "label": "人像形变",
-   "desc": "68 点关键点驱动的瘦脸 + 大眼 + 眼睛提亮 + 鼻翼收窄：局部液化，五官比例不变；瘦脸逐脸按发长收敛（男性约为滑条值的 2/3），大眼与眼睛提亮不分性别；鼻翼收窄（默认 0，不动）只横向压窄鼻翼，不放大也不是鼻梁高度",
-   "backend": "local",
-   "stage": 3,
-   "module": "ai_studio.ops_local",
-   "params": {
-    "slim": {
-     "type": "range",
-     "min": 0,
-     "max": 0.8,
-     "default": 0.15,
-     "step": 0.05,
-     "label": "瘦脸"
-    },
-    "eyes": {
-     "type": "range",
-     "min": 0,
-     "max": 0.5,
-     "default": 0.2,
-     "step": 0.05,
-     "label": "大眼"
-    },
-    "eye_bright": {
-     "type": "range",
-     "min": 0,
-     "max": 1,
-     "default": 0.1,
-     "step": 0.05,
-     "label": "眼睛提亮"
-    },
-    "nose": {
-     "type": "range",
-     "min": 0,
-     "max": 0.5,
-     "default": 0,
-     "step": 0.05,
-     "label": "鼻翼收窄"
-    }
-   },
-   "requires": {
-    "models": [
-     "det_10g",
-     "face_landmark_68"
-    ]
-   },
-   "requiresBefore": [
-    "local_film"
-   ]
-  },
-  {
-   "id": "skin_smooth",
-   "label": "分区磨皮",
-   "desc": "只磨皮肤区，五官与眼饰强制排除；默认先祛痘去红印（按局部偏色/偏暗判别，不吃毛孔），再压高频并回注毛孔质感；形变之后执行才对得上掩码",
-   "backend": "local",
-   "stage": 4,
-   "module": "ai_studio.ops_local",
-   "params": {
-    "strength": {
-     "type": "range",
-     "min": 0,
-     "max": 1,
-     "default": 0.45,
-     "step": 0.05,
-     "label": "磨皮"
-    },
-    "texture": {
-     "type": "range",
-     "min": 0,
-     "max": 1,
-     "default": 0.55,
-     "step": 0.05,
-     "label": "保留质感"
-    }
-   },
-   "requires": {
-    "models": [
-     "det_10g",
-     "face_parsing_r34"
-    ]
-   },
-   "requiresBefore": [
-    "face_reshape"
-   ]
-  },
-  {
-   "id": "skin_tone",
-   "label": "肤色保真",
-   "desc": "以原图肤色为锚，抵消调色/胶片带来的偏色；一个滑条控制白皙↔黝黑——中点 50 为中性，往右自然白（提亮 + 白黄收红 + 彩度往白净收，不是干提曝光也不是更红）带高光保护，往左晒黑暖调带暗部保护。逐像素增量保留面部色相层次，只作用识别出的皮肤区（含鼻部，调色推红的鼻头也会被拉回原图）。逐脸按发长侧重：长发连嫩红一起生效，其余只去掉嫩红、白度照档位（磨皮之后执行可复用其人脸分析，不重复推理）",
-   "backend": "local",
-   "stage": 5,
-   "group": "portrait",
-   "module": "ai_studio.ops_local",
-   "params": {
-    "brighten": {
-     "type": "range",
-     "min": -4,
-     "max": 4,
-     "default": 0,
-     "step": 0.2,
-     "label": "黝黑 ↔ 白皙"
-    },
-    "blush": {
-     "type": "range",
-     "min": 0,
-     "max": 3,
-     "default": 0.15,
-     "step": 0.2,
-     "label": "红嫩"
-    }
-   },
-   "requires": {
-    "models": [
-     "det_10g",
-     "face_parsing_r34"
-    ]
-   },
-   "requiresBefore": [
-    "auto_grade",
-    "local_film",
-    "color_transfer",
-    "skin_smooth"
-   ]
-  },
-  {
-   "id": "local_vibrance",   "label": "自然饱和度",
-   "desc": "两个独立的色彩浓度旋钮：饱和度整体缩放彩度（不分淡艳）；自然饱和度只提淡色、艳色不动。都是双向，0 = 不做，滑条中间 50 即中性",
-   "backend": "local",
-   "stage": 7,
-   "group": "tone",
-   "module": "ai_studio.ops_local",
-   "params": {
-    "saturation": {
-     "type": "range",
-     "min": -0.4,
-     "max": 0.4,
-     "default": 0.0,
-     "step": 0.05,
-     "label": "饱和度"
-    },
-    "vibrance": {
-     "type": "range",
-     "min": -0.6,
-     "max": 0.6,
-     "default": 0.0,
-     "step": 0.05,
-     "label": "自然饱和度"
-    }
-   },
-   "requires": {},
-   "requiresBefore": []
-  },
-  {
-   "id": "local_upscale",
-   "label": "本机超分",
-   "desc": "Real-ESRGAN 2×/4×，最贵，放链路最后避免前面都跑在高分辨率上",
-   "backend": "local",
-   "preview": false,
-   "stage": 6,
-   "module": "ai_studio.ops",
-   "params": {
-    "scale": {
-     "type": "enum",
-     "values": [
-      2,
-      4
-     ],
-     "default": 4,
-     "label": "倍率"
-    }
-   },
-   "requires": {
-    "models": [
-     "real_esrgan_x4"
-    ]
-   },
-   "requiresBefore": [
-    "skin_smooth"
-   ]
-  },
-  {
-   "id": "color_transfer",
-   "label": "参考图调色",
-   "desc": "按参考图迁移色调与影调（adaptive 三层解耦 / Reinhard / 直方图），须给定参考图路径；可多张用 | 拼接提取共性",
-   "backend": "local",
-   "stage": 1,
-   "module": "ai_studio.ops_local",
-   "params": {
-    "method": {
-     "type": "enum",
-     "values": [
-      "reinhard",
-      "histogram",
-      "adaptive"
-     ],
-     "default": "adaptive",
-     "label": "方法",
-     "hidden": true
-    },
-    "strength": {
-     "type": "range",
-     "min": 0,
-     "max": 1,
-     "default": 1.0,
-     "step": 0.05,
-     "label": "强度"
-    },
-    "tone_weight": {
-     "type": "range",
-     "min": 0,
-     "max": 1,
-     "default": 0.85,
-     "step": 0.05,
-     "label": "影调强度",
-     "hidden": true
-    },
-    "chroma_weight": {
-     "type": "range",
-     "min": 0,
-     "max": 1,
-     "default": 1.0,
-     "step": 0.05,
-     "label": "色调强度",
-     "hidden": true
-    },
-    "keep_exposure": {
-     "type": "bool",
-     "default": true,
-     "label": "保持曝光",
-     "hidden": true
-    },
-    "protect_skin": {
-     "type": "bool",
-     "default": false,
-     "label": "保护肤色",
-     "hidden": true
-    },
-    "l_weight": {
-     "type": "range",
-     "min": 0,
-     "max": 1,
-     "default": 1.0,
-     "step": 0.05,
-     "label": "明度迁移",
-     "hidden": true
-    },
-    "reference_path": {
-     "type": "string",
-     "default": "",
-     "label": "参考图"
-    }
-   },
-   "requires": {},
-   "requiresBefore": [
-    "auto_grade"
-   ]
-  },
-  {
-   "id": "beauty",
-   "label": "人物美颜",
-   "desc": "外部图像编辑模型精修",
-   "backend": "cloud",
-   "stage": 0,
-   "module": "ai_studio.ops",
-   "params": {
-    "style": {
-     "type": "enum",
-     "values": [
-      "natural",
-      "crisp",
-      "film"
-     ],
-     "default": "natural",
-     "label": "风格"
-    },
-    "level": {
-     "type": "enum",
-     "values": [
-      "light",
-      "medium",
-      "strong"
-     ],
-     "default": "medium",
-     "label": "级别"
-    }
-   },
-   "requires": {
-    "providers": [
-     "edit"
-    ]
-   },
-   "requiresBefore": []
-  },
-  {
-   "id": "style_transfer",
-   "label": "调色 / 滤镜迁移",
-   "desc": "按参考图迁移影调，或一句话自动调色；物体形状与构图保持不变",
-   "backend": "cloud",
-   "stage": 1,
-   "module": "ai_studio.ops",
-   "params": {
-    "mode": {
-     "type": "enum",
-     "values": [
-      "autograde",
-      "transfer"
-     ],
-     "default": "autograde",
-     "label": "模式"
-    },
-    "referenceDesc": {
-     "type": "string",
-     "default": "",
-     "label": "参考风格"
-    },
-    "extra": {
-     "type": "string",
-     "default": "",
-     "label": "补充要求"
-    }
-   },
-   "requires": {
-    "providers": [
-     "edit"
-    ]
-   },
-   "requiresBefore": [
-    "beauty"
-   ]
-  },
-  {
-   "id": "upscale",
-   "label": "云端超分",
-   "desc": "外部超分 / 图像编辑模型",
-   "backend": "cloud",
-   "stage": 4,
-   "module": "ai_studio.ops",
-   "params": {
-    "scale": {
-     "type": "range",
-     "min": 1,
-     "max": 4,
-     "default": 2,
-     "step": 1,
-     "label": "倍率"
-    }
-   },
-   "requires": {
-    "providers": [
-     "upscale"
-    ]
-   },
-   "requiresBefore": [
-    "style_transfer"
-   ]
-  },
-  {
-   "id": "refine",
-   "label": "反思微调",
-   "desc": "仅反思循环内部调用，不允许 planner / 配方直接编排",
-   "backend": "cloud",
-   "stage": 5,
-   "module": "ai_studio.ops",
-   "internal": true,
-   "params": {
-    "issues": {
-     "type": "string",
-     "default": "",
-     "label": "问题点"
-    },
-    "extra": {
-     "type": "string",
-     "default": "",
-     "label": "补充要求"
-    }
-   },
-   "requires": {
-    "providers": [
-     "edit"
-    ]
-   },
-   "requiresBefore": []
-  },
-  {
-   "id": "frame",
-   "label": "加边框",
-   "desc": "按版式给成品加留白边框与文字/色块（版式在「加边框」工具里调好；留空 = 默认白边 + 底部拍摄参数）",
-   "backend": "local",
-   "stage": 90,
-   "group": "creative",
-   "module": "ai_studio.ops_local",
-   "params": {
-    "layout": {
-     "type": "string",
-     "default": "",
-     "label": "版式",
-     "maxLen": 20000
-    }
-   },
-   "requires": {},
-   "requiresBefore": []
-  },
-  {
-   "id": "ocr",
-   "label": "文字提取",
-   "desc": "PaddleOCR det+rec 本机离线识别，仅由 ocr 工作流编排，不允许 planner / 配方直接调用",
-   "backend": "local",
-   "stage": 0,
-   "module": "ai_studio.ocr_engine",
-   "internal": true,
-   "params": {},
-   "requires": {
-    "models": [
-     "paddleocr_rec"
-    ],
-    "notes": "det 模型是扫描区共享件（模型管理下载，非工坊区），由 workflows/ocr.py 运行时自检并给可操作报错"
-   },
-   "requiresBefore": []
-  }
- ],
- "tools": [
-  {
-   "id": "recipe",
-   "label": "一键出片",
-   "desc": "选图 → 选配方 → 出片；调色 / 滤镜 / 人像 / 高清一条链跑完",
-   "icon": "produce",
-   "runtime": "python",
-   "backend": "local",
-   "module": "ai_studio.workflows.recipe",
-   "costModel": "local-free",
-   "surface": "primary",
-   "group": "primary",
-   "ready": true,
-   "providerPolicy": "none"
-  },
-  {
-   "id": "auto_grade",
-   "label": "智能调色",
-   "desc": "按画面明暗与色偏自动调色，可导出 .cube 当滤镜复用（本机、免费）",
-   "icon": "auto_grade",
-   "runtime": "python",
-   "backend": "local",
-   "module": "ai_studio.workflows.auto_grade",
-   "op": "auto_grade",
-   "costModel": "local-free",
-   "surface": "single",
-   "group": "tone",
-   "order": 10,
-   "ready": true,
-   "providerPolicy": "none"
-  },
-  {
-   "id": "film_sim",
-   "label": "胶片模拟",
-   "desc": "6 套自适应风格：富士自然 / 暖调人像 / 电影青橙 / 经典纪实 / 复古胶片 / 日系清新。都按照片自身影调渲染，带肤色蒙版保护（本机、免费）",
-   "icon": "film",
-   "runtime": "python",
-   "backend": "local",
-   "module": "ai_studio.workflows.film_sim",
-   "op": "local_film",
-   "costModel": "local-free",
-   "surface": "single",
-   "group": "tone",
-   "order": 20,
-   "ready": true,
-   "providerPolicy": "none"
-  },
-  {
-   "id": "color_transfer",
-   "label": "参考图调色",
-   "desc": "把参考图的色调与影调迁移到素材图（本机、免费）；默认三层解耦，可多张参考图聚类提取共性",
-   "icon": "transfer",
-   "runtime": "python",
-   "backend": "local",
-   "module": "ai_studio.workflows.color_transfer",
-   "op": "color_transfer",
-   "costModel": "local-free",
-   "params": {
-    "method": {
-     "type": "enum",
-     "values": [
-      "adaptive",
-      "reinhard",
-      "histogram"
-     ],
-     "default": "adaptive",
-     "label": "方法",
-     "hidden": true
-    },
-    "strength": {
-     "type": "range",
-     "min": 0,
-     "max": 1,
-     "default": 1.0,
-     "step": 0.05,
-     "label": "强度"
-    },
-    "tone_weight": {
-     "type": "range",
-     "min": 0,
-     "max": 1,
-     "default": 0.85,
-     "step": 0.05,
-     "label": "影调强度",
-     "hidden": true
-    },
-    "chroma_weight": {
-     "type": "range",
-     "min": 0,
-     "max": 1,
-     "default": 1.0,
-     "step": 0.05,
-     "label": "色调强度",
-     "hidden": true
-    },
-    "keep_exposure": {
-     "type": "bool",
-     "default": true,
-     "label": "保持曝光",
-     "hidden": true
-    },
-    "protect_skin": {
-     "type": "bool",
-     "default": false,
-     "label": "保护肤色",
-     "hidden": true
-    },
-    "l_weight": {
-     "type": "range",
-     "min": 0,
-     "max": 1,
-     "default": 1.0,
-     "step": 0.05,
-     "label": "明度迁移",
-     "hidden": true
-    }
-   },
-   "surface": "single",
-   "group": "tone",
-   "order": 30,
-   "ready": true,
-   "providerPolicy": "none"
-  },
-  {
-   "id": "restore",
-   "label": "画质修复",
-   "desc": "Real-ESRGAN 2×/4× 超分 + 人脸修复，输出高清 JPG 副本（本机、免费）",
-   "icon": "restore",
-   "runtime": "python",
-   "backend": "local",
-   "module": "ai_studio.workflows.restore",
-   "op": "local_upscale",
-   "costModel": "local-free",
-   "surface": "single",
-   "group": "quality",
-   "order": 40,
-   "ready": true,
-   "providerPolicy": "none"
-  },
-  {
-   "id": "local_beauty",
-   "label": "本地美颜",
-   "desc": "默认先祛痘去红印、再只磨皮肤并保留毛孔质感，五官与背景像素原样保留（本机、免费）",
-   "icon": "local_beauty",
-   "runtime": "python",
-   "backend": "local",
-   "module": "ai_studio.workflows.local_beauty",
-   "op": "skin_smooth",
-   "costModel": "local-free",
-   "surface": "single",
-   "group": "portrait",
-   "order": 50,
-   "ready": true,
-   "providerPolicy": "none"
-  },
-  {
-   "id": "face_reshape",
-   "label": "人像形变",
-   "desc": "自动瘦脸 + 大眼：按 68 点关键点局部液化（本机、免费）",
-   "icon": "reshape",
-   "runtime": "python",
-   "backend": "local",
-   "module": "ai_studio.workflows.reshape",
-   "op": "face_reshape",
-   "costModel": "local-free",
-   "surface": "single",
-   "group": "portrait",
-   "order": 60,
-   "ready": true,
-   "providerPolicy": "none"
-  },
-  {
-   "id": "smart_edit",
-   "label": "智能修图",
-   "desc": "一句话描述效果，AI 规划修图步骤并逐步执行；可开启多轮反思",
-   "icon": "smart_edit",
-   "runtime": "python",
-   "backend": "cloud",
-   "module": "ai_studio.workflows.smart_edit",
-   "costModel": "cloud",
-   "surface": "single",
-   "group": "creative",
-   "order": 110,
-   "ready": true,
-   "providerPolicy": "vision+edit"
-  },
-  {
-   "id": "journal",
-   "label": "主题手账",
-   "desc": "从一组照片提炼主题、写配文并做风格化，排成一本手账",
-   "icon": "journal",
-   "runtime": "python",
-   "backend": "cloud",
-   "module": "ai_studio.workflows.journal",
-   "costModel": "cloud",
-   "surface": "single",
-   "group": "creative",
-   "order": 120,
-   "ready": true,
-   "providerPolicy": "vision+edit"
-  },
-  {
-   "id": "frame",
-   "label": "加边框",
-   "desc": "留白边框 + 自由排版：照片、EXIF 文字、色块、线条随意摆放，多图可拼贴；纯本机 Pillow 渲染",
-   "icon": "frame",
-   "runtime": "python",
-   "backend": "local",
-   "module": "ai_studio.workflows.frame",
-   "op": "frame",
-   "costModel": "local-free",
-   "surface": "single",
-   "group": "creative",
-   "order": 125,
-   "ready": true,
-   "providerPolicy": "none"
-  },
-  {
-   "id": "beauty",
-   "label": "人物美颜",
-   "desc": "预设美颜风格与级别，只做皮肤质感与细节，脸型体型保持不变",
-   "icon": "beauty",
-   "runtime": "python",
-   "backend": "cloud",
-   "module": "ai_studio.workflows.beauty",
-   "op": "beauty",
-   "costModel": "cloud",
-   "surface": "single",
-   "group": "portrait",
-   "order": 130,
-   "ready": true,
-   "providerPolicy": "edit"
-  },
-  {
-   "id": "style_transfer",
-   "label": "滤镜迁移",
-   "desc": "按参考图迁移影调，或一句话自动调色；构图与物体形状保持不变",
-   "icon": "filter",
-   "runtime": "python",
-   "backend": "cloud",
-   "module": "ai_studio.workflows.style_transfer",
-   "op": "style_transfer",
-   "costModel": "cloud",
-   "surface": "single",
-   "group": "tone",
-   "order": 140,
-   "ready": true,
-   "providerPolicy": "edit"
-  },
-  {
-   "id": "upscale",
-   "label": "画质增强",
-   "desc": "Real-ESRGAN 2×/4× 超分放大 + 去噪，输出高清 JPG 副本（本机、免费）",
-   "icon": "upscale",
-   "runtime": "python",
-   "backend": "local",
-   "module": "ai_studio.workflows.upscale",
-   "op": "local_upscale",
-   "costModel": "local-free",
-   "surface": "single",
-   "group": "quality",
-   "order": 150,
-   "ready": true,
-   "providerPolicy": "none"
-  },
-  {
-   "id": "compress",
-   "label": "图像压缩",
-   "desc": "体积瘦身：指定目标大小、长边上限与居中裁切，输出 JPEG 副本，原图不动",
-   "icon": "compress",
-   "runtime": "rust",
-   "backend": "local",
-   "costModel": "local-free",
-   "surface": "single",
-   "group": "utility",
-   "order": 0,
-   "ready": true,
-   "providerPolicy": "none"
-  },
-  {
-   "id": "ocr",
-   "label": "文字提取",
-   "desc": "识别照片里的文字，生成可复制的 TXT 文本（本机、免费、离线）",
-   "icon": "text",
-   "runtime": "python",
-   "backend": "local",
-   "module": "ai_studio.workflows.ocr",
-   "op": "ocr",
-   "costModel": "local-free",
-   "surface": "single",
-   "group": "utility",
-   "order": 70,
-   "ready": true,
-   "providerPolicy": "none"
-  }
- ]
+  ]
 }

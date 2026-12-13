@@ -213,7 +213,8 @@ class TestSprocketHoles(unittest.TestCase):
 
     def test_film_presets_have_two_perforated_rails(self):
         films = [p for p in fr.presets() if p["id"].startswith("film")]
-        self.assertGreaterEqual(len(films), 3)
+        # 用户口径（2026-12-13）：胶片只留一档（浅色扫描 / 电影扫描已下线）
+        self.assertEqual(len(films), 1)
         for p in films:
             doc = p["doc"]
             self.assertEqual(doc["ratio"], "6:5", p["id"])

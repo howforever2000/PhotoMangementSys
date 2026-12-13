@@ -221,9 +221,10 @@ test("预设：每一份都能被 normalize 完整保留下来", () => {
   }
 });
 
-test("预设：胶片系列必须真的有齿孔带（上下一共两条）", () => {
+test("预设：胶片边框必须真的有齿孔带（上下一共两条）", () => {
   const films = FRAME_PRESETS.filter((p) => p.id.startsWith("film"));
-  assert.ok(films.length >= 3, "至少深色片基 / 浅色扫描 / 电影扫描三档");
+  // 用户口径（2026-12-13）：只留常用的一档，浅色扫描 / 电影扫描已下线
+  assert.equal(films.length, 1, "胶片只留一档");
   for (const p of films) {
     const doc = p.build();
     assert.equal(doc.ratio, "6:5", `${p.id} 应当用胶片条比例`);

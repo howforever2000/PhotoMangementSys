@@ -31,6 +31,7 @@ withDefaults(
       | "upscale"
       | "workbench"
       | "frame"
+      | "collage"
       | (string & {});
     size?: number;
   }>(),
@@ -180,6 +181,14 @@ withDefaults(
     <template v-else-if="name === 'frame'">
       <rect x="2.8" y="2.8" width="18.4" height="18.4" rx="1.8" />
       <rect x="7" y="7" width="10" height="10" rx="1" fill="currentColor" stroke="none" opacity=".85" />
+    </template>
+
+    <!-- 拼图：四宫格里一格被占满（与「加边框」的单幅框区分开） -->
+    <template v-else-if="name === 'collage'">
+      <rect x="3" y="3" width="8" height="8" rx="1.6" />
+      <rect x="13" y="3" width="8" height="8" rx="1.6" fill="currentColor" stroke="none" opacity=".85" />
+      <rect x="3" y="13" width="8" height="8" rx="1.6" />
+      <rect x="13" y="13" width="8" height="8" rx="1.6" opacity=".5" />
     </template>
 
     <!-- 兜底：原「画质增强」的星形 -->

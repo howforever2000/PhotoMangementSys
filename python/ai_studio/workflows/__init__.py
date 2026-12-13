@@ -7,6 +7,7 @@
 from . import (
     auto_grade,
     beauty,
+    collage,
     color_transfer,
     film_sim,
     frame,
@@ -42,6 +43,8 @@ REGISTRY = {
     "ocr": ocr.run,
     # 加边框 / 自由排版（FEAT-256）：纯 Pillow 确定性排版，零模型
     "frame": frame.run,
+    # 拼图（FEAT-264）：同一套版式渲染器的拼贴模式，只换成品名
+    "collage": collage.run,
 }
 
 __all__ = ["REGISTRY"]
