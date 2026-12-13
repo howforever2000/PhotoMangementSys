@@ -11,7 +11,7 @@
  *     版式完全不变，预览（浏览器）与出图（Pillow）能用同一份数值；
  *   - 字号 / 描边 / 字距都按**画布高度**的比例存 —— 同一份布局在小屏预览与
  *     4K 出图上视觉一致，而不是预览好看、出图里文字小得看不见；
- *   - 元素类型只有四种（photo / text / rect / line），够拼出留白边框、
+ *   - 元素类型只有五种（photo / text / rect / line / holes），够拼出留白边框、
  *     杂志封面、胶片边、双图拼贴这些常见版式，也不至于变成半成品画图软件。
  *
  * ## 与后端的契约
@@ -22,9 +22,18 @@
 import rawFramePresets from "../../python/ai_studio/frame_presets.json" with { type: "json" };
 
 /** 成品比例。`photo` = 跟随原图比例（只加边距，不裁剪构图） */
-export type FrameRatio = "1:1" | "4:5" | "3:2" | "16:9" | "photo";
+export type FrameRatio = "1:1" | "4:5" | "3:2" | "4:3" | "6:5" | "16:9" | "photo";
 
-export type FrameElType = "photo" | "text" | "rect" | "line";
+/**
+ * 元素类型。
+ *
+ * `holes` = **齿**孔带**（2026-12-13）**：
+ * 胶片边框的齿孔不是「画一堆色块」能摆好的 —— 32 个孔手摆既累又对不齐，换个成品
+ * 尺寸还会错位。所以给它一个独立类型：盒子的**高 = 孔的边长**、**宽 = 整条孔带**，
+ * 孔数由宽度自动算，两端对齐、间距均分。几何只由 `holeRects()` 算出，
+ * 浏览器预览与 Pillow 出图共用同一个公式。
+ */
+export type FrameElType = "photo" | "text" | "rect" | "line" | "holes";
 
 export type FrameFont = "sans" | "serif" | "mono";
 
@@ -68,8 +77,8 @@ export interface FrameElement {
   lineHeight?: number;
   uppercase?: boolean;
 
-  /* ---- rect / line ---- */
-  /** 色块填充色；line 用 color */
+  /* ---- rect / line / holes ---- */
+  /** 色块填充色；line 用 color；holes 用 fill（齿孔颜色，通常是片基透光的那种白） */
   fill?: string;
 }
 
@@ -115,6 +124,8 @@ export const RATIO_ASPECT: Record<Exclude<FrameRatio, "photo">, number> = {
   "1:1": 1,
   "4:5": 4 / 5,
   "3:2": 3 / 2,
+  "4:3": 4 / 3,
+  "6:5": 6 / 5,
   "16:9": 16 / 9,
 };
 
@@ -122,8 +133,10 @@ export const RATIO_OPTIONS: Array<{ value: FrameRatio; label: string }> = [
   { value: "photo", label: "跟随原图" },
   { value: "1:1", label: "1:1 方图" },
   { value: "4:5", label: "4:5 竖图" },
-  { value: "3:2", label: "3:2 横图" },
-  { value: "16:9", label: "16:9 宽幅" },
+  { value: "6:5", label: "6:5 胶片条" },
+  { value: "4:3", label: "4:3 横图" },
+  { value: "3:2", label: "3:2 宽幅" },
+  { value: "16:9", label: "16:9 电影宽幅" },
 ];
 
 /** 长边可选值：默认 3000（足够 4K 屏、单张 JPG 约 1~2MB） */
@@ -318,6 +331,54 @@ export function lineElement(box?: Partial<FrameElement>): FrameElement {
   };
 }
 
+/** 齿孔带：盒子高 = 孔径、宽 = 整条孔带（孔数自动算） */
+export function holesElement(box?: Partial<FrameElement>): FrameElement {
+  return {
+    id: nextElementId("hl"),
+    type: "holes",
+    x: 0.03,
+    y: 0.05,
+    w: 0.94,
+    h: 0.03,
+    fill: "#e8e8e8",
+    opacity: 1,
+    ...box,
+  };
+}
+
+/**
+ * 齿孔几何（纯函数，浏览器预览与 Pillow 共用同一份公式）
+ *
+ * 输入是**像素**尺寸（齿孔是方的，用比例算会因画布宽高比被拉长），输出每个孔的位置。
+ * 规则：
+ *   - 孔径 = 盒子高（跟着盒子高度走，拖高就变大）；
+ *   - 孔数由盒子宽自动算（**孔隙 ≈ 1.15 孔径**）。这个比值不是随便定的：
+ *     参考 PhotoFrame（jackerkun.github.io/PhotoFrame，js/film-frame.js）的 135 齿孔
+ *     尺寸 —— 孔高 ≈ 短边 5.3%、孔距 ≈ 短边 10%，换算过来孔隙 ≈ 1.1~1.2 孔径；
+ *   - **两端对齐**：首孔贴左、末孔贴右，中间均分 —— 否则带子宽一点就会右边空一截。
+ */
+export interface HoleRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  r: number;
+}
+
+export function holeRects(bw: number, bh: number): HoleRect[] {
+  if (!(bw > 0) || !(bh > 0)) return [];
+  // 孔径不能超过带宽的 1/3，否则算出来只有 2 个巨孔，看起来不像胶片
+  const side = Math.max(1, Math.min(bh, bw / 3));
+  const gap = side * 1.15;
+  const count = Math.max(2, Math.floor((bw + gap) / (side + gap)));
+  const step = count > 1 ? (bw - side) / (count - 1) : 0;
+  const y = (bh - side) / 2;
+  const r = side * 0.23;
+  const out: HoleRect[] = [];
+  for (let i = 0; i < count; i += 1) out.push({ x: i * step, y, w: side, h: side, r });
+  return out;
+}
+
 /** 按类型造一个新元素（「添加」按钮用） */
 export function makeElement(type: FrameElType, srcIndex = 0): FrameElement {
   switch (type) {
@@ -327,6 +388,8 @@ export function makeElement(type: FrameElType, srcIndex = 0): FrameElement {
       return textElement();
     case "rect":
       return rectElement();
+    case "holes":
+      return holesElement();
     default:
       return lineElement();
   }
@@ -386,7 +449,12 @@ export function defaultFrameDoc(): FrameDoc {
 export function normalizeFrameDoc(input: unknown): FrameDoc {
   const raw = (input ?? {}) as Partial<FrameDoc> & { elements?: unknown };
   const ratio: FrameRatio =
-    raw.ratio === "1:1" || raw.ratio === "4:5" || raw.ratio === "3:2" || raw.ratio === "16:9"
+    raw.ratio === "1:1" ||
+    raw.ratio === "4:5" ||
+    raw.ratio === "3:2" ||
+    raw.ratio === "4:3" ||
+    raw.ratio === "6:5" ||
+    raw.ratio === "16:9"
       ? raw.ratio
       : "photo";
   const longEdge = clamp(Number(raw.longEdge) || 3000, 600, 12000);
@@ -400,7 +468,7 @@ export function normalizeFrameDoc(input: unknown): FrameDoc {
   return { version: 1, ratio, bg, longEdge, elements };
 }
 
-const VALID_TYPES: FrameElType[] = ["photo", "text", "rect", "line"];
+const VALID_TYPES: FrameElType[] = ["photo", "text", "rect", "line", "holes"];
 
 export function normalizeElement(input: unknown): FrameElement | null {
   const raw = (input ?? {}) as Partial<FrameElement>;
@@ -436,6 +504,7 @@ export function normalizeElement(input: unknown): FrameElement | null {
     el.uppercase = !!raw.uppercase;
   }
   if (type === "rect") el.fill = typeof raw.fill === "string" ? raw.fill : "#111111";
+  if (type === "holes") el.fill = typeof raw.fill === "string" ? raw.fill : "#e8e8e8";
   if (type === "line") el.color = typeof raw.color === "string" ? raw.color : "#111111";
   return el;
 }

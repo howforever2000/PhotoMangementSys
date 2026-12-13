@@ -187,5 +187,67 @@ class TestChainOp(unittest.TestCase):
         self.assertGreater(out.width, 600)
 
 
+class TestSprocketHoles(unittest.TestCase):
+    """齿孔带（2026-12-13）：几何必须与前端 `holeRects()` 逐条一致。"""
+
+    def test_holes_are_square_and_edge_aligned(self):
+        band = fr.hole_rects(2880, 117)
+        self.assertGreaterEqual(len(band), 8)
+        for hx, hy, hw, hh, _r in band:
+            self.assertEqual(hw, hh)
+        self.assertEqual(band[0][0], 0.0)
+        self.assertAlmostEqual(band[-1][0] + band[-1][2], 2880)
+        gaps = [band[i + 1][0] - (band[i][0] + band[i][2]) for i in range(len(band) - 1)]
+        for g in gaps:
+            self.assertAlmostEqual(g, gaps[0])
+
+    def test_holes_shrink_in_count_when_hole_grows(self):
+        self.assertLess(len(fr.hole_rects(2880, 120)), len(fr.hole_rects(2880, 60)))
+
+    def test_holes_degenerate_input_is_empty(self):
+        self.assertEqual(fr.hole_rects(0, 0), [])
+        self.assertTrue(all(r[2] > 0 and r[3] > 0 for r in fr.hole_rects(10, 1000)))
+
+    def test_ratio_6_5_is_film_strip(self):
+        self.assertEqual(fr.canvas_size({"ratio": "6:5", "longEdge": 3000}, 1.5), (3000, 2500))
+
+    def test_film_presets_have_two_perforated_rails(self):
+        films = [p for p in fr.presets() if p["id"].startswith("film")]
+        self.assertGreaterEqual(len(films), 3)
+        for p in films:
+            doc = p["doc"]
+            self.assertEqual(doc["ratio"], "6:5", p["id"])
+            bands = [e for e in doc["elements"] if e.get("type") == "holes"]
+            self.assertEqual(len(bands), 2, p["id"])
+
+    def test_film_preset_renders_holes_in_base_color(self):
+        """孔是画上去的（不是漏出白底）：取样孔中心，颜色应接近版式里的 fill。"""
+        doc = [p for p in fr.presets() if p["id"] == "film"][0]["doc"]
+        out = fr.render_on(_solid(600, 400, (60, 60, 60)), doc, {})
+        self.assertEqual(out.size, (3000, 2500))
+        band = next(e for e in doc["elements"] if e.get("type") == "holes")
+        bx = int(round(band["x"] * out.width))
+        by = int(round(band["y"] * out.height))
+        bw = int(round(band["w"] * out.width))
+        bh = int(round(band["h"] * out.height))
+        hx, hy, hw, hh, _r = fr.hole_rects(bw, bh)[0]
+        px = out.getpixel((bx + int(hx + hw / 2), by + int(hy + hh / 2)))
+        self.assertGreater(min(px), 230, f"孔中心应当是亮色，实测 {px}")
+
+    def test_holes_element_type_is_drawn(self):
+        doc = {
+            "ratio": "1:1",
+            "bg": "#000000",
+            "longEdge": 600,
+            "elements": [{"type": "holes", "x": 0.1, "y": 0.1, "w": 0.8, "h": 0.1, "fill": "#ffffff"}],
+        }
+        out = fr.render_on(Image.new("RGB", (600, 600), (0, 0, 0)), doc, {})
+        # 第一孔中心必须是白的（=真的画了齿孔，而不是被当成未知类型丢掉）
+        band = fr.hole_rects(int(0.8 * out.width), int(0.1 * out.height))[0]
+        cx = int(0.1 * out.width + band[0] + band[2] / 2)
+        cy = int(0.1 * out.height + band[1] + band[3] / 2)
+        self.assertGreater(min(out.getpixel((cx, cy))), 200)
+
+
 if __name__ == "__main__":
     unittest.main()

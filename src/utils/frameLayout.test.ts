@@ -20,6 +20,7 @@ import {
   canvasPixels,
   duplicateElement,
   frameJobPlan,
+  holeRects,
   moveElement,
   normalizeFrameDoc,
   normalizeElement,
@@ -44,6 +45,34 @@ test("canvasPixels：长边固定，短边按比例（竖图也不例外）", ()
   // 比例表本身自洽
   assert.equal(canvasPixels({ ratio: "16:9", longEdge: 1600 }).height, 900);
   assert.ok(Math.abs(RATIO_ASPECT["4:5"] - 0.8) < 1e-9);
+  // 6:5 = 胶片条（齿孔带需要比 3:2 更窄的画布才像胶片）
+  assert.deepEqual(canvasPixels({ ratio: "6:5", longEdge: 3000 }), { width: 3000, height: 2500 });
+});
+
+test("holeRects：方孔、两端对齐、按宽度自动算孔数", () => {
+  const band = holeRects(2880, 117);
+  assert.ok(band.length >= 8, "3000px 长的齿孔带不能只排几个孔");
+  // 方孔：宽 = 高（用比例算会被画布宽高比拉长）
+  for (const h of band) assert.equal(h.w, h.h);
+  // 两端对齐：首孔贴左、末孔贴右
+  assert.equal(band[0].x, 0);
+  assert.ok(Math.abs(band[band.length - 1].x + band[band.length - 1].w - 2880) < 1e-9);
+  // 间距均分
+  const gaps = band.slice(1).map((h, i) => h.x - (band[i].x + band[i].w));
+  for (const g of gaps) assert.ok(Math.abs(g - gaps[0]) < 1e-9, "孔距必须相等");
+  // 垂直居中
+  assert.ok(Math.abs(band[0].y + band[0].h / 2 - 117 / 2) < 1e-9);
+});
+
+test("holeRects：孔高跟着盒子高度走，孔数随宽度增加", () => {
+  const small = holeRects(2880, 60);
+  const big = holeRects(2880, 120);
+  assert.ok(big.length < small.length, "孔变大，孔数自然变少");
+  assert.equal(small[0].h, 60);
+  assert.equal(big[0].h, 120);
+  // 退入参数不能抛错、不能返回负尺寸
+  assert.deepEqual(holeRects(0, 0), []);
+  assert.ok(holeRects(10, 1000).every((h) => h.w > 0 && h.h > 0));
 });
 
 test("applyTokens：已知键替换、未知键保留原文、键名大小写不敏感", () => {
@@ -189,5 +218,20 @@ test("预设：每一份都能被 normalize 完整保留下来", () => {
       assert.ok(el.w > 0 && el.h > 0, `${p.id} 出现零尺寸元素`);
       if (el.type === "photo") assert.ok((el.srcIndex ?? 0) >= 0);
     }
+  }
+});
+
+test("预设：胶片系列必须真的有齿孔带（上下一共两条）", () => {
+  const films = FRAME_PRESETS.filter((p) => p.id.startsWith("film"));
+  assert.ok(films.length >= 3, "至少深色片基 / 浅色扫描 / 电影扫描三档");
+  for (const p of films) {
+    const doc = p.build();
+    assert.equal(doc.ratio, "6:5", `${p.id} 应当用胶片条比例`);
+    const bands = doc.elements.filter((e) => e.type === "holes");
+    assert.equal(bands.length, 2, `${p.id} 应当是上下两条齿孔带`);
+    // 同一份几何：上带在上半、下带在下半
+    assert.ok(bands[0].y < 0.5 && bands[1].y > 0.5, `${p.id} 齿孔带位置不对`);
+    // 齿孔带占短边 13%（与 PhotoFrame 同口径）-> 允许±2%的版式微调
+    assert.ok(Math.abs(bands[0].h - 0.0468) < 0.02, `${p.id} 孔高偏离太远`);
   }
 });

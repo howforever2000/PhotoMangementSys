@@ -63,7 +63,14 @@ _FONTS = {
 
 _FONT_CACHE: Dict[Tuple[str, int, bool], ImageFont.FreeTypeFont] = {}
 
-RATIO_ASPECT = {"1:1": 1.0, "4:5": 0.8, "3:2": 1.5, "16:9": 16.0 / 9.0}
+RATIO_ASPECT = {
+    "1:1": 1.0,
+    "4:5": 0.8,
+    "3:2": 1.5,
+    "4:3": 4.0 / 3.0,
+    "6:5": 6.0 / 5.0,
+    "16:9": 16.0 / 9.0,
+}
 
 _PRESETS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "frame_presets.json")
 
@@ -463,6 +470,37 @@ def _draw_fill(canvas: Image.Image, el: Dict[str, Any], color_key: str) -> None:
     canvas.paste(layer, (x, y), layer)
 
 
+def hole_rects(bw: float, bh: float) -> List[Tuple[float, float, float, float, float]]:
+    """齿孔几何：与前端 `frameLayout.ts` 的 `holeRects()` **同一个公式**。
+
+    输入是像素尺寸（齿孔是方的，用比例算会被画布宽高比拉长）：
+      - 孔径 = 盒子高；孔数由盒子宽自动算（孔隙 ≈ 1.15 孔径）；
+      - 两端对齐：首孔贴左、末孔贴右，中间均分。
+    """
+    if bw <= 0 or bh <= 0:
+        return []
+    side = max(1.0, min(float(bh), float(bw) / 3.0))
+    gap = side * 1.15
+    count = max(2, int((bw + gap) // (side + gap)))
+    step = (bw - side) / (count - 1) if count > 1 else 0.0
+    y = (bh - side) / 2.0
+    r = side * 0.23
+    return [(i * step, y, side, side, r) for i in range(count)]
+
+
+def _draw_holes(canvas: Image.Image, el: Dict[str, Any]) -> None:
+    """齿孔带：盒子 = 一整条孔带，内部按 `hole_rects` 均分若干圆角方孔。"""
+    x, y, bw, bh = _box(el, canvas.width, canvas.height)
+    layer = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer)
+    color = _color(el.get("fill"), _num(el.get("opacity"), 1.0))
+    for hx, hy, hw, hh, hr in hole_rects(bw, bh):
+        draw.rounded_rectangle(
+            [hx, hy, hx + hw - 1, hy + hh - 1], radius=max(0, int(round(hr))), fill=color
+        )
+    canvas.paste(layer, (x, y), layer)
+
+
 # ---------------------------------------------------------------- 入口
 
 def _compose(
@@ -493,6 +531,8 @@ def _compose(
             _draw_text(canvas, el, main_tokens)
         elif kind == "rect":
             _draw_fill(canvas, el, "fill")
+        elif kind == "holes":
+            _draw_holes(canvas, el)
         elif kind == "line":
             _draw_fill(canvas, el, "color")
 

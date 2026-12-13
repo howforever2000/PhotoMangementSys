@@ -38,6 +38,7 @@ import {
   defaultFrameDoc,
   duplicateElement,
   frameJobPlan,
+  holeRects,
   makeElement,
   normalizeFrameDoc,
   patchElement,
@@ -194,6 +195,7 @@ const ADD_ITEMS: Array<{ type: FrameElement["type"]; label: string }> = [
   { type: "text", label: "+ 文字" },
   { type: "photo", label: "+ 图片" },
   { type: "rect", label: "+ 色块" },
+  { type: "holes", label: "+ 齿孔" },
 ];
 
 function add(type: FrameElement["type"]) {
@@ -276,6 +278,14 @@ const planText = computed(() =>
 const size = computed(() =>
   canvasPixels({ ratio: doc.value.ratio, longEdge: doc.value.longEdge }, photoAspect.value),
 );
+
+/** 选中齿孔带时告诉用户「现在是几个孔」—— 孔数由带宽自动算，不是手填的 */
+const holeCount = computed(() => {
+  const el = selected.value;
+  if (!el || el.type !== "holes") return 0;
+  const { width, height } = size.value;
+  return holeRects(el.w * width, el.h * height).length;
+});
 
 /* ---------------- 作业 ---------------- */
 
@@ -368,9 +378,9 @@ async function onCancel() {
               :class="{ on: el.id === selectedId }"
               @click="selectedId = el.id"
             >
-              <span class="fr-item-kind">{{ { photo: "图", text: "字", rect: "块", line: "线" }[el.type] }}</span>
+              <span class="fr-item-kind">{{ { photo: "图", text: "字", rect: "块", line: "线", holes: "孔" }[el.type] }}</span>
               <span class="fr-item-name">
-                {{ el.type === "photo" ? `图片 #${(el.srcIndex ?? 0) + 1}` : el.type === "text" ? el.text || "(空文字)" : el.type === "rect" ? "色块" : "线条" }}
+                {{ el.type === "photo" ? `图片 #${(el.srcIndex ?? 0) + 1}` : el.type === "text" ? el.text || "(空文字)" : el.type === "rect" ? "色块" : el.type === "holes" ? "齿孔带" : "线条" }}
               </span>
             </li>
           </ul>
@@ -543,18 +553,47 @@ async function onCancel() {
             </label>
           </template>
 
-          <!-- 色块 / 线条 -->
+          <!-- 色块 / 线条 / 齿孔 -->
           <template v-else>
             <div class="fr-row" style="margin-top: 8px">
               <label class="fr-color">
                 <input
-                  :value="selected.type === 'rect' ? selected.fill ?? '#111111' : selected.color ?? '#111111'"
+                  :value="
+                    selected.type === 'line'
+                      ? selected.color ?? '#111111'
+                      : selected.fill ?? (selected.type === 'holes' ? '#e8e8e8' : '#111111')
+                  "
                   type="color"
-                  @input="patchSelected(selected.type === 'rect' ? { fill: ($event.target as HTMLInputElement).value } : { color: ($event.target as HTMLInputElement).value })"
+                  @input="
+                    patchSelected(
+                      selected.type === 'line'
+                        ? { color: ($event.target as HTMLInputElement).value }
+                        : { fill: ($event.target as HTMLInputElement).value },
+                    )
+                  "
                 />
-                <span>{{ selected.type === "rect" ? "填充色" : "线条色" }}</span>
+                <span>
+                  {{
+                    selected.type === "line" ? "线条色" : selected.type === "holes" ? "齿孔色" : "填充色"
+                  }}
+                </span>
               </label>
             </div>
+            <!-- 齿孔：高 = 孔径，宽 = 孔带长度，孔数自动算（与出图同一个公式） -->
+            <template v-if="selected.type === 'holes'">
+              <p class="ai-note" style="margin: 6px 0 0">
+                现在 {{ holeCount }} 个孔：拖高调孔径、拉宽自动加孔（两端对齐，换成品尺寸不漂）。
+              </p>
+              <label class="fr-lbl">孔径（画布高的 %）</label>
+              <input
+                :value="selected.h"
+                type="range"
+                min="0.008"
+                max="0.08"
+                step="0.001"
+                @input="patchSelected({ h: Number(($event.target as HTMLInputElement).value) })"
+              />
+            </template>
             <label class="fr-lbl">{{ selected.type === "line" ? "线粗" : "透明度" }}</label>
             <input
               v-if="selected.type === 'line'"

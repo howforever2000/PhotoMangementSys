@@ -19,10 +19,12 @@ import {
   applyTokens,
   aspectOf,
   canvasPixels,
+  holeRects,
   snapPosition,
   type FrameDoc,
   type FrameElement,
   type FrameTokenMap,
+  type HoleRect,
 } from "../../utils/frameLayout";
 
 const props = withDefaults(
@@ -130,6 +132,21 @@ function lineStyle(el: FrameElement): Record<string, string> {
   return { background: el.color ?? "#111111" };
 }
 
+/**
+ * 齿孔带：用 SVG 画（`viewBox` 就是孔带的像素盒子，因此 1:1 映射、不拉伸）。
+ * 几何来自 `holeRects()`，与 Pillow 出图同源 —— 预览里数出几个孔，出图就是几个。
+ */
+const holesById = computed(() => {
+  const map: Record<string, { w: number; h: number; holes: HoleRect[] }> = {};
+  for (const el of props.doc.elements) {
+    if (el.type !== "holes") continue;
+    const bw = Math.max(1, el.w * canvasW.value);
+    const bh = Math.max(1, el.h * canvasH.value);
+    map[el.id] = { w: bw, h: bh, holes: holeRects(bw, bh) };
+  }
+  return map;
+});
+
 /** 文字预览：占位符按当前素材的 EXIF 填上（缺值保留 {token} 原文，便于发现打错） */
 function previewText(el: FrameElement): string {
   return applyTokens(el.text ?? "", props.tokens);
@@ -143,6 +160,7 @@ function labelOf(el: FrameElement): string {
   if (el.type === "photo") return "图片";
   if (el.type === "text") return "文字";
   if (el.type === "rect") return "色块";
+  if (el.type === "holes") return "齿孔";
   return "线条";
 }
 
@@ -277,6 +295,24 @@ defineExpose({ outSize });
         </div>
 
         <div v-else-if="el.type === 'rect'" class="fr-el-fill" :style="rectStyle(el)"></div>
+        <svg
+          v-else-if="el.type === 'holes' && holesById[el.id]"
+          class="fr-el-fill fr-el-holes"
+          :viewBox="`0 0 ${holesById[el.id].w} ${holesById[el.id].h}`"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
+          <rect
+            v-for="(h, i) in holesById[el.id].holes"
+            :key="i"
+            :x="h.x"
+            :y="h.y"
+            :width="h.w"
+            :height="h.h"
+            :rx="h.r"
+            :fill="el.fill ?? '#e8e8e8'"
+          />
+        </svg>
         <div v-else class="fr-el-fill" :style="lineStyle(el)"></div>
 
         <!-- 选中标记 + 右下角缩放手柄（只给出可操作提示，真正的位移由全局指针事件算） -->
@@ -367,6 +403,11 @@ defineExpose({ outSize });
   width: 100%;
   height: 100%;
   pointer-events: none;
+}
+/* 齿孔带：SVG 自己管填充，不设 background（否则孔与底色糊成一片） */
+.fr-el-holes {
+  display: block;
+  overflow: visible;
 }
 
 /* 选中标签：贴在元素左上，不遮住内容本身的可视判断 */

@@ -84,7 +84,15 @@
         "bg": "#ffffff",
         "longEdge": 3000,
         "elements": [
-          { "type": "photo", "x": 0.08, "y": 0.08, "w": 0.84, "h": 0.84, "fit": "contain", "srcIndex": 0 }
+          {
+            "type": "photo",
+            "x": 0.08,
+            "y": 0.08,
+            "w": 0.84,
+            "h": 0.84,
+            "fit": "contain",
+            "srcIndex": 0
+          }
         ]
       }
     },
@@ -97,7 +105,15 @@
         "bg": "#0d0d10",
         "longEdge": 3000,
         "elements": [
-          { "type": "photo", "x": 0.06, "y": 0.05, "w": 0.88, "h": 0.88, "fit": "contain", "srcIndex": 0 },
+          {
+            "type": "photo",
+            "x": 0.06,
+            "y": 0.05,
+            "w": 0.88,
+            "h": 0.88,
+            "fit": "contain",
+            "srcIndex": 0
+          },
           {
             "type": "text",
             "x": 0.06,
@@ -159,7 +175,14 @@
             "letterSpacing": 0.12,
             "color": "#1a1a1a"
           },
-          { "type": "rect", "x": 0.08, "y": 0.175, "w": 0.16, "h": 0.004, "fill": "#1a1a1a" },
+          {
+            "type": "rect",
+            "x": 0.08,
+            "y": 0.175,
+            "w": 0.16,
+            "h": 0.004,
+            "fill": "#1a1a1a"
+          },
           {
             "type": "text",
             "x": 0.08,
@@ -171,7 +194,15 @@
             "letterSpacing": 0.08,
             "color": "#6b6b6b"
           },
-          { "type": "photo", "x": 0.08, "y": 0.25, "w": 0.84, "h": 0.58, "fit": "contain", "srcIndex": 0 },
+          {
+            "type": "photo",
+            "x": 0.08,
+            "y": 0.25,
+            "w": 0.84,
+            "h": 0.58,
+            "fit": "contain",
+            "srcIndex": 0
+          },
           {
             "type": "text",
             "x": 0.08,
@@ -219,7 +250,15 @@
         "bg": "#ffffff",
         "longEdge": 3000,
         "elements": [
-          { "type": "photo", "x": 0.07, "y": 0.05, "w": 0.86, "h": 0.4, "fit": "cover", "srcIndex": 0 },
+          {
+            "type": "photo",
+            "x": 0.07,
+            "y": 0.05,
+            "w": 0.86,
+            "h": 0.4,
+            "fit": "cover",
+            "srcIndex": 0
+          },
           {
             "type": "text",
             "x": 0.07,
@@ -241,7 +280,15 @@
             "color": "#777777",
             "align": "right"
           },
-          { "type": "photo", "x": 0.07, "y": 0.5, "w": 0.86, "h": 0.4, "fit": "cover", "srcIndex": 1 },
+          {
+            "type": "photo",
+            "x": 0.07,
+            "y": 0.5,
+            "w": 0.86,
+            "h": 0.4,
+            "fit": "cover",
+            "srcIndex": 1
+          },
           {
             "type": "text",
             "x": 0.07,
@@ -269,35 +316,188 @@
     {
       "id": "film",
       "label": "胶片边框",
-      "hint": "黑底 + 右侧竖排参数，模拟底片片基边缘",
+      "hint": "135 齿孔胶片：深色片基 + 琥珀色边字，上边印片名与帧号、下边印机型参数",
       "doc": {
-        "ratio": "3:2",
-        "bg": "#111111",
+        "ratio": "6:5",
+        "bg": "#20201f",
         "longEdge": 3000,
         "elements": [
-          { "type": "photo", "x": 0.04, "y": 0.07, "w": 0.8, "h": 0.86, "fit": "contain", "srcIndex": 0 },
-          { "type": "rect", "x": 0.87, "y": 0.07, "w": 0.002, "h": 0.86, "fill": "#3a3a3a" },
           {
-            "type": "text",
-            "x": 0.895,
-            "y": 0.07,
-            "w": 0.09,
-            "h": 0.4,
-            "text": "{iso}",
-            "fontSize": 0.014,
-            "letterSpacing": 0.1,
-            "color": "#c9c9c9"
+            "type": "photo",
+            "x": 0.0375,
+            "y": 0.13,
+            "w": 0.9249999999999999,
+            "h": 0.74,
+            "fit": "contain",
+            "srcIndex": 0
+          },
+          {
+            "type": "holes",
+            "x": 0.02,
+            "y": 0.065,
+            "w": 0.96,
+            "h": 0.0468,
+            "fill": "#ffffff"
+          },
+          {
+            "type": "holes",
+            "x": 0.02,
+            "y": 0.8882,
+            "w": 0.96,
+            "h": 0.0468,
+            "fill": "#ffffff"
           },
           {
             "type": "text",
-            "x": 0.895,
-            "y": 0.9,
-            "w": 0.09,
+            "x": 0.0267,
+            "y": 0.0155,
+            "w": 0.62,
+            "h": 0.032,
+            "text": "KODAK PORTRA 400  ·  01",
+            "fontSize": 0.026,
+            "weight": "bold",
+            "font": "mono",
+            "letterSpacing": 0.06,
+            "color": "#d19a64"
+          },
+          {
+            "type": "text",
+            "x": 0.0267,
+            "y": 0.9525,
+            "w": 0.95,
             "h": 0.03,
-            "text": "{date}",
-            "fontSize": 0.013,
-            "letterSpacing": 0.04,
-            "color": "#8a8a8a"
+            "text": "135  {camera}  {lens}  {aperture}  {shutter}  {iso}  {date}",
+            "fontSize": 0.02,
+            "weight": "bold",
+            "font": "mono",
+            "letterSpacing": 0.02,
+            "color": "#d19a64"
+          }
+        ]
+      }
+    },
+    {
+      "id": "film_light",
+      "label": "胶片边框 · 浅色扫描",
+      "hint": "浅色片基（平扫胶片的样子）+ 炭黑边字，其它与「胶片边框」一致",
+      "doc": {
+        "ratio": "6:5",
+        "bg": "#dedbd4",
+        "longEdge": 3000,
+        "elements": [
+          {
+            "type": "photo",
+            "x": 0.0375,
+            "y": 0.13,
+            "w": 0.9249999999999999,
+            "h": 0.74,
+            "fit": "contain",
+            "srcIndex": 0
+          },
+          {
+            "type": "holes",
+            "x": 0.02,
+            "y": 0.065,
+            "w": 0.96,
+            "h": 0.0468,
+            "fill": "#ffffff"
+          },
+          {
+            "type": "holes",
+            "x": 0.02,
+            "y": 0.8882,
+            "w": 0.96,
+            "h": 0.0468,
+            "fill": "#ffffff"
+          },
+          {
+            "type": "text",
+            "x": 0.0267,
+            "y": 0.0155,
+            "w": 0.62,
+            "h": 0.032,
+            "text": "KODAK PORTRA 400  ·  01",
+            "fontSize": 0.026,
+            "weight": "bold",
+            "font": "mono",
+            "letterSpacing": 0.06,
+            "color": "#353431"
+          },
+          {
+            "type": "text",
+            "x": 0.0267,
+            "y": 0.9525,
+            "w": 0.95,
+            "h": 0.03,
+            "text": "135  {camera}  {lens}  {aperture}  {shutter}  {iso}  {date}",
+            "fontSize": 0.02,
+            "weight": "bold",
+            "font": "mono",
+            "letterSpacing": 0.02,
+            "color": "#353431"
+          }
+        ]
+      }
+    },
+    {
+      "id": "film_cinema",
+      "label": "胶片边框 · 电影扫描",
+      "hint": "近黑片基 + 米白边字（电影扫描的暗调），其它与「胶片边框」一致",
+      "doc": {
+        "ratio": "6:5",
+        "bg": "#171a1e",
+        "longEdge": 3000,
+        "elements": [
+          {
+            "type": "photo",
+            "x": 0.0375,
+            "y": 0.13,
+            "w": 0.9249999999999999,
+            "h": 0.74,
+            "fit": "contain",
+            "srcIndex": 0
+          },
+          {
+            "type": "holes",
+            "x": 0.02,
+            "y": 0.065,
+            "w": 0.96,
+            "h": 0.0468,
+            "fill": "#ffffff"
+          },
+          {
+            "type": "holes",
+            "x": 0.02,
+            "y": 0.8882,
+            "w": 0.96,
+            "h": 0.0468,
+            "fill": "#ffffff"
+          },
+          {
+            "type": "text",
+            "x": 0.0267,
+            "y": 0.0155,
+            "w": 0.62,
+            "h": 0.032,
+            "text": "KODAK PORTRA 400  ·  01",
+            "fontSize": 0.026,
+            "weight": "bold",
+            "font": "mono",
+            "letterSpacing": 0.06,
+            "color": "#f1eee4"
+          },
+          {
+            "type": "text",
+            "x": 0.0267,
+            "y": 0.9525,
+            "w": 0.95,
+            "h": 0.03,
+            "text": "135  {camera}  {lens}  {aperture}  {shutter}  {iso}  {date}",
+            "fontSize": 0.02,
+            "weight": "bold",
+            "font": "mono",
+            "letterSpacing": 0.02,
+            "color": "#f1eee4"
           }
         ]
       }
