@@ -11022,7 +11022,53 @@
       ],
       "created_at": "2026-12-13T22:40:00+08:00",
       "updated_at": "2026-12-13T22:40:00+08:00"
+    },
+    {
+      "id": "FEAT-264",
+      "name": "拼图工具：常用模板 + 间距圆角底色 + 换格，复用加边框的版式渲染器",
+      "module": "src/utils/collageLayout.ts；src/data/collage_templates.json；src/components/workshop/CollageTool.vue；src/views/Workshop.vue；src/components/workshop/ToolIcon.vue；python/ai_studio/op_catalog.json；python/ai_studio/workflows/collage.py；python/ai_studio/workflows/frame.py",
+      "status": "done",
+      "purpose": "用户要拼图功能（「加拼图，加常用的」），并去掉了两档胶片预设。设计口径先与用户确认过：入口独立成工具，但底层不写第二套渲染。",
+      "implementation": {
+        "入口独立 / 底层共用": "拼图的成品本质上就是「一份引用多张照片的 FrameDoc」，而 frameJobPlan() 见到多个 srcIndex 就按 collage 出 1 张、frame.py 用同一规则决定循环。所以拼图工具只做「模板 → 版式」这一步：预览复用 FrameCanvas，出图复用 frame_render.py，后端没有任何新渲染代码。",
+        "模板表": "src/data/collage_templates.json（8 套常用：左右两格 / 上下两格 / 左大右二 / 上大下二 / 四宫格 / 上一下四 / 六宫格 / 九宫格），cells 用 [行, 列, 跨行?, 跨列?] 描述，带 span 才能表达「左大右二」。",
+        "间距=短边比例": "拼图要的是视觉等距：拿宽算横缝、拿高算竖缝，在 16:9 上会明显看出粗细不一。所以 gap 定义成短边的比例，再分别换算成 x/y 方向的比例（gx = gapPx，gy = gapPx / 画布高）。",
+        "换格": "用 order 数组把「第 i 格放托盘的哪张」与模板解耦：swapSlots 只换数组两项，模板与几何不动；order 直接落进 photo 元素的 srcIndex，所以预览与出图天然一致。",
+        "满格裁切": "默认 fit=cover（拼图惯例，会裁掉边角），面板可切换成 contain（完整显示、留底色）。半径按格子短边比例，与加边框的圆角语义相同。",
+        "工作流": "新增 workflows/collage.py 只调用 frame.run_collage()：执行逻辑一行不重复，差别只有落盘名（拼图.jpg 而不是 拼贴_边框.jpg）。op_catalog.json 里 collage 工具复用 op=frame。",
+        "顺带加固": "python/tests/test_catalog_registry.py 新增交叉守卫：op_catalog.json 里每个 runtime=python 的工具都必须在 REGISTRY 里有同名入口 —— 少登记一条以前只会在日志里出现「未知工具」而不被任何测试发现。"
+      },
+      "highlights": [
+        "拼图与加边框共用一份几何，不可能出现「预览对齐、出图错位」",
+        "张数变自动换模板（丢 3 张就看到 3 格版式），手动选过才固定",
+        "拼图也能作为 frame 步进入创意组合（版式走同一份 frameDraft 交接）"
+      ],
+      "tests": [
+        "npm test → 508 passed（新增 collageLayout.test.ts 9 项：格子恰好铺满 / 横竖缝像素等宽 / 间距极限不出畸形格 / 张数选模板 / 顺序对调 / 产物是合法 FrameDoc）",
+        "pytest：test_frame_render 26 + test_catalog_registry 4 + preview 3 全过；cargo check 通过",
+        "Pillow 实渲 4 宫格 / 左大右二 / 上一下四 / 九宫格 四种模板核对，格子与间距目视正确"
+      ],
+      "keywords": [
+        "拼图",
+        "collage",
+        "模板",
+        "间距",
+        "宫格",
+        "cover",
+        "swapSlots",
+        "collage_templates"
+      ],
+      "related_files": [
+        "src/utils/collageLayout.ts",
+        "src/data/collage_templates.json",
+        "src/components/workshop/CollageTool.vue",
+        "python/ai_studio/workflows/collage.py",
+        "python/ai_studio/op_catalog.json",
+        "python/tests/test_catalog_registry.py"
+      ],
+      "created_at": "2026-12-13T23:55:00+08:00",
+      "updated_at": "2026-12-13T23:55:00+08:00"
     }
   ],
-  "updated": "2026-12-13T22:40:00+08:00"
+  "updated": "2026-12-13T23:55:00+08:00"
 }
