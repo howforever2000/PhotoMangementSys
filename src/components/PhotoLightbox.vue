@@ -152,7 +152,6 @@ function onKey(e: KeyboardEvent) {
   const tag = (e.target as HTMLElement | null)?.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA") {
     if (e.key === "Escape") {
-      tagPanelOpen.value = false;
       (e.target as HTMLElement).blur();
     }
     return;
@@ -434,13 +433,42 @@ const rating = ref(0);
 /** 用户标签（photo_content_scan.user_tags） */
 const tags = ref<string[]>([]);
 const tagInput = ref("");
-const tagPanelOpen = ref(false);
+/** 标签输入框（操作栏的「标签」按钮要把焦点送到这里） */
+const tagInputEl = ref<HTMLInputElement | null>(null);
+
+/**
+ * 信息栏各区块的折叠状态（空数组 = 全部展开）。
+ *
+ * 信息栏从「一条长列表」变成「可收纳的区块」：一屏里六块内容（相机 / AI / 标签 /
+ * 文件 / 影调）全部展开时，最后一块永远在滚动线以下。
+ * 状态存在组件里而不是 localStorage：这是「看一眼这张图」的临时开合，
+ * 不该跨照片、跨会话记住 —— 否则下次点开另一张图，区块莫名是关闭的。
+ */
+const closedSecs = ref<string[]>([]);
+const SEC_KEYS = ["camera", "ai", "tags", "file", "tone"] as const;
+
+function secOpen(key: string): boolean {
+  return !closedSecs.value.includes(key);
+}
+
+function toggleSec(key: string): void {
+  closedSecs.value = secOpen(key)
+    ? [...closedSecs.value, key]
+    : closedSecs.value.filter((k) => k !== key);
+}
+
+/** 当前是否「全部折叠」（按钮文案据此切换） */
+const allSecsClosed = computed(() => closedSecs.value.length >= SEC_KEYS.length);
+
+/** 全部折叠 / 全部展开：一次收起整栏，把窗口还给照片 */
+function toggleAllSecs(): void {
+  closedSecs.value = allSecsClosed.value ? [] : [...SEC_KEYS];
+}
 
 async function loadUserMeta(path: string) {
   rating.value = 0;
   tags.value = [];
   tagInput.value = "";
-  tagPanelOpen.value = false;
   try {
     const rows = await albumStore.getPhotoRatings([path]);
     rating.value = rows.find(([p]) => p === path)?.[1] ?? 0;
@@ -515,6 +543,20 @@ function addTag() {
 
 function removeTag(t: string) {
   void saveTags(tags.value.filter((x) => x !== t));
+}
+
+/**
+ * 操作栏「标签」按钮：把用户送到信息栏的标签区块。
+ *
+ * 旧形态是在照片上方弹一个浮层输入框 —— 它恰好压在画面上，
+ * 又和右侧信息栏里同一张照片的信息分居两处。标签是照片的属性，
+ * 应该和 EXIF、地点待在同一个地方；按钮只负责「展开 + 滚到 + 聚焦」。
+ */
+async function openTags(): Promise<void> {
+  metaCollapsed.value = false;
+  closedSecs.value = closedSecs.value.filter((k) => k !== "tags");
+  await nextTick();
+  tagInputEl.value?.focus();
 }
 
 /** 删除按钮：仅向父视图发出请求，确认流程与列表更新由父视图负责 */
@@ -754,6 +796,15 @@ void initForCurrentPhoto();
         <!-- 信息栏：按「何时 → 何地 → 怎么拍的 → AI 认出了什么 → 文件本身」排序 -->
         <!-- FEAT-250：小窗不显示信息栏（内容全部来自数据库，小窗没有库） -->
         <aside v-if="!minimal && !metaCollapsed" class="lb-meta">
+          <!-- 信息栏顶栏：全部折叠 / 全部展开。
+               收起后只剩日期/地点/路径这三行最核心的信息，窗口还给照片。 -->
+          <div class="lb-meta-bar">
+            <span class="lb-meta-bar-h">照片信息</span>
+            <button class="lb-meta-bar-btn" type="button" @click="toggleAllSecs">
+              {{ allSecsClosed ? "全部展开" : "全部折叠" }}
+            </button>
+          </div>
+
           <!-- 何时 -->
           <div class="lb-date">
             <template v-if="meta?.shoot_time">
@@ -780,8 +831,10 @@ void initForCurrentPhoto();
             v-if="meta?.shutter_speed || meta?.shutter_num || meta?.aperture || meta?.aperture_num || meta?.iso || meta?.iso_num || meta?.focal_length || meta?.focal_num"
             class="lb-sec"
           >
-            <div class="lb-sec-h">相机</div>
-            <div class="lb-params">
+            <button class="lb-sec-h" type="button" :aria-expanded="secOpen('camera')" @click="toggleSec('camera')">
+              相机<span class="lb-sec-chev" :class="{ open: secOpen('camera') }">›</span>
+            </button>
+            <div v-show="secOpen('camera')" class="lb-params">
               <div v-if="meta?.shutter_speed || meta?.shutter_num" class="lb-p">
                 <b>{{ meta.shutter_speed ?? meta.shutter_num }}</b><span>快门</span>
               </div>
@@ -799,27 +852,65 @@ void initForCurrentPhoto();
 
           <!-- AI 认出了什么 -->
           <div v-if="meta?.category" class="lb-sec">
-            <div class="lb-sec-h">AI 识别</div>
-            <div class="lb-chips">
-              <span class="lb-chip">
-                {{ categoryLabel(meta.category) }}<template v-if="meta.sub_category"> · {{ meta.sub_category }}</template>
-              </span>
-              <span v-if="meta.label" class="lb-chip lb-chip--ghost">{{ meta.label }}</span>
-              <span v-for="pid in (meta.person_ids ?? [])" :key="pid" class="lb-chip lb-chip--ghost">
-                {{ personLabel(pid) }}
-              </span>
+            <button class="lb-sec-h" type="button" :aria-expanded="secOpen('ai')" @click="toggleSec('ai')">
+              AI 识别<span class="lb-sec-chev" :class="{ open: secOpen('ai') }">›</span>
+            </button>
+            <div v-show="secOpen('ai')">
+              <div class="lb-chips">
+                <span class="lb-chip">
+                  {{ categoryLabel(meta.category) }}<template v-if="meta.sub_category"> · {{ meta.sub_category }}</template>
+                </span>
+                <span v-if="meta.label" class="lb-chip lb-chip--ghost">{{ meta.label }}</span>
+                <span v-for="pid in (meta.person_ids ?? [])" :key="pid" class="lb-chip lb-chip--ghost">
+                  {{ personLabel(pid) }}
+                </span>
+              </div>
+              <div v-if="meta.confidence" class="lb-conf">
+                <span>置信度</span>
+                <span class="lb-conf-bar"><i :style="{ width: `${(meta.confidence * 100).toFixed(1)}%` }"></i></span>
+                <b>{{ (meta.confidence * 100).toFixed(1) }}%</b>
+              </div>
             </div>
-            <div v-if="meta.confidence" class="lb-conf">
-              <span>置信度</span>
-              <span class="lb-conf-bar"><i :style="{ width: `${(meta.confidence * 100).toFixed(1)}%` }"></i></span>
-              <b>{{ (meta.confidence * 100).toFixed(1) }}%</b>
+          </div>
+
+          <!-- 标签：照片的属性，和 EXIF / 地点待在同一个侧栏。
+               旧版是浮在照片上方的面板 —— 盖住画面，也和其它信息分居两处。 -->
+          <div class="lb-sec">
+            <button class="lb-sec-h" type="button" :aria-expanded="secOpen('tags')" @click="toggleSec('tags')">
+              标签<span v-if="tags.length" class="lb-sec-n">{{ tags.length }}</span>
+              <span class="lb-sec-chev" :class="{ open: secOpen('tags') }">›</span>
+            </button>
+            <div v-show="secOpen('tags')">
+              <div v-if="tags.length" class="lb-tag-list">
+                <span v-for="t in tags" :key="t" class="lb-tag">
+                  {{ t }}
+                  <button class="lb-tag-x" title="移除标签" @click="removeTag(t)">✕</button>
+                </span>
+              </div>
+              <p v-else class="lb-tag-empty">还没有标签。标签会进到「智能搜索 → 标签搜索」里，可用来精确找图。</p>
+              <div class="lb-tag-add">
+                <input
+                  ref="tagInputEl"
+                  v-model="tagInput"
+                  class="lb-tag-input"
+                  placeholder="输入标签后回车（最多 20 个）"
+                  maxlength="30"
+                  aria-label="添加标签"
+                  @keydown.enter.prevent="addTag"
+                />
+                <button class="lb-tag-add-btn" type="button" :disabled="!tagInput.trim()" @click="addTag">
+                  添加
+                </button>
+              </div>
             </div>
           </div>
 
           <!-- 文件本身 -->
           <div class="lb-sec">
-            <div class="lb-sec-h">文件</div>
-            <dl class="lb-kv">
+            <button class="lb-sec-h" type="button" :aria-expanded="secOpen('file')" @click="toggleSec('file')">
+              文件<span class="lb-sec-chev" :class="{ open: secOpen('file') }">›</span>
+            </button>
+            <dl v-show="secOpen('file')" class="lb-kv">
               <template v-if="photoInfo">
                 <dt>分辨率</dt>
                 <dd>
@@ -837,13 +928,17 @@ void initForCurrentPhoto();
 
           <!-- 影调 + 像素分布 -->
           <div v-if="photoInfo?.hist_r?.length" class="lb-sec">
-            <div class="lb-sec-h">影调</div>
-            <div class="lb-hist">
-              <canvas ref="histCanvas" width="300" height="90" class="lb-hist-canvas"></canvas>
-            </div>
-            <div class="lb-tone">
-              <span>{{ meta?.tone_type ?? "—" }}</span>
-              <span v-if="meta?.avg_luma != null">平均亮度 <b>{{ meta.avg_luma.toFixed(1) }}</b></span>
+            <button class="lb-sec-h" type="button" :aria-expanded="secOpen('tone')" @click="toggleSec('tone')">
+              影调<span class="lb-sec-chev" :class="{ open: secOpen('tone') }">›</span>
+            </button>
+            <div v-show="secOpen('tone')">
+              <div class="lb-hist">
+                <canvas ref="histCanvas" width="300" height="90" class="lb-hist-canvas"></canvas>
+              </div>
+              <div class="lb-tone">
+                <span>{{ meta?.tone_type ?? "—" }}</span>
+                <span v-if="meta?.avg_luma != null">平均亮度 <b>{{ meta.avg_luma.toFixed(1) }}</b></span>
+              </div>
             </div>
           </div>
 
@@ -881,7 +976,7 @@ void initForCurrentPhoto();
         </div>
         <span class="lb-dock-sep"></span>
 
-        <button class="lb-btn" title="添加 / 编辑标签" @click="tagPanelOpen = !tagPanelOpen">
+        <button class="lb-btn" title="在右侧信息栏里添加 / 编辑标签" @click="openTags">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20.6 13.4L13.4 20.6a2 2 0 01-2.8 0l-7.2-7.2V4h9.4l7.8 7.8a2 2 0 010 1.6z" /><circle cx="7.5" cy="7.5" r="1.4" /></svg>
           标签<span v-if="tags.length" class="lb-badge">{{ tags.length }}</span>
         </button>
@@ -932,23 +1027,6 @@ void initForCurrentPhoto();
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13" /></svg>
           删除
         </button>
-      </div>
-
-      <!-- 标签编辑面板（浮在操作栏上方，仍在窗口内） -->
-      <div v-if="!minimal && tagPanelOpen" class="lb-tag-panel" @click.stop>
-        <div v-if="tags.length" class="lb-tag-list">
-          <span v-for="t in tags" :key="t" class="lb-tag">
-            {{ t }}
-            <button class="lb-tag-x" title="移除标签" @click="removeTag(t)">✕</button>
-          </span>
-        </div>
-        <input
-          v-model="tagInput"
-          class="lb-tag-input"
-          placeholder="输入标签后回车添加（最多 20 个）"
-          maxlength="30"
-          @keydown.enter.prevent="addTag"
-        />
       </div>
     </div>
   </div>
@@ -1232,6 +1310,41 @@ void initForCurrentPhoto();
   border-radius: 4px;
 }
 
+/* 信息栏顶栏：全部折叠 / 全部展开。
+   吸顶（sticky）—— 滚到直方图时它仍在，否则想收起整栏得先滚回顶部。
+   底色用与侧栏同系的实色：吸顶元素下面是随滚动变化的文字，半透明会糊。 */
+.lb-meta-bar {
+  position: sticky;
+  top: -20px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: -20px -22px 14px;
+  padding: 20px 22px 8px;
+  background: #0d1016;
+}
+.lb-meta-bar-h {
+  font-size: 9.5px;
+  letter-spacing: 0.17em;
+  color: #767f92;
+}
+.lb-meta-bar-btn {
+  margin-left: auto;
+  padding: 2px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  background: none;
+  font-size: 10.5px;
+  color: #9aa3b5;
+  cursor: pointer;
+  transition: color var(--dur-2), border-color var(--dur-2);
+}
+.lb-meta-bar-btn:hover {
+  color: #dfe4ee;
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
 .lb-date {
   display: flex;
   align-items: baseline;
@@ -1276,20 +1389,59 @@ void initForCurrentPhoto();
 }
 
 .lb-sec { margin-top: 22px; }
+/* 区块头是按钮（可折叠），不是标题文字：
+   原样式按 div 写，这里补上按钮的默认样式重置（background/border/字体/对齐）。 */
 .lb-sec-h {
   display: flex;
   align-items: center;
   gap: 9px;
-  margin-bottom: 10px;
+  width: 100%;
+  margin: 0 0 10px;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  text-align: left;
   font-size: 9.5px;
   letter-spacing: 0.17em;
   color: #767f92;
+  cursor: pointer;
+  transition: color var(--dur-2);
+}
+.lb-sec-h:hover { color: #a8b1c2; }
+.lb-sec-h:focus-visible {
+  outline: none;
+  color: #cfd6e4;
 }
 .lb-sec-h::after {
   content: "";
   flex: 1;
   height: 1px;
   background: rgba(255, 255, 255, 0.07);
+}
+/* 右侧小箭头：开着指向下（已展开），收起时指向右 */
+.lb-sec-chev {
+  order: 1;
+  flex: none;
+  width: 12px;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1;
+  color: #767f92;
+  transition: transform var(--dur-2) var(--ease-out);
+  transform: rotate(90deg);
+}
+.lb-sec-chev.open { transform: rotate(90deg); }
+.lb-sec-chev:not(.open) { transform: rotate(0deg); }
+/* 数量角标（标签数）：跟在区块名后面，不抢“区块头”的字重 */
+.lb-sec-n {
+  margin-left: -2px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.08);
+  font-size: 10px;
+  letter-spacing: 0;
+  color: #9aa3b5;
 }
 
 .lb-params {
@@ -1486,23 +1638,7 @@ void initForCurrentPhoto();
   background: rgba(255, 255, 255, 0.08);
 }
 
-/* ── 标签面板（浮在操作栏上方，仍在窗口内）─────────────── */
-.lb-tag-panel {
-  position: absolute;
-  left: 50%;
-  bottom: 70px;
-  transform: translateX(-50%);
-  z-index: 8;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  max-width: min(560px, calc(100% - 40px));
-  border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(20, 22, 30, 0.97);
-  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
-}
+/* ── 标签（信息栏区块）──────────────────────────────── */
 .lb-tag-list { display: flex; flex-wrap: wrap; gap: 6px; }
 .lb-tag {
   display: inline-flex;
@@ -1510,6 +1646,7 @@ void initForCurrentPhoto();
   gap: 4px;
   padding: 2px 4px 2px 10px;
   font-size: 12px;
+  line-height: 1.7;
   color: #e7e9ee;
   background: rgba(255, 255, 255, 0.1);
   border-radius: 999px;
@@ -1523,8 +1660,20 @@ void initForCurrentPhoto();
   padding: 0 4px;
 }
 .lb-tag-x:hover { color: #ff8787; }
+.lb-tag-empty {
+  margin: 0 0 8px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: #767f92;
+}
+.lb-tag-add {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
 .lb-tag-input {
-  min-width: 240px;
+  flex: 1;
+  min-width: 0;
   padding: 5px 10px;
   border-radius: 8px;
   border: 1px solid rgba(255, 255, 255, 0.24);
@@ -1534,6 +1683,18 @@ void initForCurrentPhoto();
   outline: none;
 }
 .lb-tag-input:focus { border-color: rgba(106, 141, 240, 0.8); }
+.lb-tag-add-btn {
+  flex: none;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(106, 141, 240, 0.36);
+  background: rgba(106, 141, 240, 0.16);
+  color: #bdcbff;
+  font-size: 12px;
+  cursor: pointer;
+}
+.lb-tag-add-btn:hover:not(:disabled) { background: rgba(106, 141, 240, 0.26); }
+.lb-tag-add-btn:disabled { opacity: 0.4; cursor: default; }
 
 /* ── 8 向把手（与 ResizableDialog 同一套 class 约定）────── */
 .lb-layout .rzd-grip { position: absolute; z-index: 6; }
