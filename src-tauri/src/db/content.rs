@@ -1600,8 +1600,11 @@ impl Database {
         let kw = keyword.trim();
         if !kw.is_empty() {
             let like = format!("%{kw}%");
+            // `user_tags` 必须进关键词命中集（「标签搜索」）：用户自己打的标签存在
+            // `photo_content_scan.user_tags`（JSON 数组文本）里，而 AI 的 `label`
+            // 是另一列 —— 旧 SQL 只查后者，于是在大图里打的标签永远搜不到。
             sql.push_str(&format!(
-                " AND (p.content LIKE ?{n} OR p.location LIKE ?{n} OR p.label LIKE ?{n} OR p.sub_category LIKE ?{n} OR a.name LIKE ?{n} OR p.path LIKE ?{n})"
+                " AND (p.content LIKE ?{n} OR p.location LIKE ?{n} OR p.label LIKE ?{n} OR p.sub_category LIKE ?{n} OR p.user_tags LIKE ?{n} OR a.name LIKE ?{n} OR p.path LIKE ?{n})"
             ));
             binds.push(rusqlite::types::Value::Text(like));
             n += 1;

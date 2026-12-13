@@ -52,6 +52,43 @@ const error = ref("");
 const results = ref<SmartHit[]>([]);
 const thumbMap = ref<Record<string, string>>({});
 
+/**
+ * 搜索模式（用户要求「分标签搜索 / 分语义搜索」）。
+ *
+ * 为什么要拆：同一句话走的是两条完全不同的通路 ——
+ *   证据型（标签 / AI 标签 / 相册名 / 文件名的字面匹配）与感知型（CLIP 向量召回）。
+ * 旧版把两路 RRF 融合成一条结果，用户无法表达「我只要字面命中」或
+ * 「我只要长得像的照片」；语义模型未就绪时更看起来像坏了（实际是静默降级成关键词）。
+ *
+ *   tag        keyword 走 SQL LIKE（内容 / 地点 / 标签 / 用户标签 / 相册名 / 路径），
+ *              include_semantic=false —— 结果可复现、可解释；
+ *   semantic   keyword 两路向量召回（图像塔 + 描述塔）+ 同一套结构化筛选。
+ * 以图搜图是第三种独立入口（按钮），不受本开关影响。
+ */
+type SearchMode = "tag" | "semantic";
+const mode = ref<SearchMode>("tag");
+
+const modeHint = computed(() =>
+  mode.value === "tag"
+    ? "按标签 / AI 标签 / 相册名 / 文件名精确匹配；不跑语义模型，快且可复现。"
+    : "用向量理解画面与描述（如「海边日落」「一只猫」），可配合下方筛选收窄。",
+);
+
+const keywordPlaceholder = computed(() =>
+  mode.value === "tag"
+    ? "输入标签或关键词，如「猫」「成都」「2023 聚会」"
+    : "描述你想要的画面，如「海边日落」「一只猫」",
+);
+
+/** 切换模式：不自动重搜 —— 同一关键词两种模式的结果集不同，交给用户按搜索 */
+function setMode(m: SearchMode) {
+  if (mode.value === m) return;
+  mode.value = m;
+  searched.value = false;
+  results.value = [];
+  thumbMap.value = {};
+}
+
 /** FEAT-067：以图搜图 —— 当前查询图（空 = 关键词模式） */
 const queryImagePath = ref("");
 /** 人物注册表（精确过滤下拉：已命名显示真名，未命名显示编号） */
@@ -70,6 +107,8 @@ const filters = reactive({
   label: "",
   person: "",
   toneType: "",
+  /** 最低星级（0 = 不限）。评分存在 photo_ratings 表，由后端按 ≥N 过滤 */
+  minRating: 0,
 });
 
 /** 常见大类（供类别 datalist / 智能解析映射） */
@@ -240,13 +279,17 @@ async function runSearch() {
       toneType: filters.toneType || null,
       // FEAT-154：只取一页（后端截断，不多查缩略图）
       limit: SEARCH_LIMIT,
+      // 标签模式**不参与语义融合**：用户要的是字面命中，不是「看起来像」
+      includeSemantic: mode.value === "semantic",
+      // 星级过滤（0 = 不限）：后端在「截断 limit 之前」对关键词 + 语义全集统一筛一遍
+      minRating: filters.minRating || null,
     });
     queryImagePath.value = ""; // 回到关键词模式
     searched.value = true;
     await loadThumbs();
   } catch (e) {
     error.value = String(e);
-    notify.error("智能搜索失败", String(e));
+    notify.error(mode.value === "tag" ? "标签搜索失败" : "语义搜索失败", String(e));
   } finally {
     searching.value = false;
   }
@@ -282,6 +325,7 @@ function resetFilters() {
   filters.label = "";
   filters.person = "";
   filters.toneType = "";
+  filters.minRating = 0;
   results.value = [];
   searched.value = false;
   thumbMap.value = {};
@@ -435,16 +479,48 @@ function showTag(r: SmartHit): string {
       <p class="ss-subtitle">自然语言 + 多维筛选，跨相册检索照片（AI 扫描入库）</p>
     </header>
 
-    <!-- 搜索栏 -->
+    <!-- 搜索栏：先选模式（标签 / 语义），再输入与筛选。
+         两个模式的召回通路完全不同，因此做成显式开关而不是隐式融合。 -->
+    <div class="ss-modes" role="tablist" aria-label="搜索模式">
+      <button
+        class="ss-mode"
+        :class="{ on: mode === 'tag' }"
+        role="tab"
+        :aria-selected="mode === 'tag'"
+        title="按标签 / AI 标签 / 相册名 / 文件名精确匹配"
+        @click="setMode('tag')"
+      >
+        🏷 标签搜索
+      </button>
+      <button
+        class="ss-mode"
+        :class="{ on: mode === 'semantic' }"
+        role="tab"
+        :aria-selected="mode === 'semantic'"
+        title="按画面内容与描述做向量召回（需 CLIP 模型与语义索引）"
+        @click="setMode('semantic')"
+      >
+        ✨ 语义搜索
+      </button>
+    </div>
+
     <div class="ss-searchbar">
       <input
         v-model="keyword"
         class="ss-input"
         type="text"
-        placeholder='试试「海边日落」/「一只猫」/「2023年的聚会」/「成都 人像」'
+        :placeholder="keywordPlaceholder"
         @keyup.enter="runSearch"
       />
-      <button class="btn ss-btn-smart" title="解析自然语言并搜索" @click="parseNatural">✨ 智能解析</button>
+      <!-- 智能解析只在标签模式下有意义：语义模式不需要把自然语言拆成结构化筛选 -->
+      <button
+        v-if="mode === 'tag'"
+        class="btn ss-btn-smart"
+        title="解析自然语言并搜索"
+        @click="parseNatural"
+      >
+        ✨ 智能解析
+      </button>
       <button class="btn ss-btn-go" :disabled="searching" @click="runSearch">
         {{ searching ? "搜索中…" : "搜索" }}
       </button>
@@ -453,6 +529,8 @@ function showTag(r: SmartHit): string {
         🖼 以图搜图
       </button>
     </div>
+
+    <p class="ss-mode-hint">{{ modeHint }}</p>
 
     <!-- 以图搜图：查询图回显 + 退出 -->
     <p v-if="queryImagePath" class="ss-imgq">
@@ -497,6 +575,32 @@ function showTag(r: SmartHit): string {
           <option v-for="t in tones" :key="t.value" :value="t.value">{{ t.label }}</option>
         </select>
       </div>
+      <!-- 星级过滤：只看打了 ≥N 星的照片（同星再点清除） -->
+      <div class="f-item">
+        <label>星级</label>
+        <div class="f-stars" role="group" aria-label="最低星级">
+          <button
+            class="f-star f-star--off"
+            :class="{ on: filters.minRating === 0 }"
+            type="button"
+            @click="filters.minRating = 0"
+          >
+            不限
+          </button>
+          <button
+            v-for="n in 5"
+            :key="n"
+            class="f-star"
+            :class="{ on: filters.minRating === n }"
+            type="button"
+            :title="filters.minRating === n ? `清除「至少 ${n} 星」` : `只看至少 ${n} 星的照片`"
+            :aria-pressed="filters.minRating === n"
+            @click="filters.minRating = filters.minRating === n ? 0 : n"
+          >
+            ★{{ n }}
+          </button>
+        </div>
+      </div>
       <button class="btn f-reset" @click="resetFilters">清空</button>
     </div>
 
@@ -525,11 +629,23 @@ function showTag(r: SmartHit): string {
       <p class="ss-empty-text">搜索失败：{{ error }}</p>
     </div>
 
-    <!-- 未开始搜索：引导输入 -->
+    <!-- 未开始搜索：引导输入（文案跟随模式：两种模式能搜的东西不一样） -->
     <div v-else-if="!searched" class="ss-empty">
       <div class="ss-empty-icon">🔍</div>
-      <p class="ss-empty-title">输入关键词开始检索</p>
-      <p class="ss-empty-text">试试「<b>2023年的猫</b>」/「<b>成都 人像</b>」/「<b>去年春天</b>」/「<b>暗调</b>」；也可以使用下方的结构化筛选。</p>
+      <template v-if="mode === 'tag'">
+        <p class="ss-empty-title">输入标签或关键词开始检索</p>
+        <p class="ss-empty-text">
+          查找范围：用户标签 / AI 标签 / 内容描述 / 地点 / 相册名 / 文件名。
+          标签可以在大图预览的右侧信息栏里直接添加。
+        </p>
+      </template>
+      <template v-else>
+        <p class="ss-empty-title">描述你想要的画面</p>
+        <p class="ss-empty-text">
+          试试「<b>海边日落</b>」/「<b>一只猫</b>」/「<b>雪山下的湖</b>」；
+          向量召回会把「看起来像」的照片也带进来，再用下方筛选收窄。
+        </p>
+      </template>
     </div>
 
     <!-- 空结果 -->
@@ -538,16 +654,20 @@ function showTag(r: SmartHit): string {
       <p class="ss-empty-title">没有找到匹配的照片</p>
       <p class="ss-empty-text">试试放宽条件，或先在相册中执行「组合扫描」让照片具备 AI 内容与拍摄时间。</p>
       <p class="ss-empty-text">
-        想用「海边日落」「一只猫」这类自然语言搜图？去
-        <router-link to="/scan" class="ss-link">扫描中心</router-link>
-        勾选「语义向量」构建索引（需在模型设置中下载 CLIP 模型）。
+        <template v-if="mode === 'tag'">
+          想用自然语言描述找图？切到 <button class="ss-link-btn" @click="setMode('semantic')">✨ 语义搜索</button>。
+        </template>
+        <template v-else>
+          语义索引还没建？去<router-link to="/scan" class="ss-link">扫描中心</router-link>勾选「语义向量」构建索引
+          （需在模型设置中下载 CLIP 模型）；或切回 <button class="ss-link-btn" @click="setMode('tag')">🏷 标签搜索</button>。
+        </template>
       </p>
     </div>
 
     <!-- 结果 -->
     <div v-else class="ss-results">
       <p class="ss-count">
-        找到 {{ results.length }} 张照片{{ queryImagePath ? "（以图搜图，按相似度排序）" : "" }}
+        找到 {{ results.length }} 张照片{{ queryImagePath ? "（以图搜图，按相似度排序）" : mode === "tag" ? "（标签匹配）" : "（语义召回）" }}
         <span v-if="results.length >= SEARCH_LIMIT" class="ss-hint">
           （只显示前 {{ SEARCH_LIMIT }} 条，加筛选条件可缩小范围）
         </span>
@@ -707,7 +827,94 @@ function showTag(r: SmartHit): string {
 .ss-searchbar {
   display: flex;
   gap: 8px;
-  margin-bottom: 14px;
+  margin-bottom: 8px;
+}
+/* 模式开关（标签 / 语义）：两个tab而不是下拉 ——
+   只两个选项、且用户需要随时看到“现在在哪条通路上”。
+   跟全站导航同一套语言：选中 = 文字提亮 + 底部 1.5px 强调线，不用整块底色。 */
+.ss-modes {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+.ss-mode {
+  position: relative;
+  padding: 5px 2px 7px;
+  margin-right: 16px;
+  border: none;
+  background: none;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--fg-3, var(--fg-2));
+  cursor: pointer;
+  transition: color var(--dur-2) var(--ease-out);
+}
+.ss-mode:hover { color: var(--fg); }
+.ss-mode.on { color: var(--fg); font-weight: var(--fw-em, 600); }
+.ss-mode.on::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1.5px;
+  border-radius: 2px;
+  background: var(--c-accent, var(--color-primary));
+}
+.ss-mode-hint {
+  margin: 0 0 12px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--fg-3, var(--fg-2));
+}
+/* 空态/提示里的模式切换：长得像链接，但它是就地动作，不是跳转 */
+.ss-link-btn {
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  color: var(--color-primary, #e8a33d);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+/* 星级过滤：一排星等贴。选中 = 主色描边 + 浅底 ——
+   与「模式开关」的下划线语言区分开：这里是可多选的过滤值，不是一个视图切换。 */
+.f-stars {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.f-star {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
+  border-radius: 999px;
+  background: none;
+  font: inherit;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-2);
+  cursor: pointer;
+  transition:
+    color var(--dur-2) var(--ease-out),
+    border-color var(--dur-2) var(--ease-out),
+    background var(--dur-2) var(--ease-out);
+}
+.f-star:hover {
+  color: var(--fg);
+  border-color: color-mix(in srgb, var(--color-primary, #e8a33d) 45%, transparent);
+}
+.f-star.on {
+  color: var(--color-primary, #e8a33d);
+  border-color: color-mix(in srgb, var(--color-primary, #e8a33d) 60%, transparent);
+  background: color-mix(in srgb, var(--color-primary, #e8a33d) 12%, transparent);
+  font-weight: 600;
+}
+.f-star--off.on {
+  color: var(--fg);
+  border-color: color-mix(in srgb, var(--fg) 35%, transparent);
+  background: var(--hover, rgba(127, 127, 127, 0.08));
 }
 .ss-input {
   flex: 1;

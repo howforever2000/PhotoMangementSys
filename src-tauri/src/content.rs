@@ -2924,6 +2924,13 @@ pub(super) fn drop_dead_thumb_links(cards: &mut [db::TimelineCard]) -> usize {
         // FEAT-SEM：语义融合开关与相对相关度下限（默认开启 / 0.005，见 SEMANTIC_REL_FLOOR_DEFAULT）
         include_semantic: Option<bool>,
         min_similarity: Option<f64>,
+        // 星级过滤：只要评分 ≥ N 的照片（None / 0 = 不限）。
+        //
+        // 为什么在**命令层**过滤而不是写进 SQL：语义召回的两路（图像塔 / 描述塔）
+        // 走的是 `lookup_hits_keyed`，根本不经过关键词那段 SQL —— 只在 SQL 里加条件
+        // 会造成「标签模式下按星级筛了，语义模式下没筛」的诡异差异。
+        // 这里对**融合后的全集**统一筛一遍，再截断 limit，两个模式行为一致。
+        min_rating: Option<i64>,
         app: tauri::AppHandle,
         state: tauri::State<'_, AppState>,
         session: tauri::State<'_, SessionState>,
@@ -3044,6 +3051,27 @@ pub(super) fn drop_dead_thumb_links(cards: &mut [db::TimelineCard]) -> usize {
             }
         }
         // FEAT-154：按需截断 —— 前端一页只渲染 limit 条，剩下的不查缩略图
+        // 星级过滤必须发生在截断**之前**：先取 300 条再筛掉 290 条，用户看到的是 10 张，
+        // 而不是「本来有 40 张 ≥4 星的」。
+        if let Some(min) = min_rating {
+            if min > 0 && !hits.is_empty() {
+                // 空结果时不要查库：`get_photo_ratings` 会拼出 `IN ()` 这种非法 SQL，
+                // 一次空命中不该把整次搜索变成报错（"没有结果"本来就是合法答案）。
+                let db = state.0.lock().map_err(|e| format!("{:?}", e))?;
+                let paths: Vec<String> = hits.iter().map(|h| h.path.clone()).collect();
+                let rated: std::collections::HashMap<String, i64> = db
+                    .get_photo_ratings(user_id, &paths)
+                    .map_err(|e| format!("{:?}", e))?
+                    .into_iter()
+                    .collect();
+                let before = hits.len();
+                hits.retain(|h| rated.get(&h.path).copied().unwrap_or(0) >= min);
+                logger::log_info(&format!(
+                    "[smart_search] 星级 ≥{min} 过滤: {before} → {}",
+                    hits.len()
+                ));
+            }
+        }
         if let Some(l) = limit {
             if l > 0 && hits.len() > l {
                 hits.truncate(l);
