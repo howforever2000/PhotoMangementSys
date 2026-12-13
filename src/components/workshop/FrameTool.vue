@@ -22,7 +22,6 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import FrameCanvas from "./FrameCanvas.vue";
 import OutputDirField from "./ai/OutputDirField.vue";
 import AiResultPanel from "./ai/AiResultPanel.vue";
-import { useNotify } from "../../composables/useNotify";
 import { useWorkshopUiStore } from "../../stores/workshopUi";
 import { useToolJob } from "../../composables/useToolJob";
 import { resolvePhotoSrc } from "../../utils/photoSrc";
@@ -54,7 +53,6 @@ import {
 } from "../../utils/frameLayout";
 
 const props = defineProps<{ paths: string[] }>();
-const notify = useNotify();
 const ui = useWorkshopUiStore();
 
 const STORAGE_KEY = "pm-frame-doc-v1";
@@ -175,12 +173,19 @@ watch(
 
 const presetId = ref<string>(FRAME_PRESETS[0].id);
 
-function applyPreset() {
+/**
+ * 切预设就**立即**套用（2026-12-13 用户口径：不用再点一下「套用」）。
+ *
+ * 为什么干脆不再保留按钮：下拉里已经写明版式名，选中后画布没变会造成
+ * 「我以为已经换了」的误判 —— 而它又会连带让工作台里那一步的版式與面板不一致。
+ * 套用语义不变：仍然整体替换当前版式（自己拖过的改动会被覆盖，可以再拖回去）。
+ */
+function applyPreset(id?: string) {
+  if (typeof id === "string" && id) presetId.value = id;
   const p = presetById(presetId.value);
   if (!p) return;
   doc.value = normalizeFrameDoc(p.build());
   selectedId.value = null;
-  notify.success("已套用预设", `「${p.label}」—— 可以继续拖拽调整`);
 }
 
 /* ---------------- 元素增删 ---------------- */
@@ -189,7 +194,6 @@ const ADD_ITEMS: Array<{ type: FrameElement["type"]; label: string }> = [
   { type: "text", label: "+ 文字" },
   { type: "photo", label: "+ 图片" },
   { type: "rect", label: "+ 色块" },
-  { type: "line", label: "+ 线条" },
 ];
 
 function add(type: FrameElement["type"]) {
@@ -313,12 +317,14 @@ async function onCancel() {
         <div class="fr-block">
           <label class="ai-label">预设起点</label>
           <div class="fr-row">
-            <select v-model="presetId" class="ai-sel fr-grow">
+            <select
+              :value="presetId"
+              class="ai-sel fr-grow"
+              title="切换即套用：会替换当前版式（之后仍可继续拖）"
+              @change="applyPreset(($event.target as HTMLSelectElement).value)"
+            >
               <option v-for="p in FRAME_PRESETS" :key="p.id" :value="p.id">{{ p.label }}</option>
             </select>
-            <button class="ai-ghost" type="button" title="套用后会替换当前版式" @click="applyPreset">
-              套用
-            </button>
           </div>
           <p class="ai-note">{{ FRAME_PRESETS.find((p) => p.id === presetId)?.hint }}</p>
         </div>

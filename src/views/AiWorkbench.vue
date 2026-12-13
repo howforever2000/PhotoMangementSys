@@ -311,19 +311,31 @@ onMounted(async () => {
   // 落地协议：engine=chain + 可选 op（合法性这里校验，拼装在 workshopHandoff）
   if (q.engine === "chain" && !wb.busy) {
     const op = typeof q.op === "string" ? q.op : "";
-    // 工坊带来的参数（加边框的版式）：有就「带参入链」（不重置其它步），
-    // 没有才走旧的「重置为只含该算子」。
-    if (handoff && handoff.op === op && chainableOps().some((o) => o.id === op)) {
-      wb.upsertChainOp(op, handoff.params);
-      notify.info("已带入创意组合", `「${opLabel(op)}」沿用当前设置，可继续叠加其它组件`);
-    } else if (op && chainableOps().some((o) => o.id === op)) {
+    const valid = !!op && chainableOps().some((o) => o.id === op);
+    if (valid && handoff && handoff.op === op && handoff.merge) {
+      // 回程：只更新链条里那一步（从步骤卡进加边框改版式的情形）
       wb.engine = "chain";
-      wb.resetChainToOp(op);
-      notify.info("已进入创意组合", `步骤链预置「${opLabel(op)}」，可继续添加组件`);
+      wb.upsertChainOp(op, handoff.params);
+      notify.info("已更新创意组合", `「${opLabel(op)}」已同步为当前设置`);
+    } else if (valid) {
+      // 导入：干净起步 —— 只含这一步（用户口径：不要出现上一次的小工具组合），
+      // 但带上刚在面板里调好的参数（**设置**要记住）。
+      wb.engine = "chain";
+      wb.resetChainToOp(op, handoff && handoff.op === op ? handoff.params : {});
+      notify.info("已进入创意组合", `步骤链只有「${opLabel(op)}」，可继续添加组件`);
     } else if (!op) {
       wb.engine = "chain";
     }
   }
+
+  // 工作台里的「加边框」步始终跟随画布上的当前版式：用户在画布上改完直接回来
+  // （没走页头按钮）时，步骤里那份快照会是旧的 —— 表现就是「工作台参数不对，
+  // 回到面板又对了」。这里只同步已存在的那一步，不凭空新增步骤。
+  syncFrameFromDraft();
+  watch(
+    () => ui.frameDraft,
+    () => syncFrameFromDraft(),
+  );
 
   // 来源标注（FEAT-199）要读已绑定的供应商地址；读失败静默（标注只是提示）
   void ai.loadSettings().catch(() => undefined);
@@ -331,6 +343,13 @@ onMounted(async () => {
 
 async function addPhotos() {
   wb.addPaths(await pickPhotos());
+}
+
+/** 把画布上的当前版式同步给链条里的「加边框」步（没有那一步就什么都不做） */
+function syncFrameFromDraft(): void {
+  const json = ui.frameDraft;
+  if (!json || !wb.chain.some((s) => s.op === "frame")) return;
+  wb.syncOpParams("frame", { layout: json });
 }
 
 /**
@@ -343,6 +362,8 @@ async function addPhotos() {
 function openFrameTool(): void {
   const list = wb.items.map((i) => i.path);
   if (list.length) ui.tray = [...new Set([...ui.tray, ...list])];
+  // 标记「本次是去改链条里那一步的版式」：回程只更新那一步，不重置链条
+  ui.setFrameEdit(true);
   router.push({ path: "/workshop", query: { tool: "frame" } });
 }
 

@@ -43,7 +43,19 @@ interface WorkshopUiState {
    * 也不属于工作台 store 的域。带上 2KB 版式 JSON 走 query 会让地址栏/history
    * 变脏且易被截断，所以只在本会话内寄存一次；工作台落地时取走（take）。
    */
-  chainHandoff: { op: string; params: Record<string, string | number | boolean> } | null;
+  chainHandoff: {
+    op: string;
+    params: Record<string, string | number | boolean>;
+    /**
+     * true = 合并进当前链条（只更新那一步）；false = **重置成只含这一步**。
+     *
+     * 2026-12-13 用户口径：「我只是把工具导入到工作台就会出现之前的小工具组合，
+     * 这里应该无记忆，退出就默认」—— 导入 = 干净起步（replace）；
+     * 但「从链条里那一张步骤卡打开加边框改版式」是同一个工具的回程，
+     * 重置会把用户已搭好的其它步骤删掉，所以那一条路径用 merge。
+     */
+    merge: boolean;
+  } | null;
   /**
    * 加边框工具「当前版式」的副本（JSON 字符串，空 = 用户还没动过）。
    *
@@ -52,6 +64,8 @@ interface WorkshopUiState {
    * 不持久化（真正的持久化是 FrameTool 自己那份 localStorage）。
    */
   frameDraft: string;
+  /** 本次进加边框是为了改「链条里那一步」的版式（决定回程是 merge 还是 replace） */
+  frameEdit: boolean;
 }
 
 export const useWorkshopUiStore = defineStore("workshopUi", {
@@ -64,6 +78,7 @@ export const useWorkshopUiStore = defineStore("workshopUi", {
       navCollapsed: rails.workshopNav,
       chainHandoff: null,
       frameDraft: "",
+      frameEdit: false,
     };
   },
 
@@ -89,15 +104,33 @@ export const useWorkshopUiStore = defineStore("workshopUi", {
       saveRailLayout({ workshopNav: this.navCollapsed });
     },
     /** 寄存一次「带参数进创意组合」的交接（如加边框的版式） */
-    setChainHandoff(op: string, params: Record<string, string | number | boolean>): void {
-      this.chainHandoff = { op, params };
+    setChainHandoff(
+      op: string,
+      params: Record<string, string | number | boolean>,
+      merge = false,
+    ): void {
+      this.chainHandoff = { op, params, merge };
     },
     /** 加边框工具同步当前版式副本（页头的「在创意组合中打开」要用） */
     setFrameDraft(json: string): void {
       this.frameDraft = json;
     },
+    /** 标记：这次进加边框是改链条里那一步（回程合并，不重置链条） */
+    setFrameEdit(on: boolean): void {
+      this.frameEdit = on;
+    },
+    /** 取走「是否改链条那一步」的标记（取一次就清，避免下次导入误判） */
+    takeFrameEdit(): boolean {
+      const v = this.frameEdit;
+      this.frameEdit = false;
+      return v;
+    },
     /** 取走交接（只能取一次：否则回去再进工作台会把旧版式反复盖上去） */
-    takeChainHandoff(): { op: string; params: Record<string, string | number | boolean> } | null {
+    takeChainHandoff(): {
+      op: string;
+      params: Record<string, string | number | boolean>;
+      merge: boolean;
+    } | null {
       const h = this.chainHandoff;
       this.chainHandoff = null;
       return h;

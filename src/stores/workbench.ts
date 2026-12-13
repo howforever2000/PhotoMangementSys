@@ -66,6 +66,11 @@ import {
 } from "../utils/workbenchMemory";
 import { targetItems } from "../utils/workbenchScope";
 import { loadRailLayout, saveRailLayout } from "../utils/railLayout";
+import {
+  mergeChainSteps,
+  syncChainSteps,
+  withStepParams,
+} from "../utils/workbenchChainOps";
 
 /* ==================================================================
  * 记忆接入：常量与纯辅助（都在 store 外面，一眼可辨哪些是管道）
@@ -579,28 +584,45 @@ export const useWorkbenchStore = defineStore("workbench", {
      */
     upsertChainOp(op: string, params: Record<string, WorkbenchScalar>): void {
       flushSave(this, "chain");
-      const has = this.chain.some((s) => s.op === op);
-      const next = has ? this.chain : insertOp(this.chain, op);
-      this.chain = next.map((s) =>
-        s.op === op ? { ...s, enabled: true, params: { ...s.params, ...params } } : s,
-      );
+      this.chain = mergeChainSteps(this.chain, op, params, insertOp);
       // 基线跟着当前状态走：带着版式进来的步不算「用户改过」，微调差量不该包含它
       this.chainBase = cloneSteps(this.chain);
       this.engine = "chain";
     },
     /**
      * 链条重置为**只含一个算子**（单步工具「在创意组合中打开」的落地动作）。
-     * 不是追加：跳转语义是「以这个工具为起点组合」，残留旧链反而困惑。
+     *
+     * 用户口径（2026-12-13）：「我只是把工具导入到工作台就会出现之前的小工具组合，
+     * 这里应该无记忆，退出就默认」—— 所以导入 = 干净起步：链里只留这一步，
+     * 旧配方 / 旧组合全部清掉。带进来的参数（如加边框的版式）覆盖在上（**设置**还是要记住）。
      *
      * 记忆桶随之切成该算子自己的桶：不同算子调过的值不能互相污染。
      */
-    resetChainToOp(op: string): void {
+    resetChainToOp(op: string, params: Record<string, WorkbenchScalar> = {}): void {
       // 切走前的最后 300ms 改动得先落到**旧**桶名下，否则会写到新桶头上
       flushSave(this, "chain");
       this.chainRecipeId = `op:${op}`;
       const base = insertOp([], op);
-      this.chainBase = cloneSteps(base);
-      this.chain = applyMemo(cloneSteps(base), loadWorkbenchParams(this.chainRecipeId).chain);
+      // 记忆只用来恢复**这个算子自己的参数**（设置要记住）；组合本身不恢复。
+      const withMemo = applyMemo(cloneSteps(base), loadWorkbenchParams(this.chainRecipeId).chain);
+      // 携带参数放最后：它比上一次存下的值更新。
+      this.chain = withStepParams(withMemo, op, params);
+      // 携带参数直接进基线，否则「微调差量」会把它们当成用户改动再存一次。
+      this.chainBase = cloneSteps(this.chain);
+    },
+    /**
+     * 只把参数同步到**已存在**的同名步骤上（不新增、不重置其它步）。
+     *
+     * 用途：工作台里的「加边框」步应当始终跟随工坊画布上的当前版式 ——
+     * 用户在画布上改完版式直接回工作台（没走页头按钮）时，步骤里存的那份快照
+     * 会是旧的，表现就是「工作台参数不对，回到面板又对了」。
+     */
+    syncOpParams(op: string, params: Record<string, WorkbenchScalar>): void {
+      const next = syncChainSteps(this.chain, op, params);
+      if (next === this.chain) return;
+      this.chain = next;
+      // 同步过来的值也进基线：它不是「用户调过的参数」，不该被微调差量记住
+      this.chainBase = cloneSteps(this.chain);
     },
     /**
      * 删一步。

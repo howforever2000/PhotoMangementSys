@@ -93,8 +93,17 @@ function openInChain() {
   // 加边框：把当前版式一并交出去。版式不在 URL 里（2KB JSON），也不属于工作台 store 的域，
   // 所以在工坊 store 里寄存一次，工作台落地时取走。
   // 版式副本由 FrameTool 每次改动同步到 store（页头拿不到子组件的局部 ref）。
+  //
+  // merge 只在「从链条里那一步进加边框改版式」的回程为真：那时不能重置链条；
+  // 其余情况（从头把工具导入工作台）一律重置成只含这一步 —— 用户明确要求「导入无记忆」。
+  // 取一次就清：无论本次是不是加边框，陈旧标记都不能留下来
+  // （否则下一次从别的工具导入会被误判成「改链条那一步」）。
+  const frameEdit = ui.takeFrameEdit();
+  const merge = active.value === "frame" && frameEdit;
   if (active.value === "frame" && ui.frameDraft) {
-    ui.setChainHandoff("frame", { layout: ui.frameDraft });
+    ui.setChainHandoff("frame", { layout: ui.frameDraft }, merge);
+  } else {
+    ui.setChainHandoff(chainOpId.value, {}, merge);
   }
   router.push(target);
 }
@@ -451,20 +460,32 @@ function selectTool(t: CatalogToolDef) {
               />
             </label>
 
-            <!-- 全部展开 / 全部折叠：作用于当前可见分组（搜索时只影响命中的组） -->
+            <!-- 全部展开 / 全部折叠：作用于当前可见分组（搜索时只影响命中的组）。
+                 用双箭头图标而不是四个字：左栏只有 168px，一行文字会把搜索框与分组头
+                 挤在一起；图标 + title 既占得少，语义也直（向下=摊开，向上=收起）。 -->
             <div class="side-acts">
               <button
                 class="side-act"
                 type="button"
                 :disabled="!filteredGroups.length"
+                :aria-label="allGroupsOpen ? '全部折叠' : '全部展开'"
+                :aria-expanded="allGroupsOpen"
                 :title="
                   allGroupsOpen
-                    ? '把当前所有分组收回，只留下分组头'
-                    : '一次摊开当前所有分组（默认仍是一组一组地看）'
+                    ? '全部折叠：把当前所有分组收回，只留下分组头'
+                    : '全部展开：一次摊开当前所有分组（默认仍是一组一组地看）'
                 "
                 @click="toggleAllGroups"
               >
-                {{ allGroupsOpen ? "全部折叠" : "全部展开" }}
+                <svg
+                  viewBox="0 0 16 16"
+                  class="side-act-ico"
+                  :class="{ up: allGroupsOpen }"
+                  aria-hidden="true"
+                >
+                  <path d="M4 5.6L8 9.2l4-3.6" />
+                  <path d="M4 9.6L8 13.2l4-3.6" />
+                </svg>
               </button>
             </div>
 
@@ -875,25 +896,41 @@ function selectTool(t: CatalogToolDef) {
   color: var(--fg-2);
 }
 
-/* 全部展开 / 全部折叠：与分组头左缘对齐的一行小动作。
+/* 全部展开 / 全部折叠：与分组头左缘对齐的一个图标按钮。
    不做成主按钮 —— 它是「看全部」的旁路入口，不是默认路径。 */
 .side-acts {
   display: flex;
-  gap: 8px;
+  gap: 4px;
   margin: 6px 0 0 9px;
 }
 .side-act {
+  display: grid;
+  place-items: center;
+  width: 22px;
   height: 22px;
-  padding: 0 8px;
+  padding: 0;
   border: 1px solid var(--c-rule);
   border-radius: 5px;
   background: none;
-  font-size: var(--fs-meta);
   color: var(--fg-2);
   cursor: pointer;
   transition:
     color var(--dur-2) var(--ease-out),
     border-color var(--dur-2) var(--ease-out);
+}
+.side-act-ico {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform var(--dur-2) var(--ease-out);
+}
+/* 已全开 → 箭头翻上去，表示「再点就收回」 */
+.side-act-ico.up {
+  transform: rotate(180deg);
 }
 .side-act:hover:not(:disabled) {
   color: var(--c-accent);
