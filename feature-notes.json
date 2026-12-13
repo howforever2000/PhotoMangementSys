@@ -10978,7 +10978,51 @@
       ],
       "created_at": "2026-12-13T18:37:15+08:00",
       "updated_at": "2026-12-13T18:37:15+08:00"
+    },
+    {
+      "id": "FEAT-263",
+      "name": "胶片边框重做：齿孔带元素类型 + 三档片基 + 6:5 胶片条比例（几何口径照 PhotoFrame）",
+      "module": "src/utils/frameLayout.ts；src/components/workshop/FrameCanvas.vue；src/components/workshop/FrameTool.vue；python/ai_studio/frame_render.py；python/ai_studio/frame_presets.json",
+      "status": "done",
+      "purpose": "用户指出「胶片边框不对」，并给了参考实现 https://jackerkun.github.io/PhotoFrame/ 。原来的「胶片」只是黑底 + 右侧一根竖排参数，没有任何胶片特征；期望的是片基灰底 + 上下齿孔带 + 边字两行（上边片名与帧号、下边机型参数）的 135 胶片条。",
+      "implementation": {
+        "参考实现读到的口径": "抓了 PhotoFrame 的 js/film-frame.js：齿孔带宽度 = 短边 13%；孔宽 ≈ 短边 4.3%、孔高 = min(带宽 36%, 短边 5.3%)、孔距 = 短边 10%、孔圆角 = 孔宽 0.23；边字 = 等宽字体 600、字号 = 短边 2.6%（无齿孔 3.0%）、内缩 = 短边 3.2%；上带文字在带宽 25% 处、齿孔在 68% 处；下带齿孔 32%、文字 75%；三套调色 dark(#20201f 底 / #d19a64 字)、light(#dedbd4 / #353431)、cinema(#171a1e / #f1eee4)。",
+        "新增元素类型 holes": "齿孔不再靠摆几十个色块（既难对齐、换尺寸还会错位），改成独立类型：盒子高 = 孔径、盒子宽 = 整条孔带，孔数由宽度自动算（孔隙 ≈ 1.15 孔径，来自上面的口径换算），两端对齐、间距均分。几何只有一份纯函数 holeRects(bw, bh)，前端 SVG 与 Pillow 共用 —— 预览里数出 11 个孔，出图就是 11 个。",
+        "新增 6:5 比例": "胶片条要放下两条齿孔带，3:2 画布塞进去就把照片压成小方块；按参考实现的推演，横构图下齿孔带恒为短边 13%，画布越窄片基占比越像胶片，实测算 6:5（3000×2500）最接近参考图的观感（两侧边距 3.75% vs 参考 2.4%）。",
+        "三档预设": "film（深色片基）、film_light（浅色扫描）、film_cinema（电影扫描）：几何完全一致，只换 base/ink 两色与文案。上边字 KODAK PORTRA 400 · 01（片名与帧号），下边字 135 {camera} {lens} {aperture} {shutter} {iso} {date}。",
+        "齿孔可视化编辑": "选中齿孔带时面板显示「现在 N 个孔」，并给一个孔径滑杆（拖高 = 孔径变大、孔数自动减少）；颜色可改。拖宽则自动加孔。"
+      },
+      "highlights": [
+        "「孔数」从手工摆位变成几何推导：预览与出图逐孔一致",
+        "一份 JSON 同时供前端下拉与 Python 默认版式使用，三档胶片只差两个颜色",
+        "齿孔带可以单独当元素加到任意版式里（不限胶片）"
+      ],
+      "tests": [
+        "npm test → 499 passed（新增 holeRects 3 项 + 6:5 比例 + 胶片系列确实有两条齿孔带）",
+        "pytest python/tests/test_frame_render.py → 26 passed（新增齿孔对齐/孔数随孔径变化/孔中心是亮色/6:5 尺寸/三档预设）",
+        "npx vue-tsc --noEmit 与 npm run build 通过；Playwright 真渲核对了 FrameCanvas 预览（11 孔与出图一致）"
+      ],
+      "keywords": [
+        "胶片边框",
+        "齿孔",
+        "sprocket",
+        "holes",
+        "6:5",
+        "PhotoFrame",
+        "film-frame",
+        "边字",
+        "片基"
+      ],
+      "related_files": [
+        "src/utils/frameLayout.ts",
+        "src/components/workshop/FrameCanvas.vue",
+        "src/components/workshop/FrameTool.vue",
+        "python/ai_studio/frame_render.py",
+        "python/ai_studio/frame_presets.json"
+      ],
+      "created_at": "2026-12-13T22:40:00+08:00",
+      "updated_at": "2026-12-13T22:40:00+08:00"
     }
   ],
-  "updated": "2026-12-13T20:30:00+08:00"
+  "updated": "2026-12-13T22:40:00+08:00"
 }
