@@ -65,6 +65,17 @@ class TestPreviewDiskCache(unittest.TestCase):
         preview.render(self.p, recipe_id="natural", max_edge=640)  # 口径不同 → 键不同 → 未命中
         self.assertEqual(self.calls[0], before + 1)
 
+    def test_frame_step_output_follows_max_edge(self) -> None:
+        """加边框会重画画布（默认长边 3000）：预览仍必须回到 max_edge 口径。
+
+        旧行为：计划含改尺寸的算子时，「降采样执行完就是目标口径」的前提不成立，
+        输出会直接是版式自己的长边（前端拿到 3000px 的 data URL，拖滑杆一发就是几 MB）。
+        """
+        plan = {"intent": "t", "steps": [{"op": "frame", "params": {"layout": ""}}]}
+        r = preview.render(self.p, plan=plan, max_edge=320)
+        self.assertEqual(max(r["width"], r["height"]), 320)
+        self.assertLessEqual(min(r["width"], r["height"]), 320)
+
 
 if __name__ == "__main__":
     unittest.main()

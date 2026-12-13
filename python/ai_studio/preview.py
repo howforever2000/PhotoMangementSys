@@ -85,6 +85,13 @@ FACE_GATE_PX = max(ops_local._MIN_FACE_PX, landmark.MIN_FACE_PX, facewarp._MIN_P
 FACE_GATE_MARGIN = 1.25
 
 
+# 会**改变画布尺寸**的算子：降采样执行的前提（「执行完就是目标口径」）对它们不成立。
+# 目前只有「加边框」（FEAT-260）：它按自己的 longEdge 重画整个画布（默认 3000），
+# 即使输入已经缩到 640，输出也会跳回 1200/3000 —— 不补一次缩放，预览就偏离 maxEdge 口径
+# （前端拿到 3000px 的 data URL，拖滑杆一发就是几 MB）。
+RESIZE_OPS = frozenset({"frame"})
+
+
 def _requires_full_res(plan: Dict[str, Any], max_edge: int) -> bool:
     """该计划是否必须在原分辨率执行（只看计划与口径，不看图）。
 
@@ -436,7 +443,9 @@ def render(
     warnings = warnings + _step_warnings(events)
 
     # 降采样分支下 exec_src 已是目标口径，输出就是最终尺寸，无需再缩一次。
-    fitted = _fit_long_edge(out, edge) if full_res else out
+    # 例外：计划里有改画布尺寸的算子（加边框）→ 输出肯定超出目标口径，必须再缩一次。
+    resizes = any(str(st.get("op") or "") in RESIZE_OPS for st in (ready_plan.get("steps") or []))
+    fitted = _fit_long_edge(out, edge) if (full_res or resizes) else out
     if fitted.width <= 0 or fitted.height <= 0:
         raise PreviewError("预览尺寸为 0，无法输出")
 
