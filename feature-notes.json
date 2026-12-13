@@ -10808,7 +10808,63 @@
       ],
       "created_at": "2026-12-13T18:00:00+08:00",
       "updated_at": "2026-12-13T18:00:00+08:00"
+    },
+    {
+      "id": "FEAT-260",
+      "name": "加边框进创意组合（可串联）+ 默认版式带底部拍摄参数（预设改为共享 JSON）",
+      "module": "python/ai_studio/frame_presets.json；python/ai_studio/frame_render.py；python/ai_studio/ops_local.py；python/ai_studio/op_catalog.json；python/ai_studio/catalog.py；python/ai_studio/renderopts.py；python/ai_studio/pipeline.py；python/ai_studio/preview.py；python/ai_studio/workflows/recipe.py；python/ai_studio/workflows/frame.py；python/ai-studio.spec；python/tests/test_frame_render.py；src/utils/frameLayout.ts；src/utils/workbenchPlan.ts；src/utils/toolCatalog.ts；src/stores/workshopUi.ts；src/stores/workbench.ts；src/views/Workshop.vue；src/views/AiWorkbench.vue；src/components/workshop/FrameTool.vue；src/components/workshop/ai/WorkbenchSteps.vue；src/components/workshop/ai/WorkbenchTune.vue；src/utils/workbenchPlan.test.ts；src/utils/toolCatalog.test.ts",
+      "status": "done",
+      "date": "2026-12-13",
+      "purpose": "用户要求：①加边框工具要能在创意工坊的工作台（创意组合）里打开，作为链条的一步与调色/磨皮等组件串联；②默认边框就把拍摄参数印在底部。第一版加边框只是独立工具（工坊页头「在创意组合中打开」对它是灰的，因为它没有对应的链条算子）。",
+      "implementation": {
+        "新增链条算子 frame": "op_catalog.json 增加 op `frame`（backend local、stage 90 = 必然排在所有影调/人像/超分之后、module ai_studio.ops_local、唯一参数 layout: string）。工具条目补 `\"op\": \"frame\"`，于是 chainableOps() 包含它、页头的「在创意组合中打开」按钮出现、组件面板「添加步骤」里也能直接加。",
+        "op_frame 的语义": "把版式套到**当前这一步的图**上（链条里拿不到原文件，只有上一步的内存图），photo 元素一律引用这张图。不能改变形状的纪律对它是例外：加边框本来就是改尺寸/改画布，所以它是 local 算子（不进结构复核），并固定排在最后。",
+        "EXIF 从哪来": "RunContext 新增 `source_path`（照片级）：recipe.py 在 process(index, path) 里 `replace(ctx, source_path=path)`，preview.py 用同一个路径；op_frame 读它拿 EXIF —— 调色/磨皮会改像素但不会改机型与快门，用**原图**的 EXIF 才是真值。",
+        "默认版式 = 经典白边 + 底部拍摄参数": "frame_presets.json 的 classic 重构为：照片上方留白，底部左侧 `{camera}`（加粗大写）与 `{date} {time}`，右侧 `{shutter} · {aperture} · {iso}` 与 `{focal}`。从组件面板直接加一步（layout 为空）也出这个版式，由 frame_render.parse_layout() 兜底。",
+        "预设改为共享 JSON": "新增 python/ai_studio/frame_presets.json（唯一真相源）：前端 frameLayout.ts 直接 import，后端 frame_render.presets()/default_layout() 读同一份；之前预设写在 TS 字面量里，Python 侧要默认版式就只能再抄一份，第一周就会漂移（与 op_catalog.json 同一套做法）。six 套预设元素 id 一律省略，由 normalize 现场生成。",
+        "参数截断的坑": "catalog._norm_one 对 string 参数硬编码截到 500 字；版式 JSON 常到 1~2KB，会被撕成不可解析 —— 表现是「版式看着传了，出图却是默认版式」，极难查。ParamSpec 增加可选 `maxLen`（前端类型同步），frame.layout 设 20000，两侧读同一字段。",
+        "交接口径（前端）": "版式不进 URL（2KB JSON 会让 history 变脏且可能被截断）：workshopUi 新增 `frameDraft`（FrameTool 每次改动同步一份）+ `chainHandoff`（Workshop 页头点「在创意组合中打开」时寄存）+ takeChainHandoff()。AiWorkbench 落地时若拿到 handoff → `upsertChainOp(op, params)`：**只更新那一步**（没有就插入），不重置用户已搭好的其它步；否则仍走旧的 resetChainToOp。",
+        "步骤卡怎么显示": "paramViews 为 frame.layout 产出新的 kind `layout`：头行只显示「N 图 · M 文字 · 比例 · 长边」，body 给「打开加边框调整版式…」按钮（回工坊画布，顺手把当前工作集灌进素材托盘）。stepSummary 同样给摘要，不把 JSON 摊在界面上。WorkbenchTune（样片微调）过滤掉 kind=layout —— 版式没有中性值、也不能逐张覆盖，否则会多出一个永远显示 0% 的空行。",
+        "打包": "ai-studio.spec 的 datas 增加 frame_presets.json，hiddenimports 显式列出 ai_studio.frame_render（漏了 → 链条默认版式退化成内置兜底，没有底部拍摄参数）。"
+      },
+      "highlights": [
+        "加边框从「独立工具」变成「工坊 + 工作台」两处都能用：独立工具管画布/版式，工作台管串联",
+        "预设单一真相源（frame_presets.json），默认版式前后端不再各抄一份",
+        "版式 JSON 的 500 字截断隐患在发布前就堵住（maxLen 字段 + 双向测试）",
+        "带参入链用 upsert 而不是 reset：调一次版式不会毁掉已经搭好的链条"
+      ],
+      "tests": [
+        "python -m pytest python/tests/test_frame_render.py → 19 passed（含：默认版式底部必须含 {camera}/{shutter}/{aperture}/{iso}/{focal} 且 y≥0.9；parse_layout 坏 JSON 回落默认；catalog.norm_params 不截断长版式；pipeline 里 auto_grade → frame 出 3000×2250 且底部有文字像素）",
+        "npm test → 489 passed（新增：frame 可入链且排在最后、版式参数给摘要不给 JSON、长版式不被客户端截断；toolCatalog 白名单守卫把 frame 列为「不参与样片微调」）",
+        "真实工作流验证：recipe.run（plan = auto_grade + frame，自定义红底版式）→ 900×600、角像素 (254,0,0)、底部文字含 ISO 400",
+        "npx vue-tsc --noEmit 通过；cargo check 通过（本轮未动 Rust）"
+      ],
+      "keywords": [
+        "加边框",
+        "frame",
+        "创意组合",
+        "工坊",
+        "工作台",
+        "版式",
+        "frame_presets",
+        "maxLen",
+        "EXIF",
+        "拍摄参数",
+        "upsertChainOp"
+      ],
+      "related_files": [
+        "python/ai_studio/frame_presets.json",
+        "python/ai_studio/frame_render.py",
+        "python/ai_studio/ops_local.py",
+        "python/ai_studio/op_catalog.json",
+        "src/utils/frameLayout.ts",
+        "src/utils/workbenchPlan.ts",
+        "src/views/AiWorkbench.vue",
+        "src/components/workshop/ai/WorkbenchSteps.vue"
+      ],
+      "created_at": "2026-12-13T19:05:00+08:00",
+      "updated_at": "2026-12-13T19:05:00+08:00"
     }
   ],
-  "updated": "2026-12-13T18:00:00+08:00"
+  "updated": "2026-12-13T19:05:00+08:00"
 }
