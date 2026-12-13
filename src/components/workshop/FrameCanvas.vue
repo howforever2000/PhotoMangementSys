@@ -1,0 +1,404 @@
+<script setup lang="ts">
+/**
+ * 加边框 · 画布（FEAT-256）
+ *
+ * 只做两件事：**把 FrameDoc 画出来**、**把鼠标拖拽翻译成布局改动**。
+ * 它不持有文档（doc 由父组件持有并经 patch 事件改动），也不做作业提交 ——
+ * 这样「同一份布局既能在编辑器里拖、又能原样交给 Python 出图」不会出现两份状态。
+ *
+ * 渲染口径必须与 `python/ai_studio/frame_render.py` 对齐：
+ *   - 位置/尺寸 → 百分比（同一套 0~1 比例）；
+ *   - 字号/描边 → 画布高度 × 比例（用 ResizeObserver 量出实际高度换算成 px，
+ *     而不是用 cq 单位：容器查询单位在老 WebView2 上不可靠，
+ *     量出来算 px 在任何运行时都是同一个结果）；
+ *   - 照片 fit = CSS object-fit（contain / cover），圆角按短边百分比；
+ *   - 描边画在**内侧**（出图用内缘描边，两者才一致）。
+ */
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import {
+  applyTokens,
+  aspectOf,
+  canvasPixels,
+  snapPosition,
+  type FrameDoc,
+  type FrameElement,
+  type FrameTokenMap,
+} from "../../utils/frameLayout";
+
+const props = withDefaults(
+  defineProps<{
+    doc: FrameDoc;
+    /** 当前选中元素 id（null = 未选） */
+    selectedId?: string | null;
+    /** 素材托盘里每张照片的可显示 URL（按 srcIndex 取） */
+    photoUrls?: string[];
+    /** 占位符取值（EXIF / 地点），用于预览文字 */
+    tokens?: FrameTokenMap;
+    /** 「跟随原图」比例时用的宽高比 */
+    photoAspect?: number;
+    /** 只读（出图结果预览用） */
+    readonly?: boolean;
+  }>(),
+  { selectedId: null, photoUrls: () => [], tokens: () => ({}), photoAspect: 3 / 2, readonly: false },
+);
+
+const emit = defineEmits<{
+  (e: "select", id: string | null): void;
+  (e: "patch", id: string, patch: Partial<FrameElement>): void;
+}>();
+
+const stage = ref<HTMLElement | null>(null);
+const canvasBox = ref<HTMLElement | null>(null);
+const canvasW = ref(0);
+const canvasH = ref(0);
+
+/* ---------------- 尺寸测量 ---------------- */
+
+let ro: ResizeObserver | null = null;
+
+onMounted(() => {
+  if (!canvasBox.value) return;
+  ro = new ResizeObserver((entries) => {
+    for (const en of entries) {
+      canvasW.value = en.contentRect.width;
+      canvasH.value = en.contentRect.height;
+    }
+  });
+  ro.observe(canvasBox.value);
+});
+onBeforeUnmount(() => {
+  ro?.disconnect();
+  ro = null;
+});
+
+/** 画布宽高比：固定比例直接用；「跟随原图」用素材的宽高比 */
+const aspect = computed(() => aspectOf(props.doc.ratio, props.photoAspect));
+
+/** 状态行显示的成品像素尺寸（与 Python 完全同一算法） */
+const outSize = computed(() =>
+  canvasPixels({ ratio: props.doc.ratio, longEdge: props.doc.longEdge }, props.photoAspect),
+);
+
+/* ---------------- 元素样式 ---------------- */
+
+const FONT_STACK: Record<string, string> = {
+  sans: '"Microsoft YaHei", "PingFang SC", system-ui, sans-serif',
+  serif: "SimSun, Songti SC, Georgia, serif",
+  mono: 'Consolas, "SF Mono", ui-monospace, monospace',
+};
+
+function boxStyle(el: FrameElement): Record<string, string> {
+  return {
+    left: `${el.x * 100}%`,
+    top: `${el.y * 100}%`,
+    width: `${el.w * 100}%`,
+    height: `${el.h * 100}%`,
+    opacity: String(el.opacity ?? 1),
+  };
+}
+
+function textStyle(el: FrameElement): Record<string, string> {
+  const fontPx = Math.max(1, (el.fontSize ?? 0.024) * canvasH.value);
+  return {
+    fontSize: `${fontPx}px`,
+    color: el.color ?? "#111111",
+    fontWeight: el.weight === "bold" ? "700" : "400",
+    fontFamily: FONT_STACK[el.font ?? "sans"],
+    textAlign: el.align ?? "left",
+    letterSpacing: `${(el.letterSpacing ?? 0) * fontPx}px`,
+    lineHeight: String(el.lineHeight ?? 1.32),
+    textTransform: el.uppercase ? "uppercase" : "none",
+  };
+}
+
+function photoStyle(el: FrameElement): Record<string, string> {
+  const radius = (el.radius ?? 0) * Math.min(canvasW.value, canvasH.value);
+  const stroke = Math.max(0, (el.strokeWidth ?? 0) * canvasH.value);
+  return {
+    objectFit: el.fit === "cover" ? "cover" : "contain",
+    borderRadius: `${radius}px`,
+    // 内缘描边：与 Pillow 的「画在框内」一致，避免预览里照片被挤小一圈
+    boxShadow: stroke > 0 ? `inset 0 0 0 ${stroke}px ${el.strokeColor ?? "#111"}` : "none",
+  };
+}
+
+function rectStyle(el: FrameElement): Record<string, string> {
+  return { background: el.fill ?? "#111111" };
+}
+
+function lineStyle(el: FrameElement): Record<string, string> {
+  return { background: el.color ?? "#111111" };
+}
+
+/** 文字预览：占位符按当前素材的 EXIF 填上（缺值保留 {token} 原文，便于发现打错） */
+function previewText(el: FrameElement): string {
+  return applyTokens(el.text ?? "", props.tokens);
+}
+
+function srcOf(el: FrameElement): string {
+  return props.photoUrls[el.srcIndex ?? 0] ?? "";
+}
+
+function labelOf(el: FrameElement): string {
+  if (el.type === "photo") return "图片";
+  if (el.type === "text") return "文字";
+  if (el.type === "rect") return "色块";
+  return "线条";
+}
+
+/* ---------------- 拖拽 ---------------- */
+
+interface DragState {
+  id: string;
+  mode: "move" | "resize";
+  startX: number;
+  startY: number;
+  origin: { x: number; y: number; w: number; h: number };
+  moved: boolean;
+}
+
+const drag = ref<DragState | null>(null);
+
+function onPointerDown(e: PointerEvent, el: FrameElement, mode: "move" | "resize") {
+  if (props.readonly) return;
+  e.preventDefault();
+  e.stopPropagation();
+  emit("select", el.id);
+  drag.value = {
+    id: el.id,
+    mode,
+    startX: e.clientX,
+    startY: e.clientY,
+    origin: { x: el.x, y: el.y, w: el.w, h: el.h },
+    moved: false,
+  };
+  window.addEventListener("pointermove", onPointerMove);
+  window.addEventListener("pointerup", onPointerUp, { once: true });
+}
+
+/**
+ * 指针位移 → 比例位移。
+ *
+ * 用**起点 + 累计位移**而不是「每次增量累加」：后者会因为浮点误差与
+ * 每次 patch 往返（父组件 → 子组件 props）产生可见的漂移与抖动。
+ */
+function onPointerMove(e: PointerEvent) {
+  const d = drag.value;
+  if (!d || !canvasW.value || !canvasH.value) return;
+  const dx = (e.clientX - d.startX) / canvasW.value;
+  const dy = (e.clientY - d.startY) / canvasH.value;
+  if (!d.moved && Math.abs(dx) + Math.abs(dy) < 0.002) return; // 抖动阈值：避免选中即产生微移
+  d.moved = true;
+  if (d.mode === "move") {
+    emit("patch", d.id, {
+      x: round(d.origin.x + dx),
+      y: round(d.origin.y + dy),
+    });
+  } else {
+    emit("patch", d.id, {
+      w: round(Math.max(0.005, d.origin.w + dx)),
+      h: round(Math.max(0.002, d.origin.h + dy)),
+    });
+  }
+}
+
+/** 松手时做一次吸附（拖拽过程中吸附会「粘住」手感发飘） */
+function onPointerUp() {
+  const d = drag.value;
+  drag.value = null;
+  window.removeEventListener("pointermove", onPointerMove);
+  if (!d || !d.moved) return;
+  const el = props.doc.elements.find((x) => x.id === d.id);
+  if (!el) return;
+  const snapped = snapPosition(el.x, el.y, el.w, el.h);
+  if (snapped.x !== el.x || snapped.y !== el.y) {
+    emit("patch", d.id, snapped);
+  }
+}
+
+function round(v: number): number {
+  return Math.round(v * 1000) / 1000;
+}
+
+/** 点空白处取消选中（点在画布上 = 没有元素被点中） */
+function onCanvasClick() {
+  if (!props.readonly) emit("select", null);
+}
+
+/* 组件卸载时若还在拖（例如切工具），必须摘掉全局监听 */
+watch(
+  () => props.readonly,
+  () => {
+    if (props.readonly) onPointerUp();
+  },
+);
+onBeforeUnmount(() => {
+  window.removeEventListener("pointermove", onPointerMove);
+});
+
+defineExpose({ outSize });
+</script>
+
+<template>
+  <div ref="stage" class="fr-stage">
+    <div
+      ref="canvasBox"
+      class="fr-canvas"
+      :class="{ readonly }"
+      :style="{
+        aspectRatio: String(aspect),
+        background: doc.bg,
+        // 宽度同时受容器宽与「高度 ≤ 62vh」约束：用 min() 把高度上限换算回宽度，
+        // 这样 aspect-ratio 不会因为 max-height 截断而失真（超出容器时不靠裁切）。
+        width: `min(100%, calc(62vh * ${aspect}))`,
+      }"
+      @click.self="onCanvasClick"
+    >
+      <div
+        v-for="el in doc.elements"
+        :key="el.id"
+        class="fr-el"
+        :class="{ on: el.id === selectedId, [el.type]: true }"
+        :style="boxStyle(el)"
+        @pointerdown="onPointerDown($event, el, 'move')"
+      >
+        <img
+          v-if="el.type === 'photo' && srcOf(el)"
+          class="fr-el-img"
+          :src="srcOf(el)"
+          :style="photoStyle(el)"
+          alt=""
+          draggable="false"
+        />
+        <div v-else-if="el.type === 'photo'" class="fr-el-missing">图片 #{{ (el.srcIndex ?? 0) + 1 }}</div>
+
+        <div v-else-if="el.type === 'text'" class="fr-el-text" :style="textStyle(el)">
+          {{ previewText(el) }}
+        </div>
+
+        <div v-else-if="el.type === 'rect'" class="fr-el-fill" :style="rectStyle(el)"></div>
+        <div v-else class="fr-el-fill" :style="lineStyle(el)"></div>
+
+        <!-- 选中标记 + 右下角缩放手柄（只给出可操作提示，真正的位移由全局指针事件算） -->
+        <template v-if="!readonly && el.id === selectedId">
+          <span class="fr-tag">{{ labelOf(el) }}</span>
+          <span class="fr-handle" @pointerdown.stop="onPointerDown($event, el, 'resize')"></span>
+        </template>
+      </div>
+    </div>
+
+    <p class="fr-stage-meta">
+      成品 {{ outSize.width }} × {{ outSize.height }} px · 画布
+      {{ Math.round(canvasW) }} × {{ Math.round(canvasH) }} px
+      <span v-if="!readonly">· 拖动移动，右下角小方块缩放，方向键微调</span>
+    </p>
+  </div>
+</template>
+
+<style scoped>
+.fr-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* 舞台：深色衬底，让白边画布有边界感（浅色主题下也有边界） */
+.fr-stage {
+  padding: 14px;
+  border-radius: var(--r-ui);
+  border: 1px solid var(--c-rule);
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
+}
+
+.fr-canvas {
+  position: relative;
+  margin-inline: auto;
+  overflow: hidden;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.18);
+  outline: 1px solid rgba(0, 0, 0, 0.12);
+  user-select: none;
+  touch-action: none;
+}
+.fr-canvas.readonly {
+  cursor: default;
+}
+
+.fr-el {
+  position: absolute;
+  cursor: move;
+}
+.fr-canvas.readonly .fr-el {
+  cursor: default;
+}
+.fr-el.on {
+  outline: 1.5px solid #4c8dff;
+  outline-offset: 1px;
+}
+
+.fr-el-img,
+.fr-el-missing {
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+.fr-el-missing {
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  color: #8a94a6;
+  background: repeating-linear-gradient(
+    45deg,
+    rgba(127, 127, 127, 0.12) 0 6px,
+    rgba(127, 127, 127, 0.05) 6px 12px
+  );
+}
+
+.fr-el-text {
+  width: 100%;
+  min-height: 100%;
+  white-space: pre-wrap;
+  word-break: break-word;
+  pointer-events: none;
+}
+
+.fr-el-fill {
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+/* 选中标签：贴在元素左上，不遮住内容本身的可视判断 */
+.fr-tag {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translateY(-100%);
+  padding: 1px 5px;
+  font-size: 10px;
+  line-height: 1.5;
+  color: #fff;
+  background: #4c8dff;
+  border-radius: 4px 4px 4px 0;
+  pointer-events: none;
+}
+.fr-handle {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid #fff;
+  border-radius: 2px;
+  background: #4c8dff;
+  cursor: nwse-resize;
+}
+.fr-stage-meta {
+  margin: 0;
+  font-size: 10.5px;
+  color: var(--fg-3, var(--fg-2));
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+</style>

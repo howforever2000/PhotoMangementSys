@@ -810,6 +810,21 @@
    "providerPolicy": "vision+edit"
   },
   {
+   "id": "frame",
+   "label": "加边框",
+   "desc": "留白边框 + 自由排版：照片、EXIF 文字、色块、线条随意摆放，多图可拼贴；纯本机 Pillow 渲染",
+   "icon": "frame",
+   "runtime": "python",
+   "backend": "local",
+   "module": "ai_studio.workflows.frame",
+   "costModel": "local-free",
+   "surface": "single",
+   "group": "creative",
+   "order": 125,
+   "ready": true,
+   "providerPolicy": "none"
+  },
+  {
    "id": "beauty",
    "label": "人物美颜",
    "desc": "预设美颜风格与级别，只做皮肤质感与细节，脸型体型保持不变",

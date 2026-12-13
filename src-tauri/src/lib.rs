@@ -175,7 +175,7 @@ use persons::commands::{
 };
 use photo_info::commands::{get_photo_info};
 use photo_mark::{get_photo_mark_states, list_marked_photos, set_photo_marks};
-use photo_scan::commands::{scan_album_photos, scan_album_photos_local_place, scan_album_photos_with_place};
+use photo_scan::commands::{read_photo_exif_one, scan_album_photos, scan_album_photos_local_place, scan_album_photos_with_place};
 use photos::{
     clear_recently_deleted,
     delete_photo_files,
@@ -698,6 +698,7 @@ pub fn run() {
             scan_album_photos,
             scan_album_photos_with_place,
             scan_album_photos_local_place,
+            read_photo_exif_one,
             test_scan::commands::scan_test_photos,
             test_scan::commands::resolve_test_places,
             test_scan::commands::organize_test_photos,

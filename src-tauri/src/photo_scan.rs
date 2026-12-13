@@ -58,6 +58,13 @@ pub struct PhotoExif {
     pub map_url: Option<String>,
     /// 反向地理编码地名（仅 with_place 扫描时填充）
     pub place: Option<String>,
+    /// 相机机型（Make + Model，如 "DJI FC8482"）；无 EXIF 为 None。
+    ///
+    /// 加边框（FEAT-256）要把机型印在留白处，前端预览与 Python 出图必须同源，
+    /// 否则预览写「{camera}」、出图写成机型，用户看到两套结果。
+    pub camera: Option<String>,
+    /// 镜头型号（LensModel，如 "FE 24-70mm F2.8 GM II"）
+    pub lens: Option<String>,
 }
 
 /// 扫描相册目录内所有图片的 EXIF 信息（递归子目录，跳过隐藏文件/目录）
@@ -265,6 +272,8 @@ pub(crate) fn read_photo_exif(path: &Path, name: &str) -> PhotoExif {
         alt_m: None,
         map_url: None,
         place: None,
+        camera: None,
+        lens: None,
     };
 
     let file = match std::fs::File::open(path) {
@@ -322,6 +331,31 @@ pub(crate) fn read_photo_exif(path: &Path, name: &str) -> PhotoExif {
 
     // ---------- 地点（GPS）----------
     read_gps_location(&exif, &mut photo);
+
+    // ---------- 器材（打印在留白处 / 画框上）----------
+    // Make 常是厂商前缀（"SONY" / "DJI"），Model 已含或未含时都能读：
+    // 统一拼成 "Make Model"，但 Model 已经以 Make 开头时不再重复。
+    let make = field_by_number(&exif, 0x010f)
+        .map(|f| f.display_value().to_string().trim_matches('"').trim().to_string())
+        .filter(|s| !s.is_empty());
+    let model = field_by_number(&exif, 0x0110)
+        .map(|f| f.display_value().to_string().trim_matches('"').trim().to_string())
+        .filter(|s| !s.is_empty());
+    photo.camera = match (make, model) {
+        (Some(mk), Some(md)) => {
+            if md.to_lowercase().starts_with(&mk.to_lowercase()) {
+                Some(md)
+            } else {
+                Some(format!("{mk} {md}"))
+            }
+        }
+        (None, Some(md)) => Some(md),
+        (Some(mk), None) => Some(mk),
+        (None, None) => None,
+    };
+    photo.lens = field_by_number(&exif, 0xa434)
+        .map(|f| f.display_value().to_string().trim_matches('"').trim().to_string())
+        .filter(|s| !s.is_empty());
 
     photo
 }
@@ -567,7 +601,6 @@ fn format_shoot_time(s: &str) -> String {
 
 
 pub mod commands {
-
 // =====================================================================
 // 以下命令自 lib.rs 迁入（lib.rs 瘦身）：扫描命令层（薄包装）
 // =====================================================================
@@ -592,6 +625,32 @@ pub fn scan_album_photos(path: String) -> Result<Vec<crate::photo_scan::PhotoExi
     r
 }
 
+
+/// 单张照片的 EXIF（加边框的 {camera}/{lens} 等占位符要真值预览，FEAT-256）
+///
+/// 与「扫描整个目录」共用同一个 `read_photo_exif`：不另写一套解析，
+/// 否则预览里的参数与扫描入库的参数迟早会漂移。
+#[tauri::command]
+pub fn read_photo_exif_one(path: String) -> Result<crate::photo_scan::PhotoExif, String> {
+    let _t = log_call!("read_photo_exif_one", &path);
+    let p = std::path::Path::new(&path);
+    if !p.is_file() {
+        let e = format!("照片不存在: {path}");
+        crate::logger::log_call_end_with("read_photo_exif_one", _t, &format!("ERR | {e}"));
+        return Err(e);
+    }
+    let name = p
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let exif = crate::photo_scan::read_photo_exif(p, &name);
+    crate::logger::log_call_end_with(
+        "read_photo_exif_one",
+        _t,
+        &format!("OK | {name} camera={:?}", exif.camera),
+    );
+    Ok(exif)
+}
 
 /// 扫描 EXIF + 本地行政区划反查（离线 · 省/市，无网络请求）
 ///

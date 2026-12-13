@@ -47,6 +47,7 @@ import AutoGradeTool from "../components/workshop/ai/AutoGradeTool.vue";
 import LocalBeautyTool from "../components/workshop/ai/LocalBeautyTool.vue";
 import LocalReshapeTool from "../components/workshop/ai/LocalReshapeTool.vue";
 import OcrTool from "../components/workshop/ai/OcrTool.vue";
+import FrameTool from "../components/workshop/FrameTool.vue";
 import OriginTag from "../components/workshop/ai/OriginTag.vue";
 import { pickPhotos } from "../composables/useOpenDialog";
 import {
@@ -104,6 +105,7 @@ const TOOL_COMPONENTS: Record<string, unknown> = {
   smart_edit: SmartEditTool,
   film_sim: FilmSimTool,
   ocr: OcrTool,
+  frame: FrameTool,
   color_transfer: ColorTransferTool,
   restore: RestoreTool,
   auto_grade: AutoGradeTool,
@@ -128,23 +130,35 @@ const railTools = computed<CatalogToolDef[]>(() => grouped.flatMap((g) => g.item
 /* ---------------- 单步工具：分组手风琴 + 搜索（BUG-2026-1122-009） ---------------- */
 
 /**
- * 展开的分组 id（一次只展开一组）。
+ * 已展开的分组 id 列表。
  *
- * 为什么一次只开一组：14 个工具平铺在一栏里是 **17 个可读项**（含 5 个分组头），
- * 远超人一次能扫读的量（工作记忆 4±1）。改成手风琴后，
- * 任一决策点上的可见选项回到「1 个分组 + ≤4 个工具」。
+ * 为什么默认一次只开一组：14 个工具平铺在一栏里是 **17 个可读项**（含 5 个分组头），
+ * 远超人一次能扫读的量（工作记忆 4±1）。点分组头仍按手风琴语义走 ——
+ * 开一组就关掉别的，任一决策点上的可见选项回到「1 个分组 + ≤4 个工具」。
  *
- * 一次只开一组（而不是允许多组同开）是刻意的：多组同开等于回到平铺，
- * 只是多了几道折叠的仪式。
+ * 但「全都摊开看一眼」是另一件真实需求（找某个记得名字但记不清归组的工具），
+ * 所以状态用数组而不是单个 id：分组头仍旧互斥，另外给一对
+ * 「全部展开 / 全部折叠」——**那是用户主动要求的全量视图，不是默认态**。
  */
-const openGroup = ref<string>("");
+const openGroups = ref<string[]>([]);
+
+/** 分组是否展开 */
+function groupOpen(id: string): boolean {
+  return openGroups.value.includes(id);
+}
+
+/** 点分组头：手风琴语义（开了就关、关了则独占展开） */
+function toggleGroup(id: string): void {
+  openGroups.value = groupOpen(id) ? [] : [id];
+}
 
 /** 工具搜索框的内容（空 = 不筛选） */
 const toolQuery = ref("");
 
-/** 当前激活工具所属的分组：切工具时自动展开它，用户不用先找 */
+/** 当前激活工具所属的分组：切工具时自动确保它可见，用户不用先找 */
 function ensureGroupVisible(groupId: string) {
-  if (groupId) openGroup.value = groupId;
+  if (!groupId) return;
+  if (!groupOpen(groupId)) openGroups.value = [...openGroups.value, groupId];
 }
 
 /**
@@ -174,8 +188,22 @@ const filteredGroups = computed(() => {
 /** 搜索时自动展开所有命中的分组（否则搜到了却看不见） */
 watch(filteredGroups, (gs) => {
   if (!toolQuery.value.trim()) return;
-  if (gs.length === 1) openGroup.value = gs[0].id;
+  if (gs.length === 1 && !groupOpen(gs[0].id)) openGroups.value = [gs[0].id];
 });
+
+/** 可见分组是否已经全开（决定按钮显示「全部折叠」还是「全部展开」） */
+const allGroupsOpen = computed(
+  () => filteredGroups.value.length > 0 && filteredGroups.value.every((g) => groupOpen(g.id)),
+);
+
+/**
+ * 全部展开 / 全部折叠。
+ * 只作用于**当前可见**的分组：搜索时点它，不该把没命中的组也展开 ——
+ * 那会让「搜一个词」反过来变成「看全部工具」。
+ */
+function toggleAllGroups(): void {
+  openGroups.value = allGroupsOpen.value ? [] : filteredGroups.value.map((g) => g.id);
+}
 
 /* ---------------- 工具状态 / 素材托盘 ---------------- */
 
@@ -416,6 +444,23 @@ function selectTool(t: CatalogToolDef) {
               />
             </label>
 
+            <!-- 全部展开 / 全部折叠：作用于当前可见分组（搜索时只影响命中的组） -->
+            <div class="side-acts">
+              <button
+                class="side-act"
+                type="button"
+                :disabled="!filteredGroups.length"
+                :title="
+                  allGroupsOpen
+                    ? '把当前所有分组收回，只留下分组头'
+                    : '一次摊开当前所有分组（默认仍是一组一组地看）'
+                "
+                @click="toggleAllGroups"
+              >
+                {{ allGroupsOpen ? "全部折叠" : "全部展开" }}
+              </button>
+            </div>
+
             <p v-if="toolQuery.trim() && !filteredGroups.length" class="side-empty">
               没有匹配「{{ toolQuery.trim() }}」的工具
             </p>
@@ -429,16 +474,16 @@ function selectTool(t: CatalogToolDef) {
               <button
                 class="side-sub side-sub-toggle"
                 type="button"
-                :aria-expanded="openGroup === g.id"
+                :aria-expanded="groupOpen(g.id)"
                 :title="g.desc"
-                @click="openGroup = openGroup === g.id ? '' : g.id"
+                @click="toggleGroup(g.id)"
               >
                 <span>{{ g.label }}</span>
                 <span class="side-sub-count">{{ g.items.length }}</span>
-                <span class="side-chevron" :class="{ open: openGroup === g.id }" aria-hidden="true">›</span>
+                <span class="side-chevron" :class="{ open: groupOpen(g.id) }" aria-hidden="true">›</span>
               </button>
 
-              <div v-show="openGroup === g.id" class="side-sub-items">
+              <div v-show="groupOpen(g.id)" class="side-sub-items">
                 <button
                   v-for="t in g.items"
                   :key="t.id"
@@ -821,6 +866,35 @@ function selectTool(t: CatalogToolDef) {
   margin: 10px 0 0 9px;
   font-size: var(--fs-meta);
   color: var(--fg-2);
+}
+
+/* 全部展开 / 全部折叠：与分组头左缘对齐的一行小动作。
+   不做成主按钮 —— 它是「看全部」的旁路入口，不是默认路径。 */
+.side-acts {
+  display: flex;
+  gap: 8px;
+  margin: 6px 0 0 9px;
+}
+.side-act {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--c-rule);
+  border-radius: 5px;
+  background: none;
+  font-size: var(--fs-meta);
+  color: var(--fg-2);
+  cursor: pointer;
+  transition:
+    color var(--dur-2) var(--ease-out),
+    border-color var(--dur-2) var(--ease-out);
+}
+.side-act:hover:not(:disabled) {
+  color: var(--c-accent);
+  border-color: color-mix(in srgb, var(--c-accent) 45%, transparent);
+}
+.side-act:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .side-arrow {

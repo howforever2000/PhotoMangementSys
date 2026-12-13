@@ -9,6 +9,7 @@ from . import (
     beauty,
     color_transfer,
     film_sim,
+    frame,
     journal,
     local_beauty,
     ocr,
@@ -39,6 +40,8 @@ REGISTRY = {
     "face_reshape": reshape.run,
     # 文字提取（FEAT-171）：PaddleOCR det+rec 本机离线识别
     "ocr": ocr.run,
+    # 加边框 / 自由排版（FEAT-256）：纯 Pillow 确定性排版，零模型
+    "frame": frame.run,
 }
 
 __all__ = ["REGISTRY"]

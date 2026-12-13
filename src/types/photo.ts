@@ -33,6 +33,10 @@ export interface PhotoExif {
   map_url: string | null;
   /** 反向地理编码地名（with_place 扫描时填充） */
   place: string | null;
+  /** 相机机型（Make + Model，如 "DJI FC8482"）；无 EXIF 为 null（FEAT-256） */
+  camera: string | null;
+  /** 镜头型号（LensModel）（FEAT-256） */
+  lens: string | null;
 }
 
 /** 影调类型 —— 对应 Rust `tone::ToneType` */

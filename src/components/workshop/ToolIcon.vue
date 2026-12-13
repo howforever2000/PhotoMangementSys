@@ -29,6 +29,8 @@ withDefaults(
       | "beauty"
       | "style"
       | "upscale"
+      | "workbench"
+      | "frame"
       | (string & {});
     size?: number;
   }>(),
@@ -170,6 +172,14 @@ withDefaults(
       <rect x="3.2" y="3.8" width="17.6" height="16.4" rx="2.2" />
       <path d="M3.2 8.4h17.6" opacity=".6" />
       <path d="M12 8.4v11.8" opacity=".6" />
+    </template>
+
+    <!-- 加边框：外框 + 内嵌照片（四周留白）——为什么不是“两重矩形”：
+         双重矩形与“胶片框”的横排三格在 15px 下几乎一样；
+         这里把照片做成实心块、内缩明显，剪影就是“框里一张图”。 -->
+    <template v-else-if="name === 'frame'">
+      <rect x="2.8" y="2.8" width="18.4" height="18.4" rx="1.8" />
+      <rect x="7" y="7" width="10" height="10" rx="1" fill="currentColor" stroke="none" opacity=".85" />
     </template>
 
     <!-- 兜底：原「画质增强」的星形 -->
