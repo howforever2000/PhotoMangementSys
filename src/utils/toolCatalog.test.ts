@@ -234,7 +234,10 @@ describe("样片微调白名单与清单同源（FEAT-186）", () => {
     for (const o of c.ops) {
       if (o.internal || !o.params || !Object.keys(o.params).length) continue;
       if (o.backend !== "local") continue;
-      if (["local_upscale", "ocr"].includes(o.id)) continue; // 不参与样片微调
+      if (["local_upscale", "ocr", "frame"].includes(o.id)) continue; // 不参与样片微调
+      // 「加边框」的 layout 是一整份版式文档（不是可拖的滑杆）：它没有中性值、
+      // 也不能逐张照片覆盖 —— 进白名单只会让「样片微调」多出一个空行。
+      // 版式的调整入口在工坊的「加边框」工具与创意组合的步骤卡（FEAT-256）。
       assert.ok(allowed.has(o.id), `${o.id} 有参数但不在 TUNABLE_PARAMS，微调会静默失效`);
     }
   });

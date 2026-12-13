@@ -307,7 +307,13 @@ onMounted(async () => {
   // 落地协议：engine=chain + 可选 op（合法性这里校验，拼装在 workshopHandoff）
   if (q.engine === "chain" && !wb.busy) {
     const op = typeof q.op === "string" ? q.op : "";
-    if (op && chainableOps().some((o) => o.id === op)) {
+    // 工坊带来的参数（加边框的版式）：有就「带参入链」（不重置其它步），
+    // 没有才走旧的「重置为只含该算子」。只能取一次，否则反复进工作台会反复覆盖。
+    const handoff = ui.takeChainHandoff();
+    if (handoff && handoff.op === op && chainableOps().some((o) => o.id === op)) {
+      wb.upsertChainOp(op, handoff.params);
+      notify.info("已带入创意组合", `「${opLabel(op)}」沿用当前设置，可继续叠加其它组件`);
+    } else if (op && chainableOps().some((o) => o.id === op)) {
       wb.engine = "chain";
       wb.resetChainToOp(op);
       notify.info("已进入创意组合", `步骤链预置「${opLabel(op)}」，可继续添加组件`);
@@ -322,6 +328,19 @@ onMounted(async () => {
 
 async function addPhotos() {
   wb.addPaths(await pickPhotos());
+}
+
+/**
+ * 「加边框」步里改版式：回工坊的画布。
+ *
+ * 先把当前工作集当作托盘带过去 — 版式是在具体照片上看的，空托盘会使画布只能
+ * 显示占位块；改完点页头的「在创意组合中打开」就会带着版式回到本页，
+ * 由 `upsertChainOp` **只更新那一步**，不重置已经搭好的其它步。
+ */
+function openFrameTool(): void {
+  const list = wb.items.map((i) => i.path);
+  if (list.length) ui.tray = [...new Set([...ui.tray, ...list])];
+  router.push({ path: "/workshop", query: { tool: "frame" } });
 }
 
 /** 导入文件夹：借扫描命令拿到目录内全部图片路径（递归） */
@@ -1315,6 +1334,7 @@ const previewNote = computed(() => {
                   @remove="wb.removeChainOp"
                   @toggle="wb.toggleChainOp"
                   @param="wb.setChainParam"
+                  @edit-frame="openFrameTool"
                 />
                 <div v-if="chainModelIds.length" class="model-hint">
                   <LocalModelHint :ids="chainModelIds" />

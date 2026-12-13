@@ -60,6 +60,9 @@ a = Analysis(
         ('ai_studio/recipes.json', 'ai_studio'),
         # 模型风格提示词（FEAT-198）：modelstyle.py 读取，漏了 → 启动即 FileNotFoundError
         ('ai_studio/model_styles.json', 'ai_studio'),
+        # 加边框预设版式（FEAT-256）：前端与 Python 共用的唯一真相源；
+        # 漏了 → 链条里的默认版式会落到内置兜底版（没有底部拍摄参数）
+        ('ai_studio/frame_presets.json', 'ai_studio'),
         # OCR 的 CTC 字典（FEAT-171）：config._bundled_file 读取，漏了 → 文字提取报「字典缺失」
         ('ai_studio/ppocr_keys_v1.txt', 'ai_studio'),
     ],
@@ -83,6 +86,8 @@ a = Analysis(
         'ai_studio.skinretouch', 'ai_studio.landmark', 'ai_studio.facewarp',
         # 局部层次（2026-12-07）：由 ops_local 引入，纯 numpy，显式列出防静态分析漏掉
         'ai_studio.clarity',
+        # FEAT-256：加边框的确定性渲染器（纯 Pillow，由 ops_local / workflows 引用）
+        'ai_studio.frame_render',
         # FEAT-171：文字提取（纯 numpy det 后处理 + rec CTC 解码），供 ocr 工作流用
         'ai_studio.ocr_engine',
         'ai_studio.workflows.base',

@@ -60,6 +60,8 @@ const emit = defineEmits<{
   remove: [uid: string];
   toggle: [uid: string];
   param: [uid: string, key: string, value: number | string | boolean];
+  /** 改版式（加边框步）：版式编辑在「加边框」工具里，本组件只负责发出请求 */
+  editFrame: [];
 }>();
 
 /** 参考图调色步：就地选参考图（路径作为该步的 string 参数进链，多张用 `|` 拼接） */
@@ -232,6 +234,7 @@ function fileNameOf(path: string): string {
                 <span>{{ p.label }}</span>
                 <span v-if="p.kind === 'range'" class="wbs-val">{{ sliderOf(step, p.key) }}%</span>
                 <span v-else-if="p.kind === 'select'" class="wbs-val">{{ enumText(step, p.key) }}</span>
+                <span v-else-if="p.kind === 'layout'" class="wbs-val">{{ p.value }}</span>
               </div>
               <select
                 v-if="p.kind === 'select' && p.options.length"
@@ -252,6 +255,13 @@ function fileNameOf(path: string): string {
                 :disabled="disabled"
                 @input="onRange(step, p.key, $event)"
               />
+              <!-- 版式（加边框）：这里不编辑 JSON，给一个回到画布的入口 -->
+              <div v-else-if="p.kind === 'layout'" class="wbs-layout">
+                <span class="wbs-layout-sum">{{ p.value }}</span>
+                <button type="button" class="wbs-ref-btn" :disabled="disabled" @click="emit('editFrame')">
+                  打开加边框调整版式…
+                </button>
+              </div>
               <!-- 参考图：路径进不了下拉/滑杆，就地给一个选图按钮（可多选，`|` 拼接） -->
               <div v-else-if="p.kind === 'reference'" class="wbs-ref">
                 <span
@@ -295,6 +305,10 @@ function fileNameOf(path: string): string {
             </p>
             <p v-if="isCloudOp(step.op)" class="wbs-tip">
               云端步：即时预览里不跑（每次预览都是计费调用），出片时照常执行。
+            </p>
+            <p v-if="step.op === 'frame'" class="wbs-tip">
+              加边框会改变成品尺寸（按版式比例与长边），所以它总排在最后一步；
+              版式在「加边框」工具里拖好后回到工作台，会自动套用到这一步。
             </p>
           </div>
         </div>
@@ -530,6 +544,20 @@ function fileNameOf(path: string): string {
 .wbs-ref-btn:disabled {
   opacity: 0.4;
   cursor: default;
+}
+
+/* 版式行（加边框）：摘要 + 跳回画布 —— 复用参考图行的视觉语言 */
+.wbs-layout {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.wbs-layout-sum {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-meta);
+  color: var(--fg-2);
 }
 
 .wbs-add {

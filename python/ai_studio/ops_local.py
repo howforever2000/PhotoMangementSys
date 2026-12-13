@@ -29,6 +29,7 @@ from . import (
     eyebright,
     faceparse,
     facewarp,
+    frame_render,
     hairlength,
     landmark,
     localmodels,
@@ -755,6 +756,24 @@ def op_face_relight(
     return relight_image(img, params, faces)
 
 
+def op_frame(
+    img: Image.Image, params: Dict[str, Any], providers: Any, ctx: RunContext = EMPTY_CTX
+) -> Image.Image:
+    """加边框（FEAT-256）作为链条组件：把版式套到**当前这一步的图**上。
+
+    链条里拿不到原文件（上一步的产物只存在于内存），所以 photo 元素一律引用当前图；
+    EXIF 占位符靠 `ctx.source_path`（`pipeline` 上游写入的**原始照片路径**）读取 ——
+    调色/磨皮会改变像素但不该改变机型与快门，用原图的 EXIF 才是真实取值。
+
+    `params.layout`为空时回落默认版式（经典白边 + 底部拍摄参数），由
+    `frame_render.parse_layout()` 统一处理 —— 用户从组件面板直接加入一步也能出图。
+    """
+    doc = frame_render.parse_layout(params.get("layout"))
+    path = str(getattr(ctx, "source_path", "") or "")
+    tokens = frame_render.read_tokens(path) if path else {}
+    return frame_render.render_on(img, doc, tokens)
+
+
 OPS_LOCAL = {
     "auto_grade": op_auto_grade,
     "color_transfer": op_color_transfer,
@@ -764,6 +783,7 @@ OPS_LOCAL = {
     "skin_tone": op_skin_tone,
     "face_relight": op_face_relight,
     "local_vibrance": op_local_vibrance,
+    "frame": op_frame,
 }
 
 __all__ = [
@@ -784,5 +804,6 @@ __all__ = [
     "op_skin_tone",
     "op_face_relight",
     "op_local_vibrance",
+    "op_frame",
     "OPS_LOCAL",
 ]

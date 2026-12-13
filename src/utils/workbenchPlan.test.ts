@@ -434,3 +434,42 @@ test("tunePlan 只收启用步、按依赖排序并带上 intent", () => {
   const stopped = restoreTune(base, base).map((s) => ({ ...s, enabled: false }));
   assert.deepEqual(tunePlan(stopped, {}).steps, []);
 });
+
+/* ---------------- 加边框组件（FEAT-256 延伸） ---------------- */
+
+test("加边框可入链，且排在最后（stage 最大）", () => {
+  const ids = chainableOps().map((o) => o.id);
+  assert.ok(ids.includes("frame"), "加边框应可从组件面板加入");
+  const steps = insertOp(insertOp([], "local_film"), "frame");
+  assert.deepEqual(opsOf(steps), ["local_film", "frame"], "加边框必须排在影调之后");
+});
+
+test("加边框的版式参数：界面上给摘要，不给 JSON 原文", () => {
+  const steps = insertOp([], "frame");
+  const views = paramViews(steps[0]);
+  assert.equal(views.length, 1);
+  assert.equal(views[0].kind, "layout");
+  // 空版式 = 用默认白边（后端 parse_layout 兜底），摘要要说出这件事
+  assert.match(views[0].value, /默认白边/);
+  assert.ok(!views[0].value.includes("{"), "摘要里不该出现 JSON 大括号");
+
+  const doc = { ratio: "1:1", bg: "#fff", longEdge: 2000, elements: [{ type: "photo" }, { type: "text" }] };
+  const withLayout = setParam(steps, steps[0].uid, "layout", JSON.stringify(doc));
+  const v = paramViews(withLayout[0])[0];
+  assert.equal(v.kind, "layout");
+  assert.match(v.value, /1 图/);
+  assert.match(v.value, /1 文字/);
+  assert.match(v.value, /1:1/);
+  assert.match(v.value, /2000/);
+  // 步骤行摘要同样是人话
+  assert.equal(stepSummary(withLayout[0]), v.value);
+});
+
+test("版式 JSON 不会被当成普通短文本截断", () => {
+  const longDoc = { ratio: "photo", elements: Array.from({ length: 40 }, () => ({ type: "text", text: "x".repeat(40) })) };
+  const json = JSON.stringify(longDoc);
+  assert.ok(json.length > 500, "测试前提：这份版式超过 500 字");
+  const base = insertOp([], "frame");
+  const steps = setParam(base, base[0].uid, "layout", json);
+  assert.equal(steps[0].params.layout, json, "客户端不截断，后端 maxLen=20000 也不截断");
+});

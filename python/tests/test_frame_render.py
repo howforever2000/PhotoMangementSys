@@ -116,5 +116,76 @@ class TestRender(unittest.TestCase):
         self.assertGreater(r, 150, "空布局应兜底画一张照片，而不是纯底色")
 
 
+class TestPresets(unittest.TestCase):
+    def test_default_layout_lives_in_bottom_band(self):
+        """默认版式 = 经典白边，底部必须带拍摄参数（用户明确要求的默认形态）。"""
+        doc = fr.default_layout()
+        texts = " ".join(str(e.get("text", "")) for e in doc["elements"] if e.get("type") == "text")
+        for token in ("{camera}", "{shutter}", "{aperture}", "{iso}", "{focal}"):
+            self.assertIn(token, texts, f"默认版式缺占位符 {token}")
+        for el in doc["elements"]:
+            if el.get("type") == "text":
+                self.assertGreaterEqual(float(el["y"]), 0.9, "底部的字应该真的在底部")
+
+    def test_presets_file_is_shared(self):
+        items = fr.presets()
+        self.assertGreaterEqual(len(items), 5)
+        self.assertEqual(items[0]["id"], "classic")
+
+    def test_parse_layout_falls_back_to_default(self):
+        n = len(fr.default_layout()["elements"])
+        self.assertEqual(len(fr.parse_layout("")["elements"]), n)
+        self.assertEqual(len(fr.parse_layout("{not json")["elements"]), n)
+        self.assertEqual(len(fr.parse_layout(None)["elements"]), n)
+        custom = fr.parse_layout('{"ratio":"1:1","elements":[{"type":"rect","w":1,"h":1}]}')
+        self.assertEqual(custom["ratio"], "1:1")
+        self.assertEqual(custom["elements"][0]["type"], "rect")
+
+
+class TestChainOp(unittest.TestCase):
+    def test_op_registered_and_local(self):
+        from ai_studio import catalog, ops
+
+        self.assertIn("frame", catalog.allowed_ops())
+        self.assertIn("frame", catalog.local_ops())
+        self.assertIsNotNone(ops.resolve("frame"))
+
+    def test_long_layout_survives_param_normalization(self):
+        """版式 JSON 不能被 500 字截断：截断开 = 静默的不可解析步骤。"""
+        from ai_studio import catalog
+
+        raw = '{"elements":[' + ",".join(["{}"] * 800) + "]}"
+        self.assertGreater(len(raw), 500)
+        out = catalog.norm_params("frame", {"layout": raw})["layout"]
+        self.assertEqual(len(out), len(raw))
+
+    def test_pipeline_runs_frame_with_source_exif(self):
+        """链条里跑 frame：尺寸按版式变、占位符用 ctx.source_path 的 EXIF。"""
+        from ai_studio import ops_local, pipeline
+        from ai_studio.renderopts import RunContext
+        from ai_studio.workflows.base import read_image
+
+        path = os.path.join(ROOT, "test_fixture_photos", "IMG_0001_camera.jpg")
+        if not os.path.isfile(path):
+            self.skipTest("缺少测试素材")
+        plan = pipeline.validate_plan(
+            {"steps": [{"op": "auto_grade", "params": {}}, {"op": "frame", "params": {"layout": ""}}]}
+        )
+        img = read_image(path)
+        out = pipeline.execute_plan(img, plan, None, ctx=RunContext(source_path=path))
+        # 版式默认「跟随原图」+ 长边 3000：640x480 → 3000x2250
+        self.assertEqual(out.size, (3000, 2250))
+        # 底部条带里应有文字（非纯底色像素）
+        band = out.crop((0, int(out.height * 0.9), out.width, out.height)).convert("L")
+        dark = sum(band.histogram()[:200])
+        self.assertGreater(dark, 500, "底部应该印上了拍摄参数（文字像素）")
+
+    def test_render_on_does_not_touch_disk(self):
+        doc = fr.default_layout()
+        out = fr.render_on(_solid(600, 400), doc, {"camera": "X1", "date": "2024-01-01"})
+        self.assertEqual(out.mode, "RGB")
+        self.assertGreater(out.width, 600)
+
+
 if __name__ == "__main__":
     unittest.main()

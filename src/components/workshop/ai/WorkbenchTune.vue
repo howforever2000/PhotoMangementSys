@@ -63,6 +63,16 @@ const emit = defineEmits<{
   "reset-all": [];
 }>();
 
+/**
+ * 样片微调只认「可拖 / 可选」的参数。
+ *
+ * 加边框（FEAT-256）的 `layout` 是一整份版式文档（kind=layout）：它既没有中性值，
+ * 也不能逐张照片覆盖 —— 旧代码会把它渲染成一个永远显示「0%」的空行。
+ */
+function tuneParams(step: WbChainStep) {
+  return paramViews(step).filter((p) => p.kind !== "layout");
+}
+
 /** 下拉里的「不处理」哨兵值（不会与 LUT/风格的真实 id 撞车） */
 const OFF = "__off";
 
@@ -115,7 +125,7 @@ watch(
   () => props.open,
   (v) => {
     if (!v || openUid.value) return;
-    openUid.value = props.steps.find((s) => paramViews(s).length)?.uid ?? null;
+    openUid.value = props.steps.find((s) => tuneParams(s).length)?.uid ?? null;
   },
   { immediate: true },
 );
@@ -194,7 +204,7 @@ function onSelect(step: WbChainStep, key: string, e: Event): void {
           </div>
 
           <div v-if="openUid === step.uid" class="wt-params">
-            <div v-for="p in paramViews(step)" :key="p.key" class="wt-field">
+            <div v-for="p in tuneParams(step)" :key="p.key" class="wt-field">
               <div class="wt-field-h">
                 <span>{{ p.label }}</span>
                 <span class="wt-val">
@@ -233,7 +243,7 @@ function onSelect(step: WbChainStep, key: string, e: Event): void {
             <p v-if="stepOff(step)" class="wt-step-note">
               本步已选「不处理」；在下拉里选回任一真实值即可恢复。
             </p>
-            <p v-if="!paramViews(step).length" class="wt-tip">这一步没有可调参数。</p>
+            <p v-if="!tuneParams(step).length" class="wt-tip">这一步没有可调参数。</p>
           </div>
         </li>
       </ol>

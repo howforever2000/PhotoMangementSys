@@ -33,6 +33,7 @@ import {
   type ParamSpec,
 } from "./toolCatalog.ts";
 import { AUTOGRADE_STYLES, CT_METHODS, UPSCALE_SCALES } from "./aiPresets.ts";
+import { frameLayoutSummary } from "./frameLayout.ts";
 import type { RunPlan } from "../types/ai";
 
 /** 链条里的一步：稳定 uid + 算子 id + 是否启用 + 原始参数（与 catalog 同值域） */
@@ -59,7 +60,11 @@ function nextUid(op: string): string {
 export interface ChainParamView {
   key: string;
   label: string;
-  kind: "range" | "select" | "reference";
+  /**
+   * `layout`：版式 JSON（加边框）—— 它不是给用户在这里改的参数，
+   * 头行只显示摘要，正文给一个「回调加边框工具改」的按钮。
+   */
+  kind: "range" | "select" | "reference" | "layout";
   /** range：0~100 */
   min: number;
   max: number;
@@ -297,6 +302,20 @@ export function paramViews(step: WbChainStep): ChainParamView[] {
   if (!spec) return [];
   return Object.entries(spec.params).flatMap(([key, p]) => {
     if (p.hidden) return [];
+    // 版式 JSON（加边框）：界面不展示原 JSON —— 2KB 的大括号对用户是噪声，
+    // 这里只给一句「几张图几个字」的摘要，改版式回「加边框」工具（那里有真画布）。
+    if (step.op === "frame" && key === "layout") {
+      return {
+        key,
+        label: p.label,
+        kind: "layout" as const,
+        min: 0,
+        max: 100,
+        slider: 0,
+        options: [],
+        value: frameLayoutSummary(String(step.params[key] ?? "")),
+      };
+    }
     if (p.type === "enum") {
       const opts = enumOptions(step.op, key);
       const raw = String(step.params[key] ?? p.default);
@@ -399,6 +418,8 @@ export function stepSummary(step: WbChainStep): string {
   const parts: string[] = [];
   const spec = opById(step.op);
   if (!spec) return "";
+  // 加边框的「版式」是一个几 KB 的 JSON，不适合直接展示 —— 用一句摘要代替
+  if (step.op === "frame") return frameLayoutSummary(String(step.params.layout ?? ""));
   for (const [key, p] of Object.entries(spec.params)) {
     if (p.type === "enum") {
       const t = enumText(step, key);

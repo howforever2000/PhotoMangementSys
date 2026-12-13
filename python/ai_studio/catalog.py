@@ -177,7 +177,14 @@ def _norm_one(raw: Any, spec: Dict[str, Any]) -> Any:
             return spec["default"]
         return max(float(spec["min"]), min(float(spec["max"]), v))
     if kind == "string":
-        return str(raw or "")[:500]
+        # `maxLen` 可选：默认 500 是给「补充要求」这类自由文本的上限（防止把整段
+        # prompt 塞进参数）。但版式 JSON（加边框的 layout）可以到几 KB，
+        # 按 500 截断会把 JSON 撕成不可解析 —— 那种错误极难查（步骤只是被静默跳过）。
+        try:
+            limit = int(spec.get("maxLen") or 500)
+        except (TypeError, ValueError):
+            limit = 500
+        return str(raw or "")[: max(1, limit)]
     if kind == "bool":
         # 缺省必须回 schema 默认值：`bool(None)` 会得到 False，把
         # `keep_exposure` 这类「默认开」的开关静默关掉（FEAT-220 实测发现，

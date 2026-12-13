@@ -570,6 +570,25 @@ export const useWorkbenchStore = defineStore("workbench", {
       scheduleSave(this, "chain");
     },
     /**
+     * 带着参数把某个算子放进链条（加边框的「版式」就是这么进链的）。
+     *
+     * 与 `resetChainToOp` 的区别：**不重置整条链**。用户在创意组合里搭好的其它
+     * 步骤不能因为「又去调了一下版式」而被清掉 —— 只更新那一步（没有就插入）。
+     * 参数直接写进链，不叠记忆：携带的版式就是用户刚在画布上拖出来的那个，
+     * 比上回存下的参数更新。
+     */
+    upsertChainOp(op: string, params: Record<string, WorkbenchScalar>): void {
+      flushSave(this, "chain");
+      const has = this.chain.some((s) => s.op === op);
+      const next = has ? this.chain : insertOp(this.chain, op);
+      this.chain = next.map((s) =>
+        s.op === op ? { ...s, enabled: true, params: { ...s.params, ...params } } : s,
+      );
+      // 基线跟着当前状态走：带着版式进来的步不算「用户改过」，微调差量不该包含它
+      this.chainBase = cloneSteps(this.chain);
+      this.engine = "chain";
+    },
+    /**
      * 链条重置为**只含一个算子**（单步工具「在创意组合中打开」的落地动作）。
      * 不是追加：跳转语义是「以这个工具为起点组合」，残留旧链反而困惑。
      *

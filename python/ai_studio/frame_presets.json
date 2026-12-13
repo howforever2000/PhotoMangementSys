@@ -1,0 +1,306 @@
+{
+  "version": 1,
+  "description": "加边框 / 自由排版的预设版式（唯一真相源）。前端 src/utils/frameLayout.ts 直接 import，Python frame_render.py 取第 0 条作为「链条里没带版式」时的默认版式 —— 两处不再各抄一份。元素字段语义见 frameLayout.ts 的 FrameElement；id 一律省略，由 normalizeFrameDoc / 渲染器现场生成。",
+  "presets": [
+    {
+      "id": "classic",
+      "label": "经典白边",
+      "hint": "四周留白 + 底部左侧机型与拍摄时间、右侧拍摄参数",
+      "doc": {
+        "ratio": "photo",
+        "bg": "#ffffff",
+        "longEdge": 3000,
+        "elements": [
+          {
+            "type": "photo",
+            "x": 0.07,
+            "y": 0.05,
+            "w": 0.86,
+            "h": 0.86,
+            "fit": "contain",
+            "radius": 0,
+            "strokeWidth": 0,
+            "srcIndex": 0
+          },
+          {
+            "type": "text",
+            "x": 0.07,
+            "y": 0.915,
+            "w": 0.5,
+            "h": 0.03,
+            "text": "{camera}",
+            "fontSize": 0.021,
+            "weight": "bold",
+            "uppercase": true,
+            "letterSpacing": 0.04,
+            "color": "#111111",
+            "align": "left"
+          },
+          {
+            "type": "text",
+            "x": 0.07,
+            "y": 0.945,
+            "w": 0.42,
+            "h": 0.026,
+            "text": "{date}  {time}",
+            "fontSize": 0.013,
+            "letterSpacing": 0.04,
+            "color": "#6b6b6b",
+            "align": "left"
+          },
+          {
+            "type": "text",
+            "x": 0.45,
+            "y": 0.915,
+            "w": 0.48,
+            "h": 0.03,
+            "text": "{shutter}  ·  {aperture}  ·  {iso}",
+            "fontSize": 0.015,
+            "letterSpacing": 0.04,
+            "color": "#111111",
+            "align": "right"
+          },
+          {
+            "type": "text",
+            "x": 0.45,
+            "y": 0.945,
+            "w": 0.48,
+            "h": 0.026,
+            "text": "{focal}",
+            "fontSize": 0.013,
+            "letterSpacing": 0.04,
+            "color": "#6b6b6b",
+            "align": "right"
+          }
+        ]
+      }
+    },
+    {
+      "id": "plain",
+      "label": "极简留白",
+      "hint": "只加边距，不加任何文字与线条",
+      "doc": {
+        "ratio": "photo",
+        "bg": "#ffffff",
+        "longEdge": 3000,
+        "elements": [
+          { "type": "photo", "x": 0.08, "y": 0.08, "w": 0.84, "h": 0.84, "fit": "contain", "srcIndex": 0 }
+        ]
+      }
+    },
+    {
+      "id": "dark",
+      "label": "暗场压角",
+      "hint": "深色底 + 左下角拍摄时间与参数，适合夜景 / 星空",
+      "doc": {
+        "ratio": "photo",
+        "bg": "#0d0d10",
+        "longEdge": 3000,
+        "elements": [
+          { "type": "photo", "x": 0.06, "y": 0.05, "w": 0.88, "h": 0.88, "fit": "contain", "srcIndex": 0 },
+          {
+            "type": "text",
+            "x": 0.06,
+            "y": 0.945,
+            "w": 0.4,
+            "h": 0.026,
+            "text": "{date}  {time}",
+            "fontSize": 0.015,
+            "letterSpacing": 0.08,
+            "color": "#d8dbe4",
+            "align": "left"
+          },
+          {
+            "type": "text",
+            "x": 0.05,
+            "y": 0.968,
+            "w": 0.6,
+            "h": 0.024,
+            "text": "{shutter} · {aperture} · {iso} · {focal}",
+            "fontSize": 0.014,
+            "letterSpacing": 0.1,
+            "color": "#8b93a5",
+            "align": "left"
+          },
+          {
+            "type": "text",
+            "x": 0.55,
+            "y": 0.945,
+            "w": 0.39,
+            "h": 0.03,
+            "text": "{camera}",
+            "fontSize": 0.02,
+            "letterSpacing": 0.16,
+            "color": "#f2f4f8",
+            "align": "right",
+            "uppercase": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "magazine",
+      "label": "杂志留白",
+      "hint": "上方大标题 + 细线，照片靠下、底部留空并列出拍摄参数",
+      "doc": {
+        "ratio": "4:5",
+        "bg": "#f6f4ef",
+        "longEdge": 3000,
+        "elements": [
+          {
+            "type": "text",
+            "x": 0.08,
+            "y": 0.07,
+            "w": 0.84,
+            "h": 0.08,
+            "text": "MOMENTS",
+            "fontSize": 0.07,
+            "weight": "bold",
+            "letterSpacing": 0.12,
+            "color": "#1a1a1a"
+          },
+          { "type": "rect", "x": 0.08, "y": 0.175, "w": 0.16, "h": 0.004, "fill": "#1a1a1a" },
+          {
+            "type": "text",
+            "x": 0.08,
+            "y": 0.195,
+            "w": 0.5,
+            "h": 0.03,
+            "text": "{location}",
+            "fontSize": 0.02,
+            "letterSpacing": 0.08,
+            "color": "#6b6b6b"
+          },
+          { "type": "photo", "x": 0.08, "y": 0.25, "w": 0.84, "h": 0.58, "fit": "contain", "srcIndex": 0 },
+          {
+            "type": "text",
+            "x": 0.08,
+            "y": 0.86,
+            "w": 0.4,
+            "h": 0.028,
+            "text": "{date}",
+            "fontSize": 0.02,
+            "letterSpacing": 0.1,
+            "color": "#6b6b6b"
+          },
+          {
+            "type": "text",
+            "x": 0.08,
+            "y": 0.9,
+            "w": 0.84,
+            "h": 0.028,
+            "text": "{shutter} · {aperture} · {iso} · {focal}",
+            "fontSize": 0.017,
+            "letterSpacing": 0.08,
+            "color": "#6b6b6b",
+            "align": "left"
+          },
+          {
+            "type": "text",
+            "x": 0.55,
+            "y": 0.932,
+            "w": 0.37,
+            "h": 0.026,
+            "text": "{camera}",
+            "fontSize": 0.016,
+            "letterSpacing": 0.06,
+            "color": "#6b6b6b",
+            "align": "right"
+          }
+        ]
+      }
+    },
+    {
+      "id": "collage2",
+      "label": "双图拼贴",
+      "hint": "上下两张（素材托盘前两张），各自带文件名与参数",
+      "doc": {
+        "ratio": "4:5",
+        "bg": "#ffffff",
+        "longEdge": 3000,
+        "elements": [
+          { "type": "photo", "x": 0.07, "y": 0.05, "w": 0.86, "h": 0.4, "fit": "cover", "srcIndex": 0 },
+          {
+            "type": "text",
+            "x": 0.07,
+            "y": 0.458,
+            "w": 0.6,
+            "h": 0.026,
+            "text": "{filename}",
+            "fontSize": 0.015,
+            "color": "#555555"
+          },
+          {
+            "type": "text",
+            "x": 0.45,
+            "y": 0.458,
+            "w": 0.48,
+            "h": 0.026,
+            "text": "{shutter} · {aperture} · {iso}",
+            "fontSize": 0.014,
+            "color": "#777777",
+            "align": "right"
+          },
+          { "type": "photo", "x": 0.07, "y": 0.5, "w": 0.86, "h": 0.4, "fit": "cover", "srcIndex": 1 },
+          {
+            "type": "text",
+            "x": 0.07,
+            "y": 0.908,
+            "w": 0.6,
+            "h": 0.026,
+            "text": "{filename}",
+            "fontSize": 0.015,
+            "color": "#555555"
+          },
+          {
+            "type": "text",
+            "x": 0.45,
+            "y": 0.908,
+            "w": 0.48,
+            "h": 0.026,
+            "text": "{camera}",
+            "fontSize": 0.014,
+            "color": "#777777",
+            "align": "right"
+          }
+        ]
+      }
+    },
+    {
+      "id": "film",
+      "label": "胶片边框",
+      "hint": "黑底 + 右侧竖排参数，模拟底片片基边缘",
+      "doc": {
+        "ratio": "3:2",
+        "bg": "#111111",
+        "longEdge": 3000,
+        "elements": [
+          { "type": "photo", "x": 0.04, "y": 0.07, "w": 0.8, "h": 0.86, "fit": "contain", "srcIndex": 0 },
+          { "type": "rect", "x": 0.87, "y": 0.07, "w": 0.002, "h": 0.86, "fill": "#3a3a3a" },
+          {
+            "type": "text",
+            "x": 0.895,
+            "y": 0.07,
+            "w": 0.09,
+            "h": 0.4,
+            "text": "{iso}",
+            "fontSize": 0.014,
+            "letterSpacing": 0.1,
+            "color": "#c9c9c9"
+          },
+          {
+            "type": "text",
+            "x": 0.895,
+            "y": 0.9,
+            "w": 0.09,
+            "h": 0.03,
+            "text": "{date}",
+            "fontSize": 0.013,
+            "letterSpacing": 0.04,
+            "color": "#8a8a8a"
+          }
+        ]
+      }
+    }
+  ]
+}

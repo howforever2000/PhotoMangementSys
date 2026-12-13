@@ -24,8 +24,10 @@ ImageMagick `-border` + `decore`（数码边框脚本集）。它们的共同边
 """
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any, Dict, List, Optional, Tuple
 
 from PIL import Image, ImageChops, ImageDraw, ImageFont
@@ -63,6 +65,58 @@ _FONTS = {
 _FONT_CACHE: Dict[Tuple[str, int, bool], ImageFont.FreeTypeFont] = {}
 
 RATIO_ASPECT = {"1:1": 1.0, "4:5": 0.8, "3:2": 1.5, "16:9": 16.0 / 9.0}
+
+_PRESETS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "frame_presets.json")
+
+
+@lru_cache(maxsize=1)
+def presets() -> List[Dict[str, Any]]:
+    """预设版式（唯一真相源 `frame_presets.json`，与前端 `FRAME_PRESETS` 同源）。
+
+    读不到/读坏时返回空列表 —— 调用方（`default_layout`）会退回内置的最小版式，
+    不能因为一份可选资产缺失就让「加边框」整个不可用。
+    """
+    try:
+        with open(_PRESETS_FILE, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        items = data.get("presets") if isinstance(data, dict) else None
+        return [p for p in (items or []) if isinstance(p, dict) and isinstance(p.get("doc"), dict)]
+    except Exception:
+        return []
+
+
+# 内置兵底：预设文件缺失时至少能加一圈白边（而不是报错或什么都不发生）
+_FALLBACK_DOC: Dict[str, Any] = {
+    "ratio": "photo",
+    "bg": "#ffffff",
+    "longEdge": 3000,
+    "elements": [{"type": "photo", "x": 0.07, "y": 0.07, "w": 0.86, "h": 0.86, "fit": "contain"}],
+}
+
+
+def default_layout() -> Dict[str, Any]:
+    """链里「加边框」没带版式时用的默认版式 = 预设第 0 条（经典白边）。"""
+    items = presets()
+    return items[0]["doc"] if items else _FALLBACK_DOC
+
+
+def parse_layout(raw: Any) -> Dict[str, Any]:
+    """任意来源的版式（dict / JSON 字符串 / 空）→ 可用文档。
+
+    空值回落**默认版式**而不是报错：创库组合里直接从组件面板加入一步时，
+    参数就是 catalog 的默认值（空字符串），那一步应该出一个「带白边的成品」，
+    而不是一条失败步骤。
+    """
+    if isinstance(raw, dict) and raw.get("elements"):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            v = json.loads(raw)
+            if isinstance(v, dict) and v.get("elements"):
+                return v
+        except Exception:
+            pass
+    return default_layout()
 
 
 def _load_font(family: str, size: int, bold: bool) -> ImageFont.FreeTypeFont:
@@ -412,31 +466,14 @@ def _draw_fill(canvas: Image.Image, el: Dict[str, Any], color_key: str) -> None:
 
 # ---------------------------------------------------------------- 入口
 
-@dataclass
-class FrameRenderInput:
-    doc: Dict[str, Any]
-    photos: List[Tuple[int, str]]      # [(srcIndex, path)]
-    extra_tokens: Dict[str, Dict[str, str]]  # path -> 额外占位符（如地点，来自库）
-
-
-def render(doc: Dict[str, Any], photos: List[Tuple[int, str]], extra_tokens: Optional[Dict[str, Dict[str, str]]] = None) -> Image.Image:
-    """按布局把若干张照片画成一张成品（RGB）。"""
-    extra_tokens = extra_tokens or {}
-    loaded: Dict[int, Image.Image] = {}
-    raw_sizes: Dict[int, Tuple[int, int]] = {}
-    for idx, path in photos:
-        if idx in loaded:
-            continue
-        try:
-            im = Image.open(path)
-            im.load()
-            raw_sizes[idx] = im.size
-            loaded[idx] = im.convert("RGB")
-        except Exception:
-            continue
-
-    fallback = photos[0][0] if photos else 0
-    first = loaded.get(fallback) or (next(iter(loaded.values())) if loaded else None)
+def _compose(
+    doc: Dict[str, Any],
+    images: Dict[int, Image.Image],
+    tokens: Dict[int, Dict[str, str]],
+    fallback: int,
+) -> Image.Image:
+    """核心：按布局在已解码的图片上绘制（路径/EXIF 已在调用方处理）。"""
+    first = images.get(fallback) or (next(iter(images.values())) if images else None)
     photo_aspect = (first.width / first.height) if first and first.height else 1.5
     w, h = canvas_size(doc, photo_aspect)
 
@@ -445,22 +482,15 @@ def render(doc: Dict[str, Any], photos: List[Tuple[int, str]], extra_tokens: Opt
     if not elements:
         elements = [{"type": "photo", "x": 0.08, "y": 0.08, "w": 0.84, "h": 0.84}]
 
-    # 主照片及其占位符只解析一次（每张照片只读一次 EXIF）
-    by_index = dict(photos)
-    main_path = by_index.get(fallback) or (photos[0][1] if photos else "")
-    main_tokens: Optional[Dict[str, str]] = None
+    main_tokens = tokens.get(fallback) or (next(iter(tokens.values())) if tokens else {})
 
     for el in elements:
         kind = str(el.get("type") or "")
-        opacity = _num(el.get("opacity"), 1.0)
-        if opacity <= 0:
+        if _num(el.get("opacity"), 1.0) <= 0:
             continue
         if kind == "photo":
-            _draw_photo(canvas, el, loaded, fallback)
+            _draw_photo(canvas, el, images, fallback)
         elif kind == "text":
-            if main_tokens is None:
-                main_tokens = read_tokens(main_path)
-                main_tokens.update(extra_tokens.get(main_path, {}))
             _draw_text(canvas, el, main_tokens)
         elif kind == "rect":
             _draw_fill(canvas, el, "fill")
@@ -468,3 +498,46 @@ def render(doc: Dict[str, Any], photos: List[Tuple[int, str]], extra_tokens: Opt
             _draw_fill(canvas, el, "color")
 
     return canvas.convert("RGB")
+
+
+def render(
+    doc: Dict[str, Any],
+    photos: List[Tuple[int, str]],
+    extra_tokens: Optional[Dict[str, Dict[str, str]]] = None,
+) -> Image.Image:
+    """按布局把若干张照片（按路径）画成一张成品（RGB）。
+
+    `photos = [(srcIndex, path)]`；`extra_tokens` 按**路径**给额外占位符
+    （如库里的反编码地点，EXIF 里没有）。
+    """
+    extra_tokens = extra_tokens or {}
+    images: Dict[int, Image.Image] = {}
+    tokens: Dict[int, Dict[str, str]] = {}
+    for idx, path in photos:
+        if idx in images:
+            continue
+        try:
+            with Image.open(path) as im:
+                images[idx] = im.convert("RGB")
+        except Exception:
+            continue
+        t = read_tokens(path)
+        t.update(extra_tokens.get(path, {}))
+        tokens[idx] = t
+
+    fallback = photos[0][0] if photos else 0
+    return _compose(doc, images, tokens, fallback)
+
+
+def render_on(
+    image: Image.Image,
+    doc: Dict[str, Any],
+    tokens: Optional[Dict[str, str]] = None,
+) -> Image.Image:
+    """把版式套到**内存里的一张图**上（创意组合/链条用：照片已经由上一步产出）。
+
+    为什么单独一个入口：链条里拿不到原文件路径的内部图（色调/磨皮后的结果），
+    而版式里的 photo 元素只应引用这张当前图。占位符需要 EXIF 时由调用方传入
+    （`ctx.source_path` 读出来的那份）—— 本函数不读盘。
+    """
+    return _compose(doc, {0: image.convert("RGB")}, {0: dict(tokens or {})}, 0)

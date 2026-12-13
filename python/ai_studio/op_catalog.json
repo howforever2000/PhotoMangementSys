@@ -331,8 +331,7 @@
    ]
   },
   {
-   "id": "local_vibrance",
-   "label": "自然饱和度",
+   "id": "local_vibrance",   "label": "自然饱和度",
    "desc": "两个独立的色彩浓度旋钮：饱和度整体缩放彩度（不分淡艳）；自然饱和度只提淡色、艳色不动。都是双向，0 = 不做，滑条中间 50 即中性",
    "backend": "local",
    "stage": 7,
@@ -591,6 +590,25 @@
    "requiresBefore": []
   },
   {
+   "id": "frame",
+   "label": "加边框",
+   "desc": "按版式给成品加留白边框与文字/色块（版式在「加边框」工具里调好；留空 = 默认白边 + 底部拍摄参数）",
+   "backend": "local",
+   "stage": 90,
+   "group": "creative",
+   "module": "ai_studio.ops_local",
+   "params": {
+    "layout": {
+     "type": "string",
+     "default": "",
+     "label": "版式",
+     "maxLen": 20000
+    }
+   },
+   "requires": {},
+   "requiresBefore": []
+  },
+  {
    "id": "ocr",
    "label": "文字提取",
    "desc": "PaddleOCR det+rec 本机离线识别，仅由 ocr 工作流编排，不允许 planner / 配方直接调用",
@@ -817,6 +835,7 @@
    "runtime": "python",
    "backend": "local",
    "module": "ai_studio.workflows.frame",
+   "op": "frame",
    "costModel": "local-free",
    "surface": "single",
    "group": "creative",

@@ -19,6 +19,7 @@ plan 只解析一次（在循环外），与旧版逐张重算是等价的（同
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from typing import Any, Dict, List
 
 from PIL import Image
@@ -195,8 +196,10 @@ def run(req, progress, cancel) -> dict:
         emit(int(base_pct + span * 0.05), "准备", trace.snapshot())
         # 每步组件日志的照片标签：并行下多张的 step 行会交错，靠这张标签分得清谁是谁
         photo_tag = f"photo={index + 1}/{total}:{stem_of(path)}"
-        result = run_plan(img, plan, req.providers, cancel, trace, emit, base_pct, span, ctx,
-                          log_tag=photo_tag)
+        # 照片级 ctx：带上本张路径（「加边框」组件要用它读 EXIF 印拍摄参数），
+        # 不与其它照片共享（照片级并行下 path 必须逐张独立）。
+        result = run_plan(img, plan, req.providers, cancel, trace, emit, base_pct, span,
+                          replace(ctx, source_path=path), log_tag=photo_tag)
         steps_by_photo[index] = trace.snapshot()
 
         # 本地零模型 critic：默认开（Q4）；不调用任何外部模型

@@ -29,6 +29,9 @@ export interface ParamSpec {
   values?: Array<string | number>;
   /** 契约保留但界面不渲染（FEAT-220：参考图调色的旧参数只留兼容，不再暴露滑条）。 */
   hidden?: boolean;
+  /** string 参数的字符上限（缺省 500）。版式 JSON 这类长文本必须显式放宽 —— 
+      后端 `catalog._norm_one` 也读同一个字段，两边不会各截各的。 */
+  maxLen?: number;
 }
 
 export interface OpSpec {

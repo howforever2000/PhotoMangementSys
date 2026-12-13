@@ -19,6 +19,7 @@
  * 本文件的 `FrameDoc` 与 `python/ai_studio/frame_render.py` 读取的 JSON **同构**。
  * 改字段必须两边一起改，`frameLayout.test.ts` 守住纯函数侧的行为。
  */
+import rawFramePresets from "../../python/ai_studio/frame_presets.json" with { type: "json" };
 
 /** 成品比例。`photo` = 跟随原图比例（只加边距，不裁剪构图） */
 export type FrameRatio = "1:1" | "4:5" | "3:2" | "16:9" | "photo";
@@ -80,6 +81,31 @@ export interface FrameDoc {
   /** 成品长边像素 */
   longEdge: number;
   elements: FrameElement[];
+}
+
+/** 解析一份版式 JSON（空 / 坏 JSON 返回 null，交给调用方决定回落什么） */
+export function parseFrameDoc(raw: string | undefined | null): FrameDoc | null {
+  if (!raw || !raw.trim()) return null;
+  try {
+    return normalizeFrameDoc(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 版式的一句话摘要（创意组合的步骤卡用）。
+ *
+ * 为什么不让界面直接显示 JSON：一步的参数区里塞 2KB 的 JSON，用户既看不懂也看不到
+ * 「这一步到底会做什么」；摘要回答的是「几张图、几个字、什么比例、多长边」。
+ */
+export function frameLayoutSummary(raw: string | undefined | null): string {
+  const doc = parseFrameDoc(raw);
+  if (!doc) return "默认白边（底部带拍摄参数）";
+  const photos = doc.elements.filter((e) => e.type === "photo").length;
+  const texts = doc.elements.filter((e) => e.type === "text").length;
+  const ratio = doc.ratio === "photo" ? "跟随原图" : doc.ratio;
+  return `${photos} 图 · ${texts} 文字 · ${ratio} · 长边 ${doc.longEdge}px`;
 }
 
 /* ---------------- 常量 ---------------- */
@@ -319,231 +345,26 @@ export interface FramePreset {
 /**
  * 预设不是「模板引擎」，只是几份现成的 FrameDoc。
  * 用户套用后可以继续拖 —— 这正是「自由」的含义：起点有样子，之后不受限。
+ *
+ * **单一真相源：`python/ai_studio/frame_presets.json`**。
+ * 链条里的「加边框」组件在没带版式时需要一份默认版式，那也要 Python 侧读得到；
+ * 两边各写一份预设，第一周就会漂移。与 `op_catalog.json` 同一套做法：JSON 是事实，
+ * 代码只做适配。
  */
-export const FRAME_PRESETS: FramePreset[] = [
-  {
-    id: "classic",
-    label: "经典白边",
-    hint: "四周留白 + 底部左侧机型、右侧参数，居中品牌字",
-    build: () => ({
-      version: 1,
-      ratio: "photo",
-      bg: "#ffffff",
-      longEdge: 3000,
-      elements: [
-        // 「跟随原图」画布下，**方形比例框**（w==h）才能让照片正好铺满：
-        // 画布宽高比 = 照片宽高比，所以 w/h 只要等于 1 就不会留出内白边。
-        photoElement(0, { x: 0.07, y: 0.05, w: 0.86, h: 0.86 }),
-        textElement("{camera}", {
-          x: 0.07,
-          y: 0.915,
-          w: 0.34,
-          h: 0.03,
-          fontSize: 0.022,
-          weight: "bold",
-          uppercase: true,
-          letterSpacing: 0.04,
-        }),
-        textElement("{shutter}  {aperture}  {iso}  {focal}", {
-          x: 0.07,
-          y: 0.945,
-          w: 0.4,
-          h: 0.026,
-          fontSize: 0.013,
-          letterSpacing: 0.06,
-        }),
-        textElement("PHOTOGRAPHY", {
-          x: 0.5,
-          y: 0.915,
-          w: 0.43,
-          h: 0.035,
-          fontSize: 0.028,
-          align: "right",
-          uppercase: true,
-          letterSpacing: 0.3,
-        }),
-      ],
-    }),
-  },
-  {
-    id: "plain",
-    label: "极简留白",
-    hint: "只加边距，不加任何文字与线条",
-    build: () => ({
-      version: 1,
-      ratio: "photo",
-      bg: "#ffffff",
-      longEdge: 3000,
-      elements: [photoElement(0, { x: 0.08, y: 0.08, w: 0.84, h: 0.84 })],
-    }),
-  },
-  {
-    id: "dark",
-    label: "暗场压角",
-    hint: "深色底 + 左下角小字，适合夜景/星空",
-    build: () => ({
-      version: 1,
-      ratio: "photo",
-      bg: "#0d0d10",
-      longEdge: 3000,
-      elements: [
-        photoElement(0, { x: 0.06, y: 0.05, w: 0.88, h: 0.88 }),
-        textElement("{date}  {time}", {
-          x: 0.06,
-          y: 0.945,
-          w: 0.3,
-          h: 0.026,
-          fontSize: 0.015,
-          color: "#d8dbe4",
-          letterSpacing: 0.08,
-        }),
-        textElement("{shutter} · {aperture} · {iso}", {
-          x: 0.06,
-          y: 0.968,
-          w: 0.5,
-          h: 0.024,
-          fontSize: 0.014,
-          color: "#8b93a5",
-          letterSpacing: 0.1,
-        }),
-        textElement("MILKY WAY", {
-          x: 0.55,
-          y: 0.945,
-          w: 0.39,
-          h: 0.035,
-          fontSize: 0.024,
-          color: "#f2f4f8",
-          align: "right",
-          uppercase: true,
-          letterSpacing: 0.34,
-        }),
-      ],
-    }),
-  },
-  {
-    id: "magazine",
-    label: "杂志留白",
-    hint: "上方大标题 + 细线，照片靠下、底部留空",
-    build: () => ({
-      version: 1,
-      ratio: "4:5",
-      bg: "#f6f4ef",
-      longEdge: 3000,
-      elements: [
-        textElement("MOMENTS", {
-          x: 0.08,
-          y: 0.07,
-          w: 0.84,
-          h: 0.08,
-          fontSize: 0.075,
-          weight: "bold",
-          letterSpacing: 0.12,
-          color: "#1a1a1a",
-        }),
-        rectElement({ x: 0.08, y: 0.175, w: 0.16, h: 0.004, fill: "#1a1a1a" }),
-        textElement("{location}", {
-          x: 0.08,
-          y: 0.195,
-          w: 0.5,
-          h: 0.03,
-          fontSize: 0.02,
-          color: "#6b6b6b",
-          letterSpacing: 0.08,
-        }),
-        photoElement(0, { x: 0.08, y: 0.25, w: 0.84, h: 0.62 }),
-        textElement("{date}", {
-          x: 0.08,
-          y: 0.9,
-          w: 0.4,
-          h: 0.03,
-          fontSize: 0.02,
-          color: "#6b6b6b",
-          letterSpacing: 0.1,
-        }),
-        textElement("{shutter} · {aperture} · {iso}", {
-          x: 0.48,
-          y: 0.9,
-          w: 0.44,
-          h: 0.03,
-          fontSize: 0.018,
-          color: "#6b6b6b",
-          align: "right",
-          letterSpacing: 0.08,
-        }),
-      ],
-    }),
-  },
-  {
-    id: "collage2",
-    label: "双图拼贴",
-    hint: "上下两张（素材托盘前两张），各自带一行小字",
-    build: () => ({
-      version: 1,
-      ratio: "4:5",
-      bg: "#ffffff",
-      longEdge: 3000,
-      elements: [
-        photoElement(0, { x: 0.07, y: 0.06, w: 0.86, h: 0.4 }),
-        textElement("{filename}", {
-          x: 0.07,
-          y: 0.468,
-          w: 0.6,
-          h: 0.026,
-          fontSize: 0.016,
-          color: "#555555",
-        }),
-        photoElement(1, { x: 0.07, y: 0.51, w: 0.86, h: 0.4 }),
-        textElement("{filename}", {
-          x: 0.07,
-          y: 0.918,
-          w: 0.6,
-          h: 0.026,
-          fontSize: 0.016,
-          color: "#555555",
-        }),
-      ],
-    }),
-  },
-  {
-    id: "film",
-    label: "胶片边框",
-    hint: "黑底 + 内嵌白线，右侧竖排参数",
-    build: () => ({
-      version: 1,
-      ratio: "3:2",
-      bg: "#111111",
-      longEdge: 3000,
-      elements: [
-        photoElement(0, { x: 0.04, y: 0.07, w: 0.8, h: 0.86, fit: "contain" }),
-        rectElement({
-          x: 0.87,
-          y: 0.07,
-          w: 0.002,
-          h: 0.86,
-          fill: "#3a3a3a",
-        }),
-        textElement("35mm · {iso}", {
-          x: 0.895,
-          y: 0.07,
-          w: 0.09,
-          h: 0.4,
-          fontSize: 0.014,
-          color: "#c9c9c9",
-          letterSpacing: 0.1,
-        }),
-        textElement("{date}", {
-          x: 0.895,
-          y: 0.9,
-          w: 0.09,
-          h: 0.03,
-          fontSize: 0.013,
-          color: "#8a8a8a",
-          letterSpacing: 0.04,
-        }),
-      ],
-    }),
-  },
-];
+interface RawPresetFile {
+  presets: Array<{ id: string; label: string; hint: string; doc: unknown }>;
+}
+
+const rawPresets = (rawFramePresets as unknown as RawPresetFile).presets;
+
+export const FRAME_PRESETS: FramePreset[] = rawPresets.map((p) => ({
+  id: p.id,
+  label: p.label,
+  hint: p.hint,
+  /* 每次套用都走一次 normalize：深拷贝 + 补元素 id + 夹取非法值。
+     预设文件里不写元素 id，由 normalizeElement 现场生成。 */
+  build: () => normalizeFrameDoc(JSON.parse(JSON.stringify(p.doc))),
+}));
 
 export function presetById(id: string): FramePreset | undefined {
   return FRAME_PRESETS.find((p) => p.id === id);

@@ -35,6 +35,7 @@ from __future__ import annotations
 import base64
 import os
 import time
+from dataclasses import replace
 from io import BytesIO
 from typing import Any, Dict, List, Tuple
 
@@ -427,7 +428,10 @@ def render(
     # log_tag=None：拖滑杆的同步预览，每步打日志就是日志洪水，显式关掉。
     # ctx.res_scale：降采样执行时告诉人脸算子「当前图是原图的几分之几」，让按脸宽取的
     # 半径换算回原图口径（否则预览的磨皮/祛痘相对力度会比正式出片强，见 ops_local.smooth_image）。
-    ctx = RunContext(res_scale=res_scale) if res_scale != 1.0 else None
+    ctx = RunContext(res_scale=res_scale) if res_scale != 1.0 else RunContext()
+    # 预览也要带原图路径：链条里的「加边框」靠它读 EXIF，否则预览里是空文字、
+    # 出片却是真参数（两套结果）。source_path 不参与渲染参数夹取。
+    ctx = replace(ctx, source_path=src_path)
     out = pipeline.execute_plan(exec_src, ready_plan, None, on_step=events.append, ctx=ctx, log_tag=None)
     warnings = warnings + _step_warnings(events)
 

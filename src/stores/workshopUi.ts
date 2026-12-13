@@ -36,6 +36,22 @@ interface WorkshopUiState {
    * 与工作台两侧栏同一套持久层（`pm-rail-layout`），三处收纳状态各记一格。
    */
   navCollapsed: boolean;
+  /**
+   * 「在创意组合中打开」的待执行交接。
+   *
+   * 为什么需要一个格：工具面板里的状态（如加边框的版式）不在 URL 里，
+   * 也不属于工作台 store 的域。带上 2KB 版式 JSON 走 query 会让地址栏/history
+   * 变脏且易被截断，所以只在本会话内寄存一次；工作台落地时取走（take）。
+   */
+  chainHandoff: { op: string; params: Record<string, string | number | boolean> } | null;
+  /**
+   * 加边框工具「当前版式」的副本（JSON 字符串，空 = 用户还没动过）。
+   *
+   * 为什么放在 store 而不是 FrameTool 内部：「在创意组合中打开」按钮在工坊页头，
+   * 它拿不到子组件里的局部 ref。工具把版式同步到这里，页头只读不写；
+   * 不持久化（真正的持久化是 FrameTool 自己那份 localStorage）。
+   */
+  frameDraft: string;
 }
 
 export const useWorkshopUiStore = defineStore("workshopUi", {
@@ -46,6 +62,8 @@ export const useWorkshopUiStore = defineStore("workshopUi", {
       active: primaryTool().id,
       tray: [],
       navCollapsed: rails.workshopNav,
+      chainHandoff: null,
+      frameDraft: "",
     };
   },
 
@@ -69,6 +87,20 @@ export const useWorkshopUiStore = defineStore("workshopUi", {
     toggleNav(): void {
       this.navCollapsed = !this.navCollapsed;
       saveRailLayout({ workshopNav: this.navCollapsed });
+    },
+    /** 寄存一次「带参数进创意组合」的交接（如加边框的版式） */
+    setChainHandoff(op: string, params: Record<string, string | number | boolean>): void {
+      this.chainHandoff = { op, params };
+    },
+    /** 加边框工具同步当前版式副本（页头的「在创意组合中打开」要用） */
+    setFrameDraft(json: string): void {
+      this.frameDraft = json;
+    },
+    /** 取走交接（只能取一次：否则回去再进工作台会把旧版式反复盖上去） */
+    takeChainHandoff(): { op: string; params: Record<string, string | number | boolean> } | null {
+      const h = this.chainHandoff;
+      this.chainHandoff = null;
+      return h;
     },
   },
 });

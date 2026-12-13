@@ -73,6 +73,14 @@ class RunContext:
     夹取（schema 只收标量），也不可比较（PIL Image 无稳定相等语义）。
     """
 
+    source_path: str = ""
+    """本张照片的**绝对路径**（照片级）。
+
+    为什么需要：链条里的「加边框」（FEAT-256）要把 EXIF 印在留白处，而算子只拿到
+    上一步的 PIL 图 —— EXIF 在解成 RGB 时就丢了。调用方（recipe / preview）按图
+    设一次，算子自己决定要不要读盘。作业级字段不受影响，照片级并行时各自一份。
+    """
+
     scratch: dict = field(default_factory=dict, compare=False)
     """同一条链内、同一次 execute_plan 里的跨步共享槽（FEAT-208，照片级）。
 

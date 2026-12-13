@@ -12,23 +12,8 @@
 """
 from __future__ import annotations
 
-import json
-
 from .. import frame_render
 from .base import check_cancel, save_image, stem_of
-
-
-def _as_doc(raw) -> dict:
-    """布局可能是 dict（Tauri 直接透传）或 JSON 字符串（手写/调试）"""
-    if isinstance(raw, dict):
-        return raw
-    if isinstance(raw, str) and raw.strip():
-        try:
-            v = json.loads(raw)
-            return v if isinstance(v, dict) else {}
-        except Exception:
-            return {}
-    return {}
 
 
 def _photo_indices(doc: dict) -> list[int]:
@@ -48,9 +33,7 @@ def run(req, progress, cancel) -> dict:
     if not req.paths:
         raise ValueError("没有可处理的照片")
 
-    doc = _as_doc((req.options or {}).get("layout"))
-    if not doc.get("elements"):
-        raise ValueError("布局为空：先在画布上添加照片或文字")
+    doc = frame_render.parse_layout((req.options or {}).get("layout"))
 
     # 库里的地点（反编码地名）前端能拿到、EXIF 里没有，按路径透传进占位符
     extra_tokens = (req.options or {}).get("tokens") or {}

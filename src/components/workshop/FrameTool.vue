@@ -23,6 +23,7 @@ import FrameCanvas from "./FrameCanvas.vue";
 import OutputDirField from "./ai/OutputDirField.vue";
 import AiResultPanel from "./ai/AiResultPanel.vue";
 import { useNotify } from "../../composables/useNotify";
+import { useWorkshopUiStore } from "../../stores/workshopUi";
 import { useToolJob } from "../../composables/useToolJob";
 import { resolvePhotoSrc } from "../../utils/photoSrc";
 import type { PhotoExif } from "../../types/photo";
@@ -54,6 +55,7 @@ import {
 
 const props = defineProps<{ paths: string[] }>();
 const notify = useNotify();
+const ui = useWorkshopUiStore();
 
 const STORAGE_KEY = "pm-frame-doc-v1";
 
@@ -92,13 +94,20 @@ function flushSave() {
 watch(
   doc,
   () => {
+    // 页头「在创意组合中打开」要用当前版式：同步一份副本给 store。
+    // 与存盘分开：这份每次改动都要新（否则带走的是 400ms 之前的旧版式）。
+    try {
+      ui.setFrameDraft(JSON.stringify(doc.value));
+    } catch {
+      /* 序列化失败（不应发生）：保留上一次的副本 */
+    }
     if (saveTimer) return;
     saveTimer = setTimeout(() => {
       saveTimer = null;
       flushSave();
     }, 400);
   },
-  { deep: true },
+  { deep: true, immediate: true },
 );
 
 onBeforeUnmount(flushSave);

@@ -89,7 +89,14 @@ const chainOpId = computed(() => {
 /** 带素材跳工作台：落地创意组合，链里只预置当前工具对应的算子 */
 function openInChain() {
   const target = workbenchRouteTarget(tray.value, { engine: "chain", op: chainOpId.value });
-  if (target) router.push(target);
+  if (!target) return;
+  // 加边框：把当前版式一并交出去。版式不在 URL 里（2KB JSON），也不属于工作台 store 的域，
+  // 所以在工坊 store 里寄存一次，工作台落地时取走。
+  // 版式副本由 FrameTool 每次改动同步到 store（页头拿不到子组件的局部 ref）。
+  if (active.value === "frame" && ui.frameDraft) {
+    ui.setChainHandoff("frame", { layout: ui.frameDraft });
+  }
+  router.push(target);
 }
 
 type ToolId = WorkshopToolId;
