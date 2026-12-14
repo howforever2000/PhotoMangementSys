@@ -581,10 +581,19 @@ pub async fn list_album_photos(
     Ok(paths)
 }
 
+/// 相册地点归一化（FEAT-280）：非空统一成「省 · 市」官方口径（识别不了保留原文），空串保留清空语义
+fn normalize_album_location(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    crate::db::content::resolve_place(t).0
+}
+
 /// 多用户隔离：仅能更新归属当前用户的相册。
 #[tauri::command]
 pub fn update_album(
-    input: UpdateAlbumInput,
+    mut input: UpdateAlbumInput,
     state: tauri::State<crate::AppState>,
     session: tauri::State<crate::SessionState>,
 ) -> Result<(), String> {
@@ -602,6 +611,10 @@ pub fn update_album(
         if desc.chars().count() > 500 {
             return Err("相册简介不能超过 500 个字符".into());
         }
+    }
+    // FEAT-280：地点统一成「省 · 市」口径（模板 四川省\成都市 → 四川省 · 成都市）
+    if let Some(loc) = &input.location {
+        input.location = Some(normalize_album_location(loc));
     }
     let db = state.0.lock().map_err(|e| e.to_string())?;
     db.update_album(input, user_id).map_err(|e| e.to_string())
@@ -652,14 +665,23 @@ pub async fn auto_detect_album_location(
         None => crate::photo_scan::reverse_geocode_coord(coord.0, coord.1)
             .ok_or_else(|| "地名解析失败（本地未命中且联网查询失败）".to_string())?,
     };
-    // 3) 落库（不动 updated_at）
+    // 3) 落库（不动 updated_at）+ FEAT-280：把相册内无地点的照片绑定为该地点
     let db = state.0.lock().map_err(|e| e.to_string())?;
     db.update_album_location(album_id, user_id, &place).map_err(|e| e.to_string())?;
+    let synced = match db.apply_album_location_to_photos(user_id, album_id, &place) {
+        Ok(o) => o.updated,
+        Err(e) => {
+            crate::logger::log_info(&format!(
+                "[FEAT-280] auto_detect_album_location 同步照片地点失败: album={album_id} err={e}"
+            ));
+            0
+        }
+    };
     drop(db);
     crate::logger::log_call_end_with(
         "auto_detect_album_location",
         _t,
-        &format!("OK | {place} @ {:.4},{:.4}", coord.0, coord.1),
+        &format!("OK | {place} @ {:.4},{:.4} synced={synced}", coord.0, coord.1),
     );
     Ok(LocationDetectResult { location: place, changed: true, lat: coord.0, lon: coord.1 })
 }
@@ -780,6 +802,15 @@ pub async fn auto_detect_all_album_locations(
             };
             match r {
                 Ok(()) => {
+                    // FEAT-280：相册地点落库后，把相册内无地点的照片一并绑定该地点
+                    if let Ok(db) = state.0.lock() {
+                        if let Err(e) = db.apply_album_location_to_photos(user_id, album.id, &place) {
+                            crate::logger::log_info(&format!(
+                                "[FEAT-280] album={} 绑定照片地点失败: {e}",
+                                album.name
+                            ));
+                        }
+                    }
                     changed_n.fetch_add(1, Ordering::SeqCst);
                     progress("ok", Some(place));
                 }
@@ -957,6 +988,7 @@ pub fn batch_move_album_to_folder(
 
 
 /// 批量设置相册地点（可清空：传空字符串）
+/// FEAT-280：地点统一为「省 · 市」口径，非空时把相册内无地点的照片绑定该地点。
 #[tauri::command]
 pub fn batch_set_album_location(
     album_ids: Vec<i64>,
@@ -966,12 +998,23 @@ pub fn batch_set_album_location(
 ) -> Result<BatchAlbumOutcome, String> {
     let _t = log_call!("batch_set_album_location", &format!("ids={album_ids:?} loc={location}"));
     let user_id = crate::require_user(&session)?;
+    let loc = normalize_album_location(&location);
     let mut failed_ids = Vec::new();
+    let mut synced_photos = 0usize;
     {
         let db = state.0.lock().map_err(|e| e.to_string())?;
         for id in &album_ids {
-            if db.update_album_location(*id, user_id, &location).is_err() {
+            if db.update_album_location(*id, user_id, &loc).is_err() {
                 failed_ids.push(*id);
+                continue;
+            }
+            if !loc.is_empty() {
+                match db.apply_album_location_to_photos(user_id, *id, &loc) {
+                    Ok(o) => synced_photos += o.updated,
+                    Err(e) => crate::logger::log_info(&format!(
+                        "[FEAT-280] batch_set_album_location 同步照片地点失败: album={id} err={e}"
+                    )),
+                }
             }
         }
     }
@@ -979,7 +1022,7 @@ pub fn batch_set_album_location(
     crate::logger::log_call_end_with(
         "batch_set_album_location",
         _t,
-        &format!("OK | ok={} failed={}", out.ok, out.failed),
+        &format!("OK | ok={} failed={} synced_photos={synced_photos}", out.ok, out.failed),
     );
     Ok(out)
 }

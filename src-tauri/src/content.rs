@@ -2937,6 +2937,72 @@ pub(super) fn drop_dead_thumb_links(cards: &mut [db::TimelineCard]) -> usize {
         r
     }
 
+    /// FEAT-280：批量设置照片地点（多选设置；`only_empty` 默认 true，只对无地点的照片生效）
+    ///
+    /// 地点先归一化为官方「省 · 市」口径并回写区域代表坐标；
+    /// 已有地点的照片（only_empty=true）跳过，尚无扫描记录的路径计入 missing。
+    #[tauri::command]
+    pub async fn batch_set_photo_location(
+        paths: Vec<String>,
+        location: String,
+        only_empty: Option<bool>,
+        state: tauri::State<'_, AppState>,
+        session: tauri::State<'_, SessionState>,
+    ) -> Result<db::PhotoLocationBatchOutcome, String> {
+        let _t = log_call!("batch_set_photo_location", &format!("n={} loc={location}", paths.len()));
+        let user_id = require_user(&session)?;
+        let only_empty = only_empty.unwrap_or(true);
+        let r = (|| -> Result<db::PhotoLocationBatchOutcome, String> {
+            let db = state.0.lock().map_err(|e| format!("{:?}", e))?;
+            db.batch_set_photo_location(user_id, &paths, &location, only_empty)
+                .map_err(|e| format!("{:?}", e))
+        })();
+        match &r {
+            Ok(v) => logger::log_call_end_with(
+                "batch_set_photo_location",
+                _t,
+                &format!(
+                    "OK | updated={} skipped={} missing={} loc={:?}",
+                    v.updated, v.skipped, v.missing, v.location
+                ),
+            ),
+            Err(e) => logger::log_call_end_with("batch_set_photo_location", _t, &format!("ERR | {e}")),
+        }
+        r
+    }
+
+    /// FEAT-280：相册绑定地点 → 把相册内无地点的照片绑定为相册地点
+    ///
+    /// 相册地点先归一化为「省 · 市」并回写区域代表坐标；已有地点的照片保留不动。
+    #[tauri::command]
+    pub async fn sync_album_location_to_photos(
+        album_id: i64,
+        state: tauri::State<'_, AppState>,
+        session: tauri::State<'_, SessionState>,
+    ) -> Result<db::PhotoLocationBatchOutcome, String> {
+        let _t = log_call!("sync_album_location_to_photos", &format!("album_id={album_id}"));
+        let user_id = require_user(&session)?;
+        let r = (|| -> Result<db::PhotoLocationBatchOutcome, String> {
+            let db = state.0.lock().map_err(|e| format!("{:?}", e))?;
+            let album = db.get_album(album_id, user_id).map_err(|e| format!("{:?}", e))?;
+            let loc = album.location.unwrap_or_default();
+            db.apply_album_location_to_photos(user_id, album_id, &loc)
+                .map_err(|e| format!("{:?}", e))
+        })();
+        match &r {
+            Ok(v) => logger::log_call_end_with(
+                "sync_album_location_to_photos",
+                _t,
+                &format!(
+                    "OK | updated={} skipped={} loc={:?}",
+                    v.updated, v.skipped, v.location
+                ),
+            ),
+            Err(e) => logger::log_call_end_with("sync_album_location_to_photos", _t, &format!("ERR | {e}")),
+        }
+        r
+    }
+
     /// 智能搜索（FEAT-034）：关键词宽匹配 + 多维筛选，跨相册
     #[allow(clippy::too_many_arguments)]
     #[tauri::command]

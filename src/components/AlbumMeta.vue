@@ -5,6 +5,7 @@ import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { useAlbumStore } from "../stores/album";
 import type { Album } from "../types/album";
 import type { AlbumPersonBinding } from "../types/album";
+import type { PhotoLocationBatchOutcome } from "../types/content";
 import { trace } from "../utils/trace";
 import { useNotify } from "../composables/useNotify";
 import AlbumCoverPicker from "./AlbumCoverPicker.vue";
@@ -198,19 +199,72 @@ const autoDetectLocation = trace("autoDetectLocation", async () => {
 });
 
 function startEditLocation() {
-  locationInput.value = props.album.location ?? "";
+  // FEAT-280：编辑态用「省\市」模板（四川省\成都市），存库/展示统一为「省 · 市」中间点形式
+  locationInput.value = (props.album.location ?? "").replace(/\s*·\s*/g, "\\");
   editingLocation.value = true;
 }
+
+/** FEAT-280：相册绑定地点 → 把相册内无地点的照片绑定该地点（只对无地点生效） */
+const syncingLocation = ref(false);
+const syncLocationToPhotos = trace("syncLocationToPhotos", async () => {
+  if (syncingLocation.value) return;
+  syncingLocation.value = true;
+  try {
+    const out = await invoke<PhotoLocationBatchOutcome>("sync_album_location_to_photos", {
+      albumId: props.album.id,
+    });
+    const loc = out.location ?? props.album.location ?? "";
+    if (out.updated > 0) {
+      emit("update:album", { ...props.album, location: loc });
+      notify.success(
+        "已绑定相册地点",
+        `已为 ${out.updated} 张无地点的照片绑定「${loc}」` +
+          (out.skipped ? `（${out.skipped} 张已有地点，已跳过）` : ""),
+      );
+    } else {
+      notify.info(
+        "没有需要绑定的照片",
+        out.skipped ? `相册内 ${out.skipped} 张已入库照片均已有地点` : "相册内暂无已入库照片",
+      );
+    }
+  } catch (e) {
+    notify.error("绑定相册地点失败", String(e));
+  } finally {
+    syncingLocation.value = false;
+  }
+});
 
 const saveLocation = trace("saveLocation", async () => {
   if (savingLocation.value) return;
   savingLocation.value = true;
   try {
     await store.updateAlbum({ id: props.album.id, location: locationInput.value.trim() });
-    const updated = { ...props.album, location: locationInput.value.trim() || null };
+    // FEAT-280：保存后自动把相册内无地点的照片绑定为该地点（失败不影响相册地点本身）
+    let normalized = locationInput.value.trim() || null;
+    let synced = 0;
+    let skipped = 0;
+    try {
+      const out = await invoke<PhotoLocationBatchOutcome>("sync_album_location_to_photos", {
+        albumId: props.album.id,
+      });
+      normalized = out.location ?? normalized;
+      synced = out.updated;
+      skipped = out.skipped;
+    } catch {
+      /* 相册地点清空（未绑定）时会报错，忽略即可 */
+    }
+    const updated = { ...props.album, location: normalized };
     emit("update:album", updated);
     editingLocation.value = false;
-    notify.success("地点保存成功");
+    if (synced > 0) {
+      notify.success(
+        "地点保存成功",
+        `已为相册内 ${synced} 张无地点的照片绑定「${normalized}」` +
+          (skipped ? `（${skipped} 张已有地点，已跳过）` : ""),
+      );
+    } else {
+      notify.success("地点保存成功");
+    }
   } catch (e) {
     notify.error("保存地点失败", String(e));
   } finally {
@@ -468,7 +522,7 @@ const saveTags = trace("saveTags", async () => {
           <input
             v-model="locationInput"
             class="input-sm"
-            placeholder="如：北京 / 巴黎"
+            placeholder="模板：四川省\成都市（留空清除）"
             maxlength="50"
             @keydown.enter="saveLocation"
           />
@@ -477,6 +531,14 @@ const saveTags = trace("saveTags", async () => {
           </button>
           <button class="pbtn pbtn-sm pbtn-ghost" :disabled="detectingLocation" @click="autoDetectLocation">
             {{ detectingLocation ? "识别中…" : "自动识别" }}
+          </button>
+          <button
+            class="pbtn pbtn-sm pbtn-ghost"
+            :disabled="syncingLocation || !album.location"
+            :title="album.location ? `把相册内无地点的照片绑定为「${album.location}」` : '请先保存相册地点'"
+            @click="syncLocationToPhotos"
+          >
+            {{ syncingLocation ? "同步中…" : "同步到无地点照片" }}
           </button>
           <button class="pbtn pbtn-sm pbtn-ghost" @click="editingLocation = false">取消</button>
         </div>

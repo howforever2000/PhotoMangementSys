@@ -11411,7 +11411,53 @@
       ],
       "created_at": "2026-12-14T20:10:00+08:00",
       "updated_at": "2026-12-14T20:40:00+08:00"
+    },
+    {
+      "id": "FEAT-280",
+      "name": "相册绑定地点自动落到无地点照片 + 照片多选批量设置地点（只对无地点的生效）",
+      "module": "src-tauri/src/db/content.rs（batch_set_photo_location / apply_album_location_to_photos / resolve_place）、src-tauri/src/content.rs（batch_set_photo_location / sync_album_location_to_photos 命令）、src-tauri/src/album.rs（update_album / batch_set_album_location / auto_detect_album_location(s) 归一化并同步）、src/components/AlbumMeta.vue、src/components/PhotoGrid.vue、src/types/content.ts、src-tauri/src/lib.rs",
+      "status": "done",
+      "purpose": "用户提两个功能：1) 相册绑定地点，如果相册中的照片无地点就把相册中的照片绑定该地点；2) 支持多选设置地点（只对无地点的生效）。",
+      "implementation": {
+        "backend": "db/content.rs 抽出 resolve_place（归一化「省 · 市」+ 区域代表坐标）供单张/批量/相册绑定共用。batch_set_photo_location(paths, location, only_empty)：事务内逐路径查 location，已有地点的 only_empty 时计入 skipped，无扫描记录的计入 missing，其余写 location + location_manual=1 + 区域坐标，返回 PhotoLocationBatchOutcome{updated,skipped,missing,location}；空地点报错不批量清空。apply_album_location_to_photos(album_id, location)：只对 album_id 且在库且 location 为空的行写入相册地点（先统计 skipped 再 UPDATE），返回同结构。album.rs：update_album 与 batch_set_album_location 先 normalize_album_location（四川省\\成都市 → 四川省 · 成都市），batch_set_album_location / auto_detect_album_location / auto_detect_all_album_locations 落库相册地点后自动调 apply_album_location_to_photos；content.rs 新增命令 batch_set_photo_location（only_empty 默认 true）与 sync_album_location_to_photos（读相册地点并绑定），lib.rs 注册。",
+        "frontend": "AlbumMeta.vue：地点编辑预填「省\\市」模板、placeholder 模板：四川省\\成都市；保存地点后自动调 sync_album_location_to_photos，toast 报「已为 N 张无地点的照片绑定…（M 张已有地点已跳过）」；编辑器新增「同步到无地点照片」按钮（相册已绑定地点时可用）。PhotoGrid.vue：多选操作条新增「📍 设置地点…」按钮 → 弹窗输入模板地点（提示只对无地点生效）→ batch_set_photo_location(onlyEmpty:true) → toast 汇报 updated/skipped/missing → 刷新网格。多选操作条加 flex-wrap 防窄屏溢出。",
+        "tests": "db/content.rs 新增 batch_set_location_only_empty_and_album_binding：多选只对无地点生效（updated/skipped/missing 计数 + 已有地点不覆盖 + 回写坐标）、相册绑定只给无地点的照片、空地点报错。"
+      },
+      "highlights": [
+        "相册设置/自动识别地点后，自动把相册内「无地点」的照片绑定该地点（已有地点的照片保持不动）",
+        "相册编辑器提供「同步到无地点照片」按钮，可对已绑定地点的相册补绑",
+        "照片网格多选后「📍 设置地点…」批量设置，只对无地点的照片生效，结果汇报写入/跳过/未入库张数",
+        "全部走同一套 resolve_place：输入四川省\\成都市 → 落库/展示四川省 · 成都市，并回写区域坐标可上地图"
+      ],
+      "tests": [
+        "cargo test --lib：313 passed / 0 failed（新增 db 批量/相册绑定 1 例）",
+        "前端：npx vue-tsc --noEmit 0 error"
+      ],
+      "keywords": [
+        "相册绑定地点",
+        "批量设置地点",
+        "多选",
+        "只对无地点生效",
+        "location_manual",
+        "apply_album_location_to_photos",
+        "batch_set_photo_location",
+        "sync_album_location_to_photos",
+        "省 · 市",
+        "AlbumMeta",
+        "PhotoGrid"
+      ],
+      "related_files": [
+        "src-tauri/src/db/content.rs",
+        "src-tauri/src/content.rs",
+        "src-tauri/src/album.rs",
+        "src-tauri/src/lib.rs",
+        "src/components/AlbumMeta.vue",
+        "src/components/PhotoGrid.vue",
+        "src/types/content.ts"
+      ],
+      "created_at": "2026-12-14T21:20:00+08:00",
+      "updated_at": "2026-12-14T21:20:00+08:00"
     }
   ],
-  "updated": "2026-12-14T20:40:00+08:00"
+  "updated": "2026-12-14T21:20:00+08:00"
 }

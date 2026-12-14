@@ -8,7 +8,7 @@ import { useAlbumStore } from "../stores/album";
 import { useContentStore } from "../stores/content";
 import { useToastStore } from "../stores/toast";
 import { useNotify } from "../composables/useNotify";
-import type { AlbumContentRow } from "../types/content";
+import type { AlbumContentRow, PhotoLocationBatchOutcome } from "../types/content";
 import type { PersonInfo, PhotoDeleteOutcome } from "../types/photo";
 import { categoryLabel } from "../utils/categoryLabel";
 import {
@@ -822,6 +822,45 @@ async function applyRating() {
 function resetFilter() {
   activeCategory.value = null;
 }
+
+/* ---- FEAT-280：多选设置地点（只对无地点的照片生效） ---- */
+const locationOpen = ref(false);
+const locationInput = ref("");
+const savingLocation = ref(false);
+
+function openLocation() {
+  locationInput.value = "";
+  locationOpen.value = true;
+}
+
+async function applyLocation() {
+  const paths = [...selectedPaths.value];
+  const loc = locationInput.value.trim();
+  if (!paths.length || savingLocation.value) return;
+  if (!loc) {
+    notify.warning("请填写地点", "模板：四川省\\成都市");
+    return;
+  }
+  savingLocation.value = true;
+  try {
+    const out = await invoke<PhotoLocationBatchOutcome>("batch_set_photo_location", {
+      paths,
+      location: loc,
+      onlyEmpty: true,
+    });
+    const parts = [`已为 ${out.updated} 张设置地点「${out.location ?? loc}」`];
+    if (out.skipped) parts.push(`${out.skipped} 张已有地点已跳过`);
+    if (out.missing) parts.push(`${out.missing} 张尚未入库已跳过`);
+    notify.success("批量设置地点完成", parts.join("，"));
+    locationOpen.value = false;
+    exitSelectMode();
+    await load();
+  } catch (e) {
+    notify.error("设置地点失败", String(e));
+  } finally {
+    savingLocation.value = false;
+  }
+}
 function refresh() {
   resetFilter();
   load();
@@ -979,6 +1018,12 @@ function onKey(e: KeyboardEvent) {
       <div class="pg-select-actions">
         <button class="btn" :disabled="!selectedPaths.size || merging" @click="openMerge">合并到相册…</button>
         <button class="btn" :disabled="!selectedPaths.size || busyRating" @click="openRating">打分…</button>
+        <button
+          class="btn"
+          :disabled="!selectedPaths.size || savingLocation"
+          :title="selectedPaths.size ? `为选中的 ${selectedPaths.size} 张照片设置地点（只对无地点的生效）` : '请先勾选照片'"
+          @click="openLocation"
+        >📍 设置地点…</button>
         <button class="btn" :disabled="!selectedPaths.size || exporting" @click="doExport">导出选中…</button>
         <!-- FEAT-239：复制地址清单（与三个画廊的「📋 复制地址」同一套措辞与实现） -->
         <button
@@ -1245,6 +1290,32 @@ function onKey(e: KeyboardEvent) {
         </div>
       </div>
     </Teleport>
+    <!-- FEAT-280：多选设置地点（只对无地点的照片生效） -->
+    <Teleport to="body">
+      <div v-if="locationOpen" class="pg-mask" @click.self="locationOpen = false">
+        <div class="pg-dialog">
+          <h4>为选中的 {{ selectedPaths.size }} 张照片设置地点</h4>
+          <p class="pg-dialog-tip">
+            模板：<b>四川省\成都市</b>（保存后统一为「四川省 · 成都市」）；
+            <strong>只对当前无地点的照片生效</strong>，已有地点的照片会跳过。
+          </p>
+          <input
+            v-model="locationInput"
+            class="pg-loc-input"
+            placeholder="模板：四川省\成都市"
+            maxlength="60"
+            aria-label="批量设置地点"
+            @keydown.enter.prevent="applyLocation"
+          />
+          <div class="pg-dialog-actions">
+            <button class="btn" @click="locationOpen = false">取消</button>
+            <button class="btn btn-primary" :disabled="savingLocation" @click="applyLocation">
+              {{ savingLocation ? "保存中…" : "确定设置" }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </section>
 </template>
 
@@ -1252,6 +1323,23 @@ function onKey(e: KeyboardEvent) {
 .photo-grid-panel {
   margin-top: 24px;
   position: relative;
+}
+
+/* FEAT-280：多选批量设置地点的输入框（与评分 / 合并弹窗同一套弹窗语言） */
+.pg-loc-input {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong, #eceef2);
+  border-radius: 8px;
+  font-size: 13px;
+  background: var(--surface-solid, #fff);
+  color: inherit;
+}
+.pg-loc-input:focus {
+  outline: none;
+  border-color: var(--color-primary);
 }
 
 /* FEAT-243：作为左栏工作窗的内容时，外距由父级负责 */
@@ -1663,6 +1751,8 @@ function onKey(e: KeyboardEvent) {
 .pg-select-actions {
   margin-left: auto;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
 }
 .btn-danger-pg {

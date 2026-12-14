@@ -178,6 +178,18 @@ export interface AlbumContentRow {
   person_count: number;
 }
 
+/** 批量设置地点 / 相册地点绑定结果 —— 对应 Rust `db::PhotoLocationBatchOutcome`（FEAT-280） */
+export interface PhotoLocationBatchOutcome {
+  /** 实际写入的照片数 */
+  updated: number;
+  /** 已有地点被跳过的照片数 */
+  skipped: number;
+  /** 尚无扫描记录的路径数（多选时可能出现） */
+  missing: number;
+  /** 归一化后的地点（「省 · 市」） */
+  location: string | null;
+}
+
 /** 智能搜索结果行 —— 对应 Rust `db::SmartHit`（FEAT-034） */
 export interface SmartHit {
   id: number;

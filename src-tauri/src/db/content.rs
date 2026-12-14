@@ -208,6 +208,27 @@ pub struct PhotoLocationUpdate {
     pub lon: Option<f64>,
 }
 
+/// 批量设置地点 / 相册地点绑定结果（FEAT-280）
+#[derive(Debug, Clone, Serialize)]
+pub struct PhotoLocationBatchOutcome {
+    /// 实际写入的照片数
+    pub updated: usize,
+    /// 已有地点被跳过的照片数
+    pub skipped: usize,
+    /// 尚无扫描记录的路径数（多选时可能出现，等 EXIF 补全入库后再设）
+    pub missing: usize,
+    /// 归一化后的地点（「省 · 市」）
+    pub location: Option<String>,
+}
+
+/// 归一化地点文本并解析区域代表坐标（单张 / 批量 / 相册绑定共用同一口径）
+pub fn resolve_place(location: &str) -> (String, Option<(f64, f64)>) {
+    let raw = location.trim();
+    let canonical = crate::geo_index::normalize_place(raw).unwrap_or_else(|| raw.to_string());
+    let center = crate::geo_index::place_center(&canonical);
+    (canonical, center)
+}
+
 /// 单相册内容读表行（FEAT-026）：统一呈现 EXIF / 影调 / AI 全部字段
 #[derive(Debug, Clone, Serialize)]
 pub struct AlbumContentRow {
@@ -1512,8 +1533,7 @@ impl Database {
         }
 
         // 归一化省/市口径（兼容「四川达州」「四川/达州」「成都」等各种写法）
-        let canonical = crate::geo_index::normalize_place(raw).unwrap_or_else(|| raw.to_string());
-        let center = crate::geo_index::place_center(&canonical);
+        let (canonical, center) = resolve_place(raw);
         let (lat, lon) = match center {
             Some((lat, lon)) => (Some(lat), Some(lon)),
             None => self.photo_coords(path, user_id)?,
@@ -1543,6 +1563,123 @@ impl Database {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .map_err(DbError::Sqlite)
+    }
+
+    /// FEAT-280：批量设置照片地点（多选入口）
+    ///
+    /// - `location` 为空 → 报错（批量清地点误操作风险大，单张清除走 set_photo_location）；
+    /// - `only_empty = true` → 只对当前无地点的行生效，已有地点的计入 `skipped`；
+    /// - 路径在 photo_content_scan 里没有行 → 计入 `missing`（未入库照片等补全入库后再设）；
+    /// - 与 set_photo_location 同一口径：归一化「省 · 市」+ 区域代表坐标 + location_manual=1。
+    pub fn batch_set_photo_location(
+        &self,
+        user_id: i64,
+        paths: &[String],
+        location: &str,
+        only_empty: bool,
+    ) -> Result<PhotoLocationBatchOutcome, DbError> {
+        let raw = location.trim();
+        if raw.is_empty() {
+            return Err(DbError::Other("地点不能为空".into()));
+        }
+        let (canonical, center) = resolve_place(raw);
+        let center_lat = center.map(|c| c.0);
+        let center_lon = center.map(|c| c.1);
+        let tx = self.conn.unchecked_transaction()?;
+        let mut updated = 0usize;
+        let mut skipped = 0usize;
+        let mut missing = 0usize;
+        {
+            let mut q = tx.prepare(
+                "SELECT location FROM photo_content_scan WHERE user_id = ?1 AND path = ?2 LIMIT 1",
+            )?;
+            let mut upd = tx.prepare(
+                "UPDATE photo_content_scan
+                    SET location = ?1, location_manual = 1,
+                        lat = COALESCE(?2, lat), lon = COALESCE(?3, lon)
+                  WHERE user_id = ?4 AND path = ?5",
+            )?;
+            for path in paths {
+                let cur = q
+                    .query_row(params![user_id, path], |r| r.get::<_, Option<String>>(0))
+                    .map(Some)
+                    .or_else(|e| match e {
+                        rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                        other => Err(other),
+                    })
+                    .map_err(DbError::Sqlite)?;
+                let Some(cur_loc) = cur else {
+                    missing += 1;
+                    continue;
+                };
+                let has_loc = cur_loc
+                    .as_deref()
+                    .map(str::trim)
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false);
+                if only_empty && has_loc {
+                    skipped += 1;
+                    continue;
+                }
+                upd.execute(params![canonical.as_str(), center_lat, center_lon, user_id, path])
+                    .map_err(DbError::Sqlite)?;
+                updated += 1;
+            }
+        }
+        tx.commit().map_err(DbError::Sqlite)?;
+        Ok(PhotoLocationBatchOutcome {
+            updated,
+            skipped,
+            missing,
+            location: Some(canonical),
+        })
+    }
+
+    /// FEAT-280：相册绑定地点 → 把相册内「无地点」的照片绑定为相册地点
+    ///
+    /// 只处理 photo_content_scan 里归属该相册（album_id）的行；已有地点的照片保留不动。
+    /// `location` 同样归一化为「省 · 市」并回写区域代表坐标，使这些照片能在地点地图上落点。
+    pub fn apply_album_location_to_photos(
+        &self,
+        user_id: i64,
+        album_id: i64,
+        location: &str,
+    ) -> Result<PhotoLocationBatchOutcome, DbError> {
+        let raw = location.trim();
+        if raw.is_empty() {
+            return Err(DbError::Other("相册未绑定地点".into()));
+        }
+        let (canonical, center) = resolve_place(raw);
+        let center_lat = center.map(|c| c.0);
+        let center_lon = center.map(|c| c.1);
+        let tx = self.conn.unchecked_transaction()?;
+        // 先统计「已有地点」的跳过数（UPDATE 之后 c 也有地点了，不能放在后面查）
+        let skipped: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM photo_content_scan
+                  WHERE user_id = ?1 AND album_id = ?2
+                    AND location IS NOT NULL AND TRIM(location) != ''",
+                params![user_id, album_id],
+                |r| r.get(0),
+            )
+            .map_err(DbError::Sqlite)?;
+        let updated = tx
+            .execute(
+                "UPDATE photo_content_scan
+                    SET location = ?1, location_manual = 1,
+                        lat = COALESCE(?2, lat), lon = COALESCE(?3, lon)
+                  WHERE user_id = ?4 AND album_id = ?5
+                    AND (location IS NULL OR TRIM(location) = '')",
+                params![canonical.as_str(), center_lat, center_lon, user_id, album_id],
+            )
+            .map_err(DbError::Sqlite)?;
+        tx.commit().map_err(DbError::Sqlite)?;
+        Ok(PhotoLocationBatchOutcome {
+            updated,
+            skipped: skipped as usize,
+            missing: 0,
+            location: Some(canonical),
+        })
     }
 
     /// 按路径查单张照片的扫描记录（FEAT-095：信息页「拍摄时间 / 地点」兜底数据源）
@@ -3057,6 +3194,67 @@ mod tests {
         assert_eq!(upd3.location, None);
         let row = db.get_photo_content_by_path("D:/a/noloc.jpg", 1).unwrap().unwrap();
         assert_eq!(row.location, None);
+    }
+
+    /// FEAT-280：多选批量设置地点（只对无地点的生效）+ 相册绑定地点
+    #[test]
+    fn batch_set_location_only_empty_and_album_binding() {
+        let db = mem_db();
+        // 同一相册两张：a 已有地点，b 无地点
+        let mut a = sample_rec("H1", "D:/a/1.jpg");
+        a.location = Some("北京市".into());
+        a.lat = None;
+        a.lon = None;
+        let mut b = sample_rec("H2", "D:/a/2.jpg");
+        b.location = None;
+        b.lat = None;
+        b.lon = None;
+        db.upsert_photo_contents(&[a, b]).unwrap();
+
+        // 多选：只对无地点生效；已有地点跳过；无扫描记录计入 missing
+        let out = db
+            .batch_set_photo_location(
+                1,
+                &[
+                    "D:/a/1.jpg".into(),
+                    "D:/a/2.jpg".into(),
+                    "D:/a/missing.jpg".into(),
+                ],
+                "四川省\\成都市",
+                true,
+            )
+            .unwrap();
+        assert_eq!(out.location.as_deref(), Some("四川省 · 成都市"));
+        assert_eq!((out.updated, out.skipped, out.missing), (1, 1, 1));
+        let r1 = db.get_photo_content_by_path("D:/a/1.jpg", 1).unwrap().unwrap();
+        assert_eq!(r1.location.as_deref(), Some("北京市"), "已有地点不覆盖");
+        let r2 = db.get_photo_content_by_path("D:/a/2.jpg", 1).unwrap().unwrap();
+        assert_eq!(r2.location.as_deref(), Some("四川省 · 成都市"));
+        assert!(r2.lat.is_some() && r2.lon.is_some(), "应回写区域坐标");
+
+        // 相册绑定地点：相册内无地点的照片用相册地点，有地点的不动
+        let mut c = sample_rec("H3", "D:/a/3.jpg");
+        c.location = None;
+        c.lat = None;
+        c.lon = None;
+        db.upsert_photo_content(&c).unwrap();
+        let bind = db.apply_album_location_to_photos(1, 1, "四川达州").unwrap();
+        assert_eq!(bind.location.as_deref(), Some("四川省 · 达州市"));
+        assert_eq!(bind.updated, 1, "只给无地点的 c 绑定");
+        assert_eq!(bind.skipped, 2, "已有地点的 a/b 跳过");
+        let r3 = db.get_photo_content_by_path("D:/a/3.jpg", 1).unwrap().unwrap();
+        assert_eq!(r3.location.as_deref(), Some("四川省 · 达州市"));
+        assert!(r3.lat.is_some() && r3.lon.is_some());
+        assert_eq!(
+            db.get_photo_content_by_path("D:/a/1.jpg", 1)
+                .unwrap()
+                .unwrap()
+                .location
+                .as_deref(),
+            Some("北京市")
+        );
+        // 空地点 = 未绑定 → 报错（不批量写空）
+        assert!(db.apply_album_location_to_photos(1, 1, "  ").is_err());
     }
 
     #[test]

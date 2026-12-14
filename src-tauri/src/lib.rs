@@ -787,6 +787,9 @@ pub fn run() {
             content::commands::set_photo_tags,
             content::commands::get_photo_tags,
             content::commands::set_photo_location,
+            // FEAT-280：多选设置地点（只对无地点生效）+ 相册地点绑定到无地点照片
+            content::commands::batch_set_photo_location,
+            content::commands::sync_album_location_to_photos,
             content::commands::smart_search,
             content::commands::warmup_semantic_service,
             // FEAT-SEM：语义链路状态（分档原因，供搜索页给出准确提示与重试入口）
