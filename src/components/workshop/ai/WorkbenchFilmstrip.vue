@@ -14,6 +14,7 @@ import { nextTick, onBeforeUnmount, ref, watch } from "vue";
 
 import type { WbThumbItem } from "../../../types/workbench";
 import { thumbStatusText } from "../../../utils/workbenchThumb";
+import { setDraggedPhotoPath } from "../../../utils/photoDrag";
 
 const props = withDefaults(
   defineProps<{
@@ -22,9 +23,16 @@ const props = withDefaults(
     /** 自选样片模式：点格子是勾样片，不是换对比对象 */
     picking?: boolean;
     disabled?: boolean;
+    /** 允许把缩略图拖出去（FEAT-276：拖到中间拼图成品上替换某一格） */
+    draggableCells?: boolean;
   }>(),
-  { picking: false, disabled: false },
+  { picking: false, disabled: false, draggableCells: false },
 );
+
+/** 拖起一张照片：写「路径口径」的 drag data，落到拼图某格时父层据此定位 */
+function onDragStart(e: DragEvent, path: string): void {
+  setDraggedPhotoPath(e, path);
+}
 
 const emit = defineEmits<{
   pick: [path: string];
@@ -105,11 +113,13 @@ function onCellKey(e: KeyboardEvent, path: string): void {
         class="fs-cell"
         :class="{ on: it.path === currentPath, sample: it.sample, done: it.status === 'done' }"
         :data-path="it.path"
+        :draggable="draggableCells ? 'true' : undefined"
         role="button"
         :tabindex="disabled ? -1 : 0"
-        :title="it.name"
+        :title="draggableCells ? `${it.name} · 可拖到拼图格子` : it.name"
         @click="emit('pick', it.path)"
         @keydown="onCellKey($event, it.path)"
+        @dragstart="draggableCells && onDragStart($event, it.path)"
       >
         <img v-if="it.src" :src="it.src" :alt="it.name" loading="lazy" draggable="false" />
         <span v-else class="fs-ph" />
@@ -180,6 +190,12 @@ function onCellKey(e: KeyboardEvent, path: string): void {
 }
 .fs-cell:hover {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-accent) 45%, transparent);
+}
+.fs-cell[draggable="true"] {
+  cursor: grab;
+}
+.fs-cell[draggable="true"]:active {
+  cursor: grabbing;
 }
 .fs-cell.on {
   box-shadow:

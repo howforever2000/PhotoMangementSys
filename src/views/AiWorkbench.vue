@@ -46,6 +46,7 @@ import LocalModelHint from "../components/workshop/ai/LocalModelHint.vue";
 import RecipePicker from "../components/workshop/ai/RecipePicker.vue";
 import JobStepsPanel from "../components/workshop/ai/JobStepsPanel.vue";
 import WorkbenchCompare from "../components/workshop/ai/WorkbenchCompare.vue";
+import WorkbenchCollageDrop from "../components/workshop/ai/WorkbenchCollageDrop.vue";
 import WorkbenchSteps from "../components/workshop/ai/WorkbenchSteps.vue";
 import WorkbenchTune from "../components/workshop/ai/WorkbenchTune.vue";
 import WorkbenchFilmstrip from "../components/workshop/ai/WorkbenchFilmstrip.vue";
@@ -54,6 +55,9 @@ import RailCollapseButton from "../components/ui/RailCollapseButton.vue";
 import RailStub from "../components/ui/RailStub.vue";
 import { pickPhotos, pickDirectory } from "../composables/useOpenDialog";
 import { opById } from "../utils/toolCatalog";
+import { defaultFrameDoc, parseFrameDoc } from "../utils/frameLayout";
+import { buildCollageDoc, templateForCount } from "../utils/collageLayout";
+import { collageDropGeometry, type CollageDropGeometry } from "../utils/collageDrop";
 import { useWorkbenchStore, type WbEngine } from "../stores/workbench";
 import { useWorkshopUiStore } from "../stores/workshopUi";
 import { useAiStudioStore } from "../stores/aiStudio";
@@ -94,6 +98,7 @@ import {
   RECIPES,
   chainFromRecipe,
 } from "../utils/workbenchPlan";
+import type { WbChainStep } from "../utils/workbenchPlan";
 import {
   originOfChain,
   originOfRecipe,
@@ -232,24 +237,45 @@ const previewFullRes = ref(false);
  * （纯本机链条无云端调用，传了也没人读）。
  */
 type EditOptions =
-  | { plan: RunPlan; steps?: number }
-  | { recipeId: string; plan: RunPlan }
+  | { plan: RunPlan; steps?: number; photoTable?: string[] }
+  | { recipeId: string; plan: RunPlan; photoTable?: string[] }
   | {
       recipeId: string;
       paramsOverride: Record<string, Record<string, number | string | boolean>>;
       steps?: number;
+      photoTable?: string[];
     };
 
 const editOptions = computed<EditOptions>(() => {
   if (wb.engine === "chain") {
+    const plan = chainPlan(wb.chain);
+    // 拼图素材表（FEAT-274）：链里有启用的「拼图」步才下发（托盘顺序 = 格子号）。
+    // 只在这一条链路传：其余链路请求与缓存键逐字不变。
+    const table = collageNeedsTable(wb.chain) ? photoTableForCollage() : undefined;
     // 纯本机链条不传步数：免得「选了步数」给人一种云端真的跑了的错觉
     return chainHasCloud(wb.chain)
-      ? { plan: chainPlan(wb.chain), steps: wb.renderSteps }
-      : { plan: chainPlan(wb.chain) };
+      ? { plan, steps: wb.renderSteps, ...(table ? { photoTable: table } : {}) }
+      : { plan, ...(table ? { photoTable: table } : {}) };
   }
   if (wb.tuneUsesPlan) return { recipeId: wb.recipeId, plan: wb.tunePlan };
   return { recipeId: wb.recipeId, paramsOverride: wb.tuneOverrides, steps: wb.renderSteps };
 });
+
+/** 链里是否有启用的拼图步（决定 photoTable 是否随请求下发） */
+function collageNeedsTable(steps: WbChainStep[]): boolean {
+  return steps.some((s) => s.enabled && s.op === "collage");
+}
+
+/**
+ * 拼图素材表：顺序即格子号（srcIndex）。
+ * **始终取当前工作集**（与底部胶片条同源），保证胶片条里每一张的下标与拼图表逐一对应、
+ * 拖动落格时下标不漂移。以前优先用「工坊托盘」：托盘和胶片条是两套顺序，拖入时还会
+ * 把新照片补进托盘改变表长，导致别的格子的 srcIndex 撞车串成别的照片（用户反馈
+ * 「换成了其他照片、子格不对」）。托盘在工作台模式本就已载入工作集，用工作集即可。
+ */
+function photoTableForCollage(): string[] {
+  return wb.items.map((i) => i.path);
+}
 
 const previewReq = computed(() => {
   const p = current.value?.path;
@@ -261,7 +287,9 @@ const previewReq = computed(() => {
   // `maxEdge`：0 = 原图分辨率，undefined = 走默认长边 1280（见 useWorkbenchPreview）。
   // 两条分支都要带上，否则「配方 + 覆盖参数」分支打开开关后仍是 1280。
   const maxEdge = previewFullRes.value ? 0 : undefined;
-  if ("plan" in opts) return { path: p, plan: opts.plan, maxEdge };
+  // 拼图素材表随预览一并下发（仅拼图链）：预览与出片必须同一份口径（FEAT-274）
+  const table = "plan" in opts && opts.photoTable ? opts.photoTable : undefined;
+  if ("plan" in opts) return { path: p, plan: opts.plan, maxEdge, photoTable: table };
   return { path: p, recipeId: opts.recipeId, paramsOverride: opts.paramsOverride, maxEdge };
 });
 
@@ -276,8 +304,86 @@ const afterSrc = computed(() => {
 });
 
 const slider = ref(52);
+/** 对比方式：分割线（默认）/ 左右并排 —— FEAT-274 用户要求「在现在基础上加」 */
+const compareMode = ref<"split" | "side">("split");
+/**
+ * 链条里是否有「合成即成品」的步骤（拼图 collage / 加边框 frame，FEAT-275）。
+ * 这类链没有可比的「原图侧」—— 效果就是一张合成好的成品，拿原图并排/分割对比没有意义，
+ * 所以中栏强制「呈效」：整幅显示成品，不留原图那条参照。
+ */
+const composeChain = computed(
+  () =>
+    wb.engine === "chain" &&
+    wb.chain.some((s) => s.enabled && (s.op === "frame" || s.op === "collage")),
+);
+/** 中栏实际使用的呈现方式：合成链强制 effect，其余按用户选的 split / side */
+const viewerMode = computed<"split" | "side" | "effect">(() =>
+  composeChain.value ? "effect" : compareMode.value,
+);
 /** 对比框当前缩放倍率（1 = 适应窗口）；只用于说明文案，缩放状态在组件内 */
 const viewerZoom = ref(1);
+
+/* ---------------- 工作台拼图：拖动胶片条照片替换某一格（FEAT-276） ---------------- */
+/** 链条里第一个启用的拼图步（拖拽只对拼图有意义） */
+const collageStep = computed<WbChainStep | null>(
+  () => wb.chain.find((s) => s.enabled && s.op === "collage") ?? null,
+);
+/** 只在「链条含拼图 + 呈效看片」时显示格子投放层，其余链路一概不受影响。
+ *  支持两种情况：纯拼图链；以及「拼图 + 外面再套加边框」——后者成品是边框画布、
+ *  拼图缩在边框的图片窗口里，需要把拼图格子换算进边框画布坐标（见 collageDropLayout）。 */
+const collageDropActive = computed(
+  () => wb.engine === "chain" && !!collageStep.value && composeChain.value && wb.viewMode === "loupe",
+);
+/**
+ * 投放层几何：把拼图的每个格子换算成**成品画布**（若是「加边框套拼图」，成品画布是
+ * 边框画布）的归一化矩形与整幅宽高比；`WorkbenchCollageDrop` 据此叠加在成品图上。
+ *
+ * 三种情形：
+ *  1. 纯拼图：格子 = 拼图版式元素，aspect = 拼图宽高比。
+ *  2. 边框套拼图：成品画布 ratio = 边框版式（`photo` 时跟随拼图）；拼图整幅按 `fit`
+ *     （cover/contain）放进边框的图片窗口，再把每个拼图格子叠算进画布坐标。
+ */
+const collageDropLayout = computed<CollageDropGeometry | null>(() => {
+  const step = collageStep.value;
+  if (!step) return null;
+  const cRaw = typeof step.params.layout === "string" ? step.params.layout : "";
+  const cdoc = parseFrameDoc(cRaw) ?? buildCollageDoc(templateForCount(4));
+  // 外层若还有启用的「加边框」步 → 成品是边框画布，格子要换算进边框坐标
+  const frameStep = wb.chain.find((s) => s.enabled && s.op === "frame") ?? null;
+  const fRaw = frameStep && typeof frameStep.params.layout === "string" ? frameStep.params.layout : "";
+  const fdoc = frameStep ? parseFrameDoc(fRaw) ?? defaultFrameDoc() : null;
+  return collageDropGeometry(cdoc, fdoc, aspect.value > 0 ? aspect.value : 1.5);
+});
+
+/**
+ * 落格：把胶片条拖来的照片替换到拼图的某一格。
+ *
+ * 只改**这一格**元素的 `srcIndex`，其它格与模板原样保留；`srcIndex` 指向
+ * 「拼图素材表」（与预览/出片同一口径：托盘优先、空则当前工作集）。照片不在
+ * 托盘里时按用户选择自动补进托盘。写回拼图步 layout → 触发即时预览重算。
+ */
+function onCollageCellDrop(payload: { cellIndex: number; path: string; trayIndex: number | null }): void {
+  const step = collageStep.value;
+  if (!step) return;
+  const raw = typeof step.params.layout === "string" ? step.params.layout : "";
+  const doc = parseFrameDoc(raw) ?? buildCollageDoc(templateForCount(4));
+  const target = doc.elements[payload.cellIndex];
+  if (!target || target.type !== "photo") return;
+
+  // 解析照片路径：胶片条给路径；托盘下标兜底映射到 ui.tray
+  const path = payload.path || (payload.trayIndex != null ? ui.tray[payload.trayIndex] ?? "" : "");
+  if (!path) return;
+
+  // 素材表 = 当前工作集（与胶片条同源），胶片条照片必在其中；找不到就不动（不再改托盘，
+  // 避免改表长导致其它格的 srcIndex 串图）。
+  const idx = photoTableForCollage().indexOf(path);
+  if (idx < 0) return;
+
+  target.srcIndex = idx;
+  wb.syncOpParams("collage", { layout: JSON.stringify(doc) });
+  // 拖完要能立刻看到这一格的变化：即时预览没开就先打开（本机免费）
+  if (!previewOn.value) previewOn.value = true;
+}
 
 /* ---------------- 入口：带入照片 ---------------- */
 /**
@@ -328,9 +434,10 @@ onMounted(async () => {
     }
   }
 
-  // 工作台里的「加边框」步始终跟随画布上的当前版式：用户在画布上改完直接回来
-  // （没走页头按钮）时，步骤里那份快照会是旧的 —— 表现就是「工作台参数不对，
-  // 回到面板又对了」。这里只同步已存在的那一步，不凭空新增步骤。
+  // 工作台里的「带版式」步（加边框 / 拼图，FEAT-274）始终跟随画布上的当前版式：
+  // 用户在画布上改完直接回来（没走页头按钮）时，步骤里那份快照会是旧的 ——
+  // 表现就是「工作台参数不对，回到面板又对了」。这里只同步已存在的那一步，
+  // 不凭空新增步骤，且按 draft 来源工具写回对应算子（加边框/拼图各回各的步）。
   syncFrameFromDraft();
   watch(
     () => ui.frameDraft,
@@ -345,26 +452,29 @@ async function addPhotos() {
   wb.addPaths(await pickPhotos());
 }
 
-/** 把画布上的当前版式同步给链条里的「加边框」步（没有那一步就什么都不做） */
+/** 把画布上的当前版式同步给链条里对应的版式步（加边框/拼图各回各的，没有那一步就什么都不做） */
 function syncFrameFromDraft(): void {
   const json = ui.frameDraft;
-  if (!json || !wb.chain.some((s) => s.op === "frame")) return;
-  wb.syncOpParams("frame", { layout: json });
+  if (!json) return;
+  const op = ui.frameDraftTool;
+  if (!wb.chain.some((s) => s.op === op)) return;
+  wb.syncOpParams(op, { layout: json });
 }
 
 /**
- * 「加边框」步里改版式：回工坊的画布。
+ * 「加边框 / 拼图」步里改版式：回工坊的对应画布（FEAT-274 按 op 分流）。
  *
  * 先把当前工作集当作托盘带过去 — 版式是在具体照片上看的，空托盘会使画布只能
  * 显示占位块；改完点页头的「在创意组合中打开」就会带着版式回到本页，
  * 由 `upsertChainOp` **只更新那一步**，不重置已经搭好的其它步。
+ * 拼图步回程顺带把拼图素材表对齐到托盘（素材表本来就是托盘顺序）。
  */
-function openFrameTool(): void {
+function openLayoutTool(op: string): void {
   const list = wb.items.map((i) => i.path);
   if (list.length) ui.tray = [...new Set([...ui.tray, ...list])];
   // 标记「本次是去改链条里那一步的版式」：回程只更新那一步，不重置链条
   ui.setFrameEdit(true);
-  router.push({ path: "/workshop", query: { tool: "frame" } });
+  router.push({ path: "/workshop", query: { tool: op === "collage" ? "collage" : "frame" } });
 }
 
 /** 导入文件夹：借扫描命令拿到目录内全部图片路径（递归） */
@@ -1108,8 +1218,16 @@ const previewNote = computed(() => {
                 :aspect="aspect"
                 :previewing="preview.previewing.value"
                 :preview-note="previewNote"
+                :mode="viewerMode"
               >
                 <template #empty>尚未出片 · 先跑样片，或直接批量套用</template>
+                <template v-if="collageDropActive && collageDropLayout" #overlay>
+                  <WorkbenchCollageDrop
+                    :cells="collageDropLayout.cells"
+                    :aspect="collageDropLayout.aspect"
+                    @drop="onCollageCellDrop"
+                  />
+                </template>
               </WorkbenchCompare>
             </div>
             <div v-if="current" class="cmp-cap">
@@ -1119,12 +1237,46 @@ const previewNote = computed(() => {
               </span>
               <span class="cmp-hint">
                 {{
-                  afterSrc
-                    ? viewerZoom > 1
-                      ? "拖动平移 · 拖白线对比 · Ctrl+滚轮缩放"
-                      : "拖动竖线对比 · Ctrl+滚轮缩放"
-                    : "点胶片条切换对比对象"
+                  composeChain
+                    ? afterSrc
+                      ? collageStep
+                        ? viewerZoom > 1
+                          ? "拖动平移 · 把照片拖到格子里替换 · Ctrl+滚轮缩放"
+                          : "把底部照片拖到拼图格子里替换 · Ctrl+滚轮缩放"
+                        : viewerZoom > 1
+                          ? "拖动平移 · Ctrl+滚轮缩放"
+                          : "成品效果 · Ctrl+滚轮缩放"
+                      : "点胶片条切换照片"
+                    : afterSrc
+                      ? compareMode === "side"
+                        ? viewerZoom > 1
+                          ? "拖动平移 · Ctrl+滚轮缩放"
+                          : "左原图 · 右效果 · Ctrl+滚轮缩放"
+                        : viewerZoom > 1
+                          ? "拖动平移 · 拖白线对比 · Ctrl+滚轮缩放"
+                          : "拖动竖线对比 · Ctrl+滚轮缩放"
+                      : "点胶片条切换对比对象"
                 }}
+              </span>
+              <!-- 对比方式（FEAT-274）：分割线（默认）/ 左右并排；有效果图才有得比，
+                   合成链（拼图/加边框）没有原图侧可比，不显示切换 -->
+              <span v-if="afterSrc && !composeChain" class="cmp-mode" role="group" aria-label="对比方式">
+                <button
+                  type="button"
+                  :class="{ on: compareMode === 'split' }"
+                  title="拖动分割线对比"
+                  @click="compareMode = 'split'"
+                >
+                  分割线
+                </button>
+                <button
+                  type="button"
+                  :class="{ on: compareMode === 'side' }"
+                  title="左右并排：左边原图，右边效果"
+                  @click="compareMode = 'side'"
+                >
+                  并排
+                </button>
               </span>
               <span class="cmp-right">
                 <label
@@ -1173,6 +1325,7 @@ const previewNote = computed(() => {
             :items="thumbs"
             :current-path="currentPath"
             :picking="wb.samplePhase === 'picking'"
+            :draggable-cells="collageDropActive"
             @pick="selectPhoto"
             @toggle-select="wb.toggleSelect"
           />
@@ -1358,7 +1511,7 @@ const previewNote = computed(() => {
                   @remove="wb.removeChainOp"
                   @toggle="wb.toggleChainOp"
                   @param="wb.setChainParam"
-                  @edit-frame="openFrameTool"
+                  @edit-frame="openLayoutTool"
                 />
                 <div v-if="chainModelIds.length" class="model-hint">
                   <LocalModelHint :ids="chainModelIds" />
@@ -2000,6 +2153,29 @@ const previewNote = computed(() => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* 对比方式切换（FEAT-274）：两粒分段小按钮，选中态描金 */
+.cmp-mode {
+  flex: none;
+  display: inline-flex;
+  padding: 2px;
+  border-radius: var(--r-pill);
+  background: var(--panel-2, rgba(127, 127, 127, 0.12));
+  box-shadow: inset 0 0 0 1px var(--c-rule);
+}
+.cmp-mode button {
+  padding: 2px 10px;
+  border: none;
+  border-radius: var(--r-pill);
+  background: none;
+  font-size: var(--fs-meta);
+  color: var(--fg-2);
+  cursor: pointer;
+}
+.cmp-mode button.on {
+  color: var(--c-accent);
+  background: var(--panel-1, rgba(127, 127, 127, 0.1));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-accent) 45%, transparent);
 }
 .cmp-right {
   margin-left: auto;

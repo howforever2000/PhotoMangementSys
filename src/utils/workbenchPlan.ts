@@ -297,15 +297,25 @@ function sliderToRaw(spec: ParamSpec, slider: number): number {
   return Math.round(v * 1000) / 1000;
 }
 
+/**
+ * 版式步的摘要文案：空版式时各算子的兜底说法不同 —— 加边框落「默认白边」
+ * （后端 parse_layout 兜底），拼图落「默认四宫格」（FEAT-274，`op_collage` 兜底）。
+ */
+export function layoutSummaryOf(op: string, raw: string): string {
+  const fallback = op === "collage" ? "默认四宫格（当前张 + 托盘前 3 张）" : "默认白边（底部带拍摄参数）";
+  return frameLayoutSummary(raw, fallback);
+}
+
 /** 某一步在界面上要渲染的参数列表（顺序即 catalog 声明顺序；`hidden` 的契约参数不渲染） */
 export function paramViews(step: WbChainStep): ChainParamView[] {
   const spec = opById(step.op);
   if (!spec) return [];
   return Object.entries(spec.params).flatMap(([key, p]) => {
     if (p.hidden) return [];
-    // 版式 JSON（加边框）：界面不展示原 JSON —— 2KB 的大括号对用户是噪声，
-    // 这里只给一句「几张图几个字」的摘要，改版式回「加边框」工具（那里有真画布）。
-    if (step.op === "frame" && key === "layout") {
+    // 版式 JSON（加边框 / 拼图，FEAT-274）：界面不展示原 JSON —— 2KB 的大括号对用户
+    // 是噪声，这里只给一句「几张图几个字」的摘要；改版式回对应工具（那里有真画布）。
+    // 按「参数名是 layout」判定而不是写死算子 id：新加带版式的算子自动获得同款交互。
+    if (key === "layout") {
       return {
         key,
         label: p.label,
@@ -314,7 +324,7 @@ export function paramViews(step: WbChainStep): ChainParamView[] {
         max: 100,
         slider: 0,
         options: [],
-        value: frameLayoutSummary(String(step.params[key] ?? "")),
+        value: layoutSummaryOf(step.op, String(step.params[key] ?? "")),
       };
     }
     if (p.type === "enum") {
@@ -421,8 +431,8 @@ export function stepSummary(step: WbChainStep): string {
   const parts: string[] = [];
   const spec = opById(step.op);
   if (!spec) return "";
-  // 加边框的「版式」是一个几 KB 的 JSON，不适合直接展示 —— 用一句摘要代替
-  if (step.op === "frame") return frameLayoutSummary(String(step.params.layout ?? ""));
+  // 带版式的步（加边框 / 拼图）：版式是几 KB 的 JSON，不适合直接展示 —— 用一句摘要代替
+  if (spec.params.layout) return layoutSummaryOf(step.op, String(step.params.layout ?? ""));
   for (const [key, p] of Object.entries(spec.params)) {
     if (p.type === "enum") {
       const t = enumText(step, key);

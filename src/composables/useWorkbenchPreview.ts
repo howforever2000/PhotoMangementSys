@@ -41,6 +41,11 @@ export interface PreviewRequest {
    * 用于本机算子模式下的 WebGL 即时调色（拖强度只改 uniform，不回后端）。
    */
   wantLut?: boolean;
+  /**
+   * 拼图素材表（FEAT-274）：托盘顺序即格子号（下标 = srcIndex）。
+   * 仅创意组合里启用了「拼图」步时下发；其余链路不传（后端行为不变、缓存键不变）。
+   */
+  photoTable?: string[];
 }
 
 export interface PreviewResult {
@@ -97,6 +102,7 @@ const fetchPreview = trace(
       plan: req.plan ?? null,
       maxEdge: maxEdgeOf(req),
       wantLut: req.wantLut ?? false,
+      photoTable: req.photoTable ?? null,
     }),
 );
 
@@ -109,6 +115,8 @@ function cacheKey(req: PreviewRequest): string {
     maxEdge: maxEdgeOf(req),
     plan: req.plan,
     paramsOverride: req.paramsOverride,
+    // 拼图素材表也进前端缓存键：托盘换了照片，拼出来的图不同（FEAT-274）
+    photoTable: req.photoTable,
   });
 }
 

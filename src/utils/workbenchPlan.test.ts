@@ -473,3 +473,37 @@ test("版式 JSON 不会被当成普通短文本截断", () => {
   const steps = setParam(base, base[0].uid, "layout", json);
   assert.equal(steps[0].params.layout, json, "客户端不截断，后端 maxLen=20000 也不截断");
 });
+
+/* ---------------- 拼图组件（FEAT-274） ---------------- */
+
+test("拼图可入链，且排在加边框之前（后端先拼图、后加边框）", () => {
+  const ids = chainableOps().map((o) => o.id);
+  assert.ok(ids.includes("collage"), "拼图应可从组件面板加入");
+  const steps = insertOp(insertOp(insertOp([], "local_film"), "collage"), "frame");
+  assert.deepEqual(opsOf(steps), ["local_film", "collage", "frame"], "拼图必须排在影调之后、加边框之前");
+});
+
+test("拼图的版式参数：界面上给摘要，不给 JSON 原文", () => {
+  const steps = insertOp([], "collage");
+  const views = paramViews(steps[0]);
+  assert.equal(views.length, 1);
+  assert.equal(views[0].kind, "layout");
+  // 空版式 = 用默认四宫格（后端 op_collage 兜底），摘要要说出这件事
+  assert.match(views[0].value, /默认四宫格/);
+  assert.ok(!views[0].value.includes("{"), "摘要里不该出现 JSON 大括号");
+
+  const doc = {
+    ratio: "4:3",
+    bg: "#000",
+    longEdge: 2000,
+    elements: [{ type: "photo" }, { type: "photo" }, { type: "text" }],
+  };
+  const withLayout = setParam(steps, steps[0].uid, "layout", JSON.stringify(doc));
+  const v = paramViews(withLayout[0])[0];
+  assert.equal(v.kind, "layout");
+  assert.match(v.value, /2 图/);
+  assert.match(v.value, /1 文字/);
+  assert.match(v.value, /4:3/);
+  // 步骤行摘要同样是人话
+  assert.equal(stepSummary(withLayout[0]), v.value);
+});

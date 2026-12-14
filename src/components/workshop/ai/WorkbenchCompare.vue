@@ -23,6 +23,10 @@
  * 就否掉了 —— 对比框要的就是「一条能拖的竖线」。所以**不要再把整图切换加回来**：
  * 想确认有没有修过头，放大（FEAT-181 的 Ctrl+滚轮）看局部即可。
  * 下面所有判定都只从 `hasSplit` 派生，不留任何「模式」概念。
+ *
+ * FEAT-274（用户口径修订）：在分割线**之外**新增「左右并排」对比（`mode="side"`，
+ * 左原图右效果图，各占一半）。分割线仍是默认（`mode="split"`）；整图切换
+ * （只看某一层）依旧不做。两种方式并存由页面切换，本组件不自持模式状态。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
@@ -43,8 +47,13 @@ const props = withDefaults(
     previewing?: boolean;
     /** 右下角小标注（如「预览 1280px」） */
     previewNote?: string;
+    /**
+     * 对比方式：split = 拖动分割线（默认）；side = 左原图 / 右效果并排（FEAT-274）；
+     * effect = 不做对比、只整幅显示成品效果（拼图 / 加边框这类「合成即成品」的链条，FEAT-275）
+     */
+    mode?: "split" | "side" | "effect";
   }>(),
-  { afterSrc: "", aspect: 16 / 9, zoom: 1, previewing: false, previewNote: "" },
+  { afterSrc: "", aspect: 16 / 9, zoom: 1, previewing: false, previewNote: "", mode: "split" },
 );
 
 const emit = defineEmits<{
@@ -58,6 +67,12 @@ const box = ref<HTMLElement | null>(null);
 const boxSize = ref({ w: 0, h: 0 });
 
 const hasSplit = computed(() => Boolean(props.afterSrc));
+/** 并排模式下显示分隔（有效果图才分左右） */
+const sideBySide = computed(() => props.mode === "side");
+/** 呈效模式：拼图 / 加边框这类合成链条，没有原图侧，只整幅显示成品 */
+const effectOnly = computed(() => props.mode === "effect");
+/** 分割线模式：只有它在原图/效果之间画白线、可拖拽 */
+const splitMode = computed(() => props.mode === "split");
 
 /* ---------------- 缩放 / 平移（与图像预览共用） ---------------- */
 const {
@@ -78,16 +93,25 @@ watch(
   () => resetView(),
 );
 
-/** 内框按图片比例排：min(视口宽, 视口高 × 比例)，避免出现形变或裁切 */
+/**
+ * 内框尺寸：
+ *  - 并排 / 呈效：内框吃满整个视口（左右各半或整幅），图片用 contain 各自撑满半栏，
+ *    不再按「单图宽高比」缩成居中盒 —— 那是对比分割线的排版方式，套到并排会把每张挤得很小。
+ *  - 分割线：按图片比例排 min(视口宽, 视口高 × 比例)，避免形变或裁切。
+ */
 function layout(): void {
   const el = frame.value;
   if (!el) return;
   const w = el.clientWidth;
   const h = el.clientHeight;
   if (!w || !h) return;
-  const ar = props.aspect > 0 ? props.aspect : 16 / 9;
-  const bw = Math.min(w, h * ar);
-  boxSize.value = { w: Math.round(bw), h: Math.round(bw / ar) };
+  if (sideBySide.value || effectOnly.value) {
+    boxSize.value = { w: Math.round(w), h: Math.round(h) };
+  } else {
+    const ar = props.aspect > 0 ? props.aspect : 16 / 9;
+    const bw = Math.min(w, h * ar);
+    boxSize.value = { w: Math.round(bw), h: Math.round(bw / ar) };
+  }
   // 窗口/侧栏尺寸变了，按旧倍率算出来的平移会错位；回到适应窗口
   if (scale.value > 1) resetView();
 }
@@ -102,6 +126,8 @@ onMounted(() => {
 });
 onBeforeUnmount(() => ro?.disconnect());
 watch(() => props.aspect, layout);
+// 切换对比方式会改变内框排版口径（并排/呈效吃满、分割线按比例），必须重排
+watch(() => props.mode, layout);
 
 const boxStyle = computed<Record<string, string>>(() => ({
   width: `${boxSize.value.w}px`,
@@ -124,7 +150,7 @@ function applyX(clientX: number): void {
 }
 
 function startSplit(e: PointerEvent): void {
-  if (!hasSplit.value) return;
+  if (!hasSplit.value || sideBySide.value) return;
   splitDragging = true;
   frame.value?.setPointerCapture?.(e.pointerId);
   applyX(e.clientX);
@@ -190,7 +216,7 @@ onBeforeUnmount(() => {
 
 /** 键盘替代路径：拉不开时用方向键也能比 */
 function onKey(e: KeyboardEvent): void {
-  if (!hasSplit.value) return;
+  if (!hasSplit.value || sideBySide.value) return;
   const step = e.shiftKey ? 10 : 1;
   if (e.key === "ArrowLeft") {
     emit("update:pos", Math.max(0, props.pos - step));
@@ -212,13 +238,14 @@ function onKey(e: KeyboardEvent): void {
     ref="frame"
     class="wbc"
     :class="{
-      split: hasSplit && scale === 1,
+      split: splitMode && hasSplit && scale === 1,
       pannable: scale > 1,
       panning: zoomDragging,
+      effect: effectOnly,
     }"
-    :tabindex="hasSplit ? 0 : -1"
-    role="slider"
-    aria-label="前后对比"
+    :tabindex="splitMode && hasSplit ? 0 : -1"
+    :role="splitMode ? 'slider' : undefined"
+    :aria-label="effectOnly ? '成品效果' : sideBySide ? '前后对比（并排）' : '前后对比'"
     :aria-valuenow="pos"
     aria-valuemin="0"
     aria-valuemax="100"
@@ -230,28 +257,54 @@ function onKey(e: KeyboardEvent): void {
     @keydown="onKey"
   >
     <div ref="box" class="wbc-box" :style="boxStyle">
-      <img class="wbc-img before" :src="beforeSrc" alt="原图" draggable="false" />
+      <!-- 呈效（FEAT-275）：拼图 / 加边框是「合成即成品」，只整幅显示成品，不做前后对比 -->
       <img
-        v-if="hasSplit"
+        v-if="effectOnly && hasSplit"
         class="wbc-img after"
         :src="afterSrc"
         alt="效果"
         draggable="false"
-        :style="{ clipPath: `inset(0 0 0 ${pos}%)` }"
       />
-      <span
-        v-if="hasSplit"
-        class="wbc-div"
-        :style="{ left: `${pos}%` }"
-        @pointerdown.stop="onDividerDown"
-      >
-        <span class="wbc-knob">↔</span>
-      </span>
+      <!-- 并排（FEAT-274）：左原图右效果各占一半；没有效果图时退化为整幅原图 -->
+      <div v-else-if="sideBySide" class="wbc-side">
+        <div class="wbc-pane">
+          <img class="wbc-img before" :src="beforeSrc" alt="原图" draggable="false" />
+          <span class="wbc-pane-tag">原图</span>
+        </div>
+        <div v-if="hasSplit" class="wbc-pane">
+          <img class="wbc-img after" :src="afterSrc" alt="效果" draggable="false" />
+          <span class="wbc-pane-tag">效果</span>
+        </div>
+      </div>
+      <template v-else>
+        <img class="wbc-img before" :src="beforeSrc" alt="原图" draggable="false" />
+        <img
+          v-if="hasSplit"
+          class="wbc-img after"
+          :src="afterSrc"
+          alt="效果"
+          draggable="false"
+          :style="{ clipPath: `inset(0 0 0 ${pos}%)` }"
+        />
+        <span
+          v-if="hasSplit"
+          class="wbc-div"
+          :style="{ left: `${pos}%` }"
+          @pointerdown.stop="onDividerDown"
+        >
+          <span class="wbc-knob">↔</span>
+        </span>
+      </template>
+
+      <!-- 上层可选的覆盖层（如工作台拼图格子投放区）：塞在 box 内，天然继承缩放/平移变换 -->
+      <slot name="overlay" />
     </div>
 
-    <span class="wbc-tag l">原图</span>
-    <span v-if="hasSplit" class="wbc-tag r">效果</span>
-    <span v-else class="wbc-empty"><slot name="empty">尚未出片</slot></span>
+    <template v-if="splitMode">
+      <span class="wbc-tag l">原图</span>
+      <span v-if="hasSplit" class="wbc-tag r">效果</span>
+    </template>
+    <span v-if="!hasSplit" class="wbc-empty"><slot name="empty">尚未出片</slot></span>
     <span v-if="previewing" class="wbc-busy">预览中…</span>
 
     <div v-if="beforeSrc" class="wbc-zoom" @pointerdown.stop @wheel.stop>
@@ -341,6 +394,34 @@ function onKey(e: KeyboardEvent): void {
 }
 .wbc-img.before {
   filter: saturate(0.94) brightness(0.98);
+}
+
+/* 并排对比（FEAT-274 / 275）：内框吃满容器，左右各半，每张 contain 撑满各自半栏。
+   刻意不再按「视口宽高比」在窄窗下改成上下叠放 —— 那样两张都被压扁，
+   用户要的是「尽可能撑满」的左右对照。 */
+.wbc-side {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  gap: 2px;
+  background: #08070d;
+}
+.wbc-pane {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+.wbc-pane-tag {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  font-size: 10px;
+  color: #fff;
+  background: rgba(10, 9, 13, 0.62);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
 }
 
 /* 白线在放大后会跟着 box 一起缩放：用 --z（= 当前倍率）把线宽/热区/把手反向抵消，

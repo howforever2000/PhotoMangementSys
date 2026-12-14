@@ -135,6 +135,10 @@ def create(req) -> str:
             # 结构化步骤进度（FEAT-168）：由工作流经 progress(..., steps=[...]) 上报，
             # 前端据此显示「第 N/M 步 · 耗时」；旧工作流不传时保持空数组。
             "steps": [],
+            # 渲染总览（FEAT-274）：startedAt/elapsedMs 由 worker 维护，
+            # 前端只展示「总耗时 + 速度」，不再逐条铺开每一步。
+            "startedAt": None,
+            "elapsedMs": None,
             "_cancel": cancel,
         }
     fn = REGISTRY.get(req.tool)
@@ -150,6 +154,9 @@ def create(req) -> str:
         with _lock:
             _jobs[job_id]["status"] = "running"
             _jobs[job_id]["stage"] = "开始"
+            # 渲染总览（FEAT-274）：墙钟起点给前端（ms 时间戳），运行中随 progress 刷新 elapsedMs
+            _jobs[job_id]["startedAt"] = int(time.time() * 1000)
+            _jobs[job_id]["elapsedMs"] = 0
         log(
             f"job {job_id} 启动 tool={req.tool} n={len(req.paths)} "
             f"providers={_providers_tag(req.providers)}"
@@ -167,6 +174,8 @@ def create(req) -> str:
                     j["message"] = message
                     if steps is not None:
                         j["steps"] = steps
+                    # 渲染总览（FEAT-274）：轮询间隔里也持续刷新总耗时
+                    j["elapsedMs"] = int((time.perf_counter() - t0) * 1000)
 
         try:
             # 先探一次 provider 可达性：端口没服务时立刻失败并说清「该启动什么」，
@@ -182,6 +191,7 @@ def create(req) -> str:
                     outputs=res.get("outputs", []) or [],
                     warnings=res.get("warnings", []) or [],
                     meta=res.get("meta", {}) or {},
+                    elapsedMs=int((time.perf_counter() - t0) * 1000),
                 )
             log(
                 f"job {job_id} 完成 tool={req.tool} "
@@ -191,12 +201,14 @@ def create(req) -> str:
             )
         except Cancelled:
             with _lock:
-                _mark_terminal(job_id, status="cancelled", stage="已取消")
+                _mark_terminal(job_id, status="cancelled", stage="已取消",
+                               elapsedMs=int((time.perf_counter() - t0) * 1000))
             log(f"job {job_id} 已取消 tool={req.tool} | 总耗时 {int((time.perf_counter()-t0)*1000)}ms")
         except Exception as e:  # noqa: BLE001 —— 作业边界必须兜住一切，转成失败态
             elog(f"job {job_id} 失败 tool={req.tool} | 总耗时 {int((time.perf_counter()-t0)*1000)}ms: {e}\n{traceback.format_exc()}")
             with _lock:
-                _mark_terminal(job_id, status="failed", stage="失败", error=str(e))
+                _mark_terminal(job_id, status="failed", stage="失败", error=str(e),
+                               elapsedMs=int((time.perf_counter() - t0) * 1000))
 
     _pool.submit(worker)
     return job_id

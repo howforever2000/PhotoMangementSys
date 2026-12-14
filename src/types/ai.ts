@@ -132,6 +132,9 @@ export interface AiJobStatus {
   /** 结构化步骤进度；旧工作流不传时为空数组（后端 jobs.py 保证） */
   steps?: RunStep[];
   meta?: AiJobMeta;
+  /** 渲染总览（FEAT-274）：墙钟起点（ms 时间戳）与总耗时；旧后端无此字段 */
+  startedAt?: number | null;
+  elapsedMs?: number | null;
 }
 
 export interface AiRunRequest {

@@ -60,8 +60,11 @@ const emit = defineEmits<{
   remove: [uid: string];
   toggle: [uid: string];
   param: [uid: string, key: string, value: number | string | boolean];
-  /** 改版式（加边框步）：版式编辑在「加边框」工具里，本组件只负责发出请求 */
-  editFrame: [];
+  /**
+   * 改版式（带版式的步：加边框 / 拼图，FEAT-274）：版式编辑在对应工具里，
+   * 本组件只负责发出请求并带上这一步的算子 id，父级按 op 分流到对应工具。
+   */
+  editFrame: [op: string];
 }>();
 
 /** 参考图调色步：就地选参考图（路径作为该步的 string 参数进链，多张用 `|` 拼接） */
@@ -255,11 +258,12 @@ function fileNameOf(path: string): string {
                 :disabled="disabled"
                 @input="onRange(step, p.key, $event)"
               />
-              <!-- 版式（加边框）：这里不编辑 JSON，给一个回到画布的入口。
-                   不再重复一遍摘要：同字段的头行已经写了「1 图 · 4 文字 · …」。 -->
+              <!-- 版式（加边框 / 拼图，FEAT-274）：这里不编辑 JSON，给一个回到画布的入口，
+                   并把**这一步的算子**带给父级 —— 加边框回「加边框」工具、拼图回「拼图」工具。
+                   不再重复一遍摘要：同字段的头行已经写了「4 图 · 0 文字 · …」。 -->
               <div v-else-if="p.kind === 'layout'" class="wbs-layout">
-                <button type="button" class="wbs-ref-btn" :disabled="disabled" @click="emit('editFrame')">
-                  打开加边框调整版式…
+                <button type="button" class="wbs-ref-btn" :disabled="disabled" @click="emit('editFrame', step.op)">
+                  {{ step.op === "collage" ? "打开拼图调整版式…" : "打开加边框调整版式…" }}
                 </button>
               </div>
               <!-- 参考图：路径进不了下拉/滑杆，就地给一个选图按钮（可多选，`|` 拼接） -->

@@ -32,13 +32,14 @@ export function stableKey(value: unknown): string {
   return `{${keys.map((k) => `${k}:${stableKey(obj[k])}`).join(",")}}`;
 }
 
-/** 预览缓存键：路径 + 配方 + 长边 + 计划 + 参数覆盖 */
+/** 预览缓存键：路径 + 配方 + 长边 + 计划 + 参数覆盖（+ 拼图素材表） */
 export function previewCacheKey(input: {
   path: string;
   recipeId?: string | null;
   maxEdge?: number;
   plan?: unknown;
   paramsOverride?: unknown;
+  photoTable?: unknown;
 }): string {
   return [
     input.path,
@@ -46,6 +47,7 @@ export function previewCacheKey(input: {
     input.maxEdge ?? 0,
     stableKey(input.plan),
     stableKey(input.paramsOverride),
+    stableKey(input.photoTable),
   ].join("|");
 }
 

@@ -1,10 +1,11 @@
 <script setup lang="ts">
 /**
- * 作业步骤卡（FEAT-168 · 只读）
+ * 渲染总览卡（FEAT-274 · 只读）
  *
- * 后端 `jobs.py` 的 steps[] 在这里第一次真正可见：显示「第 N/M 步 · 耗时」，
- * 以及 `meta.plans` 的计划摘要与 `meta.verifications` 的复核结论。
- * 这是「中间过程可反思」在界面上的落点，也是修掉「meta.plans 前端零引用」的一跳。
+ * 口径改动：不再把后端 steps[] 逐条铺开（多张并行时步骤行交错、200 张时是一堵墙），
+ * 只给「总览」——总进度条、总耗时、整体速度、当前链上每一步的平均耗时、
+ * 计划摘要与复核汇总。每一步的速度来自最近一次快照里该步的 ms（并行批处理下
+ * 快照始终跟着「最近开动的那张」走，语义是「这一步单张大约多久」）。
  *
  * 只做展示，不持有任何作业状态、不发起操作。
  */
@@ -17,9 +18,62 @@ const props = defineProps<{ job: AiJobStatus | null }>();
 const steps = computed<RunStep[]>(() => props.job?.steps ?? props.job?.meta?.steps ?? []);
 const plans = computed(() => props.job?.meta?.plans ?? []);
 const verifications = computed(() => props.job?.meta?.verifications ?? []);
-const hasContent = computed(
-  () => steps.value.length > 0 || plans.value.length > 0 || verifications.value.length > 0,
-);
+
+/** 总耗时：后端 elapsedMs（运行中随 progress 刷新，终态定格）；旧后端没有 → 回落 startedAt 推算 */
+const elapsedMs = computed<number>(() => {
+  const j = props.job;
+  if (!j) return 0;
+  if (typeof j.elapsedMs === "number") return j.elapsedMs;
+  if (j.status === "running" && typeof j.startedAt === "number" && j.startedAt > 0) {
+    return Math.max(0, Date.now() - j.startedAt);
+  }
+  return 0;
+});
+
+/** 每步速度：按 label 聚合（同一步多次出现取平均），只统计已产出耗时的步 */
+const stepRows = computed(() => {
+  const acc = new Map<string, { label: string; count: number; ms: number; status: string }>();
+  for (const s of steps.value) {
+    if (!s.ms) continue;
+    const label = s.label || opLabel(s.op);
+    const row = acc.get(label) ?? { label, count: 0, ms: 0, status: s.status };
+    row.count += 1;
+    row.ms += s.ms;
+    if (s.status === "running") row.status = "running";
+    acc.set(label, row);
+  }
+  return [...acc.values()].map((r) => ({
+    label: r.label,
+    count: r.count,
+    avgText: fmtMs(r.ms / r.count),
+    status: r.status,
+  }));
+});
+
+/** 整体速度：message 是「N/M」（on_done 与逐张标签同口径）→ 每分钟张数 */
+const speedText = computed(() => {
+  const j = props.job;
+  if (!j || j.status !== "running" || elapsedMs.value < 3000) return "";
+  const m = /^(\d+)\/(\d+)$/.exec(String(j.message || ""));
+  const done = m ? Number(m[1]) : 0;
+  const total = m ? Number(m[2]) : 0;
+  if (!total || done <= 0) return "";
+  const perMin = (done / Math.max(1, elapsedMs.value)) * 60000;
+  if (perMin < 0.1) return "";
+  return `${perMin >= 10 ? Math.round(perMin) : perMin.toFixed(1)} 张/分钟`;
+});
+
+function fmtMs(ms: number): string {
+  if (ms >= 60000) {
+    const m = Math.floor(ms / 60000);
+    const s = Math.round((ms % 60000) / 1000);
+    return s ? `${m}分${s}秒` : `${m}分`;
+  }
+  if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s`;
+  return `${Math.round(ms)}ms`;
+}
+
+const elapsedText = computed(() => (elapsedMs.value ? fmtMs(elapsedMs.value) : "…"));
 
 /* 复核结论只做汇总计数：逐图 verdict 串在 200 张时会变成一堵墙，
    明细由工作台的「出片质检」面板（FEAT-173）承担。 */
@@ -30,33 +84,30 @@ const unknownCount = computed(
 );
 const firstIssue = computed(() => verifications.value.flatMap((v) => v.issues ?? [])[0] ?? "");
 
-function statusText(s: RunStep): string {
-  switch (s.status) {
-    case "running": return "进行中";
-    case "done": return "完成";
-    case "skipped": return "已跳过";
-    case "failed": return "未成功";
-    default: return s.status;
-  }
-}
 function opLabel(op: string): string {
   return opById(op)?.label ?? op;
 }
 </script>
 
 <template>
-  <section v-if="job && hasContent" class="job-steps" aria-label="作业步骤">
-    <ol v-if="steps.length" class="js-list">
-      <li v-for="s in steps" :key="`${s.index}-${s.op}`" class="js-item" :class="`is-${s.status}`">
+  <section v-if="job && (steps.length > 0 || plans.length > 0 || verifications.length > 0 || elapsedMs > 0)" class="job-steps" aria-label="渲染总览">
+    <div class="js-bar" aria-hidden="true">
+      <i :style="{ width: `${Math.max(0, Math.min(100, job.progress))}%` }" />
+    </div>
+    <div class="js-overview">
+      <span class="js-pct">总进度 {{ Math.max(0, Math.min(100, job.progress)) }}%</span>
+      <span class="js-elapsed">总耗时 {{ elapsedText }}</span>
+      <span v-if="speedText" class="js-speed">速度 {{ speedText }}</span>
+      <span class="js-stage">{{ job.stage }}</span>
+    </div>
+
+    <div v-if="stepRows.length" class="js-list">
+      <span v-for="r in stepRows" :key="r.label" class="js-item" :class="`is-${r.status}`">
         <span class="js-dot" aria-hidden="true" />
-        <span class="js-label">{{ s.label || opLabel(s.op) }}</span>
-        <span class="js-state">{{ statusText(s) }}</span>
-        <span v-if="s.ms" class="js-ms">{{ s.ms }}ms</span>
-        <span v-if="s.issues?.length" class="js-issue" :title="s.issues.join('；')">
-          {{ s.issues[0] }}
-        </span>
-      </li>
-    </ol>
+        <span class="js-label">{{ r.label }}</span>
+        <span class="js-ms">×{{ r.count }} · {{ r.avgText }}/张</span>
+      </span>
+    </div>
 
     <div v-if="plans.length" class="js-plan">
       <span class="js-plan-label">本次计划</span>
@@ -86,11 +137,46 @@ function opLabel(op: string): string {
   border: 1px solid var(--c-rule);
   background: var(--hover, rgba(120, 120, 130, 0.05));
 }
+.js-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--fg-3, var(--fg-2)) 18%, transparent);
+  overflow: hidden;
+}
+.js-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--c-accent);
+  transition: width 0.25s ease;
+}
+.js-overview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 16px;
+  margin-top: 8px;
+  font-size: var(--fs-meta);
+  color: var(--fg-2);
+}
+.js-pct,
+.js-elapsed,
+.js-speed {
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+.js-speed {
+  color: var(--c-accent);
+}
+.js-stage {
+  margin-left: auto;
+  color: var(--fg-2);
+}
 .js-list {
   display: flex;
   flex-wrap: wrap;
   gap: 6px 14px;
-  margin: 0;
+  margin: 10px 0 0;
   padding: 0;
   list-style: none;
 }
@@ -124,19 +210,9 @@ function opLabel(op: string): string {
 .js-label {
   color: var(--fg);
 }
-.js-state {
-  color: var(--fg-2);
-}
 .js-ms {
   color: var(--fg-2);
   font-variant-numeric: tabular-nums;
-}
-.js-issue {
-  max-width: 220px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--c-danger);
 }
 .js-plan {
   display: flex;
