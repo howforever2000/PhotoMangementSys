@@ -3,6 +3,104 @@
   "description": "重点功能记录档案：记录功能的目的、实现方式和技术亮点，供项目发展与参考",
   "features": [
     {
+      "id": "FEAT-274",
+      "name": "创意工坊三项优化：创意组合加「拼图」组件 / 渲染过程只显示总耗时+进度条+每步速度 / 工作台新增左右并排对比",
+      "module": "python/ai_studio/{op_catalog.json,ops_local.py,frame_render.py,renderopts.py,workflows/recipe.py,preview.py,previewcache.py,schemas.py,server.py,jobs.py}、src-tauri/src/ai_studio.rs、src/utils/{workbenchPlan.ts,workshopUi.ts,previewCache.ts}、src/components/workshop/{FrameTool.vue,CollageTool.vue}、src/components/workshop/ai/{WorkbenchSteps.vue,WorkbenchCompare.vue,JobStepsPanel.vue}、src/views/{Workshop.vue,AiWorkbench.vue}",
+      "status": "done",
+      "purpose": "用户三点需求（m00003 截图+文字）：① 创意组合（链条）加上拼图组件；② 渲染过程不要逐条铺每个算子步骤，改为显示总耗时、进度条与每个步骤的速度；③ 工作台对比在现有拖动分割线基础上，增加「左右并排显示原图和效果」的对比方式。",
+      "implementation": {
+        "R1 拼图算子": "op_catalog.json 新增 collage（stage 89，排在加边框 frame=90 之前：先拼图后加边框；layout 参数 maxLen=20000 与 frame 同权）+ tools.collage；renderopts.RunContext 新增 photo_table:dict|None（srcIndex→路径，托盘顺序=格子号）；ops_local.op_collage：版式留空回落 _default_collage_doc()（1:1 四宫格 gap0.02/radius0.008/白底/3000，与前端 collageLayout 默认口径一致），当前张按 ctx.source_path 反查占格，其余格子读原图；frame_render 新增 render_mixed(doc, base_image, base_index, photos, base_tokens)（内存图优先于盘上同格原图，读盘失败回落当前张不出黑洞）；workflows/recipe.py run() 从 opts.photoTable 列表建表、preview.py render() 加 photo_table 参数并把 collage 加入 RESIZE_OPS、缓存指纹（拼图素材表 sha1 sorted[:16]）进 previewcache.cache_key 的 extra 新参；schemas/server/ai_preview(Rust) 全链透传 photoTable。",
+        "R2 渲染总览面板": "jobs.py 任务加 startedAt/elapsedMs（启动写时间戳、progress 与终态都刷新）；JobStepsPanel.vue 重写为「渲染总览」：总进度条 + 总耗时 + 速度（message「N/M」→ 张/分钟，运行 3 秒后才显示）+ 当前 stage + 每步聚合行（label×张数·平均每张耗时）+ 复核汇总；AiJobStatus 类型加 startedAt?/elapsedMs?。",
+        "R3 左右并排对比": "WorkbenchCompare.vue 加 mode?: 'split'|'side' prop（split 仍是默认；side=左原图右效果各占一半，窄框 max-aspect-ratio 3/4 改上下叠放）；分割线拖拽/键盘在 side 模式自动失效、role 收窄；AiWorkbench.vue cmp-cap 加「分割线/并排」分段切换（compareMode ref）+ 按模式分流提示文案。",
+        "配套接线": "workbenchPlan.layoutSummaryOf(op,raw)（collage→「默认四宫格（当前张 + 托盘前 3 张）」）、paramViews/stepSummary 按 key==='layout' 判定不再写死 frame；workshopUi 加 frameDraftTool（'frame'|'collage'），FrameTool/CollageTool 各自同步带来源标记，Workshop.openInChain 按来源工具写 handoff（校验 frameDraftTool===目标工具），AiWorkbench.openLayoutTool(op) 回对应画布、syncFrameFromDraft 写回对应算子步；editOptions 仅在链中有启用的 collage 步时下发 photoTable（托盘顺序，空托盘回落当前工作集），预览与出片同一份口径，缓存键同步纳入。",
+        "防呆": "toolCatalog.test.ts 反向白名单检查排除 collage（layout 是整份版式文档不是滑杆，进「样片微调」白名单只会多出空行）。"
+      },
+      "highlights": [
+        "拼图语义定为「处理后的当前张放进拼图，其它照片原样入格」：素材表里当前张按 source_path 反查占格，内存图优先于盘图，与前几步（磨皮/影调）的产物不脱节。",
+        "拼图素材表走 ctx.photo_table 而不是塞进 layout JSON：托盘顺序即格子号，路径不进版式文档（版式可分享、无机器路径泄漏），缓存键只进 sha1 指纹防漂移。",
+        "collage stage=89 < frame=90：链条顺序由 catalog stage 决定，前端 sortChain 无需特判；后端 validate_plan 拒逆序的纪律自动生效。",
+        "渲染面板不再逐条铺步骤：多张×多步的流水线压缩成「总进度+总耗时+速度+每步聚合」，3 秒内不显示速度避免首秒的抖动值。",
+        "并排对比是「在现有基础上加」：分割线仍是默认模式，组件不自持模式状态（页面切换），整图切换（只看某一层）按 FEAT-181 的旧口径依旧不做。"
+      ],
+      "tests": [
+        "python/tests/test_collage_op.py 新增 10 tests OK（注册+stage 序+layout 不截断 / 空版式兜底四宫格 / 当前张按表占格 / 失效路径回落 / render_mixed 内存图优先+读盘失败回落 / 链条端到端 1:1 出图）",
+        "python 回归：test_frame_render+test_preview_*+test_catalog_* 64 tests OK；test_plan_feat197+test_recipe_overrides+test_film_engine+test_colortransfer_multi 77 tests OK",
+        "cargo check（src-tauri）：Finished，仅 6 个既有无关 warning",
+        "vue-tsc --noEmit：exit 0；vite build：exit 0（8.17s）",
+        "pnpm test：510/510 OK（workbenchPlan.test.ts 新增拼图入链排序+版式摘要 2 条）"
+      ],
+      "related_files": [
+        "python/ai_studio/ops_local.py",
+        "python/ai_studio/frame_render.py",
+        "python/ai_studio/op_catalog.json",
+        "src/components/workshop/ai/JobStepsPanel.vue",
+        "src/components/workshop/ai/WorkbenchCompare.vue",
+        "src/views/AiWorkbench.vue",
+        "src/utils/workbenchPlan.ts"
+      ],
+      "keywords": [
+        "拼图",
+        "collage",
+        "四宫格",
+        "photo_table",
+        "素材表",
+        "render_mixed",
+        "渲染总览",
+        "总耗时",
+        "每分钟张数",
+        "左右并排",
+        "并排对比",
+        "WorkbenchCompare"
+      ],
+      "created_at": "2026-12-14T14:11:00+08:00",
+      "updated_at": "2026-12-14T14:11:00+08:00"
+    },
+    {
+      "id": "FEAT-260",
+      "name": "灯箱交互四项优化：标签输入框默认隐藏 / 相册按钮组件内路由跳转 / 路径点击定位文件管理器 / 地点点击行内编辑",
+      "module": "src/components/PhotoLightbox.vue、src-tauri/src/photos.rs、src-tauri/src/db/content.rs、src-tauri/src/devtools.rs、src-tauri/src/lib.rs",
+      "status": "done",
+      "purpose": "用户看灯箱截图后提出 4 条：① 添加标签输入框默认不显示、点「标签」才出现；② 「在相册中查看」按钮不跳转（bug）；③ 右上角地址支持文件管理器跳转；④ 地址点击不要打开浏览器、支持点击修改并写入表。",
+      "implementation": {
+        "R1 标签输入框默认隐藏": "新增 tagInputVisible=ref(false)，输入框 v-show 控制；openTags() 与标签区块新增「＋添加标签」按钮（.lb-tag-add-trigger）都会置 true 再聚焦；loadUserMeta 切照片时复位为 false。",
+        "R2 相册按钮跳转": "根因：原实现 emit openAlbum 由父视图接路由，但 12 处调用方只有 3 处绑过该事件（SmartSearch.vue:720 / Timeline.vue:888 / Memories.vue:480）。改为组件内 goToAlbum() 直接 router.push({path:`/album/${albumId}`, query:{focus: photo.path}})（对齐 Timeline.vue:579 范式），emits 删除 openAlbum 声明；minimal 小窗无 router 也不显示按钮，做双重守卫。",
+        "R3 路径点击定位": "Rust 侧 devtools.rs 的 reveal_in_explorer 由私有改 pub(crate)，photos.rs 新增命令 reveal_photo_path(path) 调 explorer /select；前端 .lb-path 加 @click=revealInExplorer，失败降级 open_folder（photos.rs:1005 既有命令）再失败才 notify.error。",
+        "R4 地点行内编辑": "点击地点文本进入行内输入（placeEditing/placeInput），Enter/保存按钮/blur 提交、Esc 取消；新增 Rust 命令 content::commands::set_photo_location(path,location)→db::content::set_photo_location（UPDATE photo_content_scan SET location，trim 后空串写 NULL 即清除；无扫描记录返回错误）；成功后写 metaOverrides 让面板即时刷新。GPS 地图入口从整条文本链接收成 🗺 小图标，不再点文本就开浏览器。"
+      },
+      "highlights": [
+        "R2 是『一处修好处处生效』的教训：跨视图协作的交互不要依赖每个调用方都记得绑事件，能组件内闭环的就组件内闭环。",
+        "reveal 失败两级降级（/select → 打开文件夹 → 提示），路径被移动等场景不白点。",
+        "地点清除与修改同一条 UPDATE 完成（空串=NULL），不新增『清除』命令；保存前比对旧值避免无效写库。",
+        "行内编辑用 blur 提交 + Esc 先置位取消标志再 blur 的守卫，避免 Esc 又被 blur 当成保存。"
+      ],
+      "tests": [
+        "cargo check（src-tauri）：exit 0，仅 6 个与本次无关的既有 warning",
+        "vue-tsc --noEmit：exit 0",
+        "vite build：exit 0（7.15s）"
+      ],
+      "related_files": [
+        "src/components/PhotoLightbox.vue",
+        "src-tauri/src/photos.rs",
+        "src-tauri/src/db/content.rs",
+        "src-tauri/src/devtools.rs",
+        "src-tauri/src/lib.rs"
+      ],
+      "keywords": [
+        "灯箱",
+        "标签输入框",
+        "在相册中查看",
+        "openAlbum",
+        "路由跳转",
+        "reveal_in_explorer",
+        "explorer /select",
+        "set_photo_location",
+        "行内编辑",
+        "地点修改"
+      ],
+      "created_at": "2026-12-14T13:39:00+08:00",
+      "updated_at": "2026-12-14T13:39:00+08:00"
+    },
+    {
       "id": "FEAT-241",
       "name": "滤镜调色升级：色彩四原理（主色保留 / 互补去灰 / 三段影调分离）直接改当前 6 套滤镜",
       "module": "python/ai_studio/film_engine.py、python/ai_studio/film_styles.py、python/tests/test_film_engine.py、color_principles_demo/probe.py",
@@ -11068,7 +11166,207 @@
       ],
       "created_at": "2026-12-13T23:55:00+08:00",
       "updated_at": "2026-12-13T23:55:00+08:00"
+    },
+    {
+      "id": "FEAT-275",
+      "name": "创意工坊三项修正：拼图/加边框链条只呈效 + 并排对比撑满容器 + 单步工具点素材缩略图即出该张效果 + 拼图/边框可把托盘素材拖到画布",
+      "module": "src/views/{AiWorkbench.vue,Workshop.vue}、src/components/workshop/{PhotoTray.vue,FrameTool.vue,CollageTool.vue,FrameCanvas.vue}、src/components/workshop/ai/WorkbenchCompare.vue、src/utils/photoDrag.ts",
+      "status": "done",
+      "purpose": "用户三条反馈（m00704，配工作台截图）：①「边框加拼图这两个直接呈现效果就可以，不需要并排或看对比图」；②「并排图太小了，应该尽可能撑满」；③「非工作台即小组件模式的时候，不可以选图出效果，只有默认的第一张图效果」——澄清为「单步工具要支持托盘选图：默认第一张，点第二张就看第二张的效果」。追加（m01051）：拼图/加边框要支持「把素材从托盘拖到画布上」。",
+      "implementation": {
+        "R1 合成链只呈效": "WorkbenchCompare.vue 的 mode 增 'effect'（effectOnly）：只整幅渲染 afterSrc，不画原图侧/分割线/标签，缩放平移仍可用；AiWorkbench.vue 新增 composeChain（engine==='chain' 且链里存在启用的 frame/collage 步）→ viewerMode 强制 'effect'，隐藏「分割线/并排」切换，提示文案改「成品效果」。",
+        "R2 并排撑满": "WorkbenchCompare.vue layout() 在 side/effect 模式让内框吃满整个视口（不再按单图宽高比缩成居中盒）；.wbc-side 左右各半、img 用 contain 撑满各自半栏；删掉按视口宽高比竖排的 @media(max-aspect-ratio:3/4) 上下叠放。",
+        "R3 单步工具托盘选图": "PhotoTray.vue 缩略图改为可点选：emit('select', index) + activeIndex 高亮（✕ 移除按钮 @click.stop 不冒泡）；Workshop.vue 新增 activePhoto/pickTick（切工具或素材数变化时归 0）下发给当前工具；FrameTool.vue 点第 k 张→把「当前选中的图片元素」srcIndex 设为 k（没选中就落到第一个图片元素）；CollageTool.vue 点第 k 张→放进当前聚焦格 focusSlot 并自动移到下一格，连点按序铺满。",
+        "预览主语不改出片口径": "activePhoto/pickTick 只驱动预览画布显示哪张，不改变单图版式「逐张出片」的批量张数与参数。",
+        "R4 拖拽素材到画布": "src/utils/photoDrag.ts 定义自定义 MIME（application/x-lumaparch-photo）+ setDraggedPhoto/isDraggingPhoto/readDraggedPhoto；PhotoTray 缩略图 draggable + dragstart 写入下标；FrameCanvas 的图片元素接收 dragover/dragleave/drop，emit('photo-drop', elementId, photoIndex) 并虚线高亮落点；CollageTool 按元素下标（=格号）替换该格 order；FrameTool 把该元素 srcIndex 设为拖入下标并选中。与「点选/↑↓」并存，不改出片规则。"
+      },
+      "highlights": [
+        "呈效复用同一个 WorkbenchCompare（同一套缩放/平移），不新写第二个查看器",
+        "pickTick 自增：即使点的是同一张素材也能重新应用一次，避免「点了没反应」",
+        "拼图聚焦格点选后自动后移，连点几张就按顺序落格；切模板格数变化时聚焦格夹回合法范围",
+        "并排不再按视口宽高比改竖排（那会把两张都压扁）：始终左右各半、各自 contain",
+        "拖拽用自定义 MIME 区分「托盘素材」与「系统拖入的文件」，落点虚线框提示，松手即替换该格"
+      ],
+      "tests": [
+        "vue-tsc --noEmit：exit 0",
+        "vite build：exit 0（6.75s，含 AiWorkbench/Workshop 产物）",
+        "node --experimental-strip-types --test frameLayout/collageLayout/workbenchPlan 三套：62 passed 0 failed"
+      ],
+      "keywords": [
+        "呈效",
+        "effect",
+        "并排撑满",
+        "单步工具",
+        "素材托盘",
+        "PhotoTray",
+        "activePhoto",
+        "focusSlot",
+        "composeChain",
+        "拖拽",
+        "photo-drop",
+        "photoDrag"
+      ],
+      "related_files": [
+        "src/components/workshop/ai/WorkbenchCompare.vue",
+        "src/views/AiWorkbench.vue",
+        "src/views/Workshop.vue",
+        "src/components/workshop/PhotoTray.vue",
+        "src/components/workshop/FrameTool.vue",
+        "src/components/workshop/CollageTool.vue",
+        "src/components/workshop/FrameCanvas.vue",
+        "src/utils/photoDrag.ts"
+      ],
+      "created_at": "2026-12-14T15:00:00+08:00",
+      "updated_at": "2026-12-14T15:09:00+08:00"
+    },
+    {
+      "id": "FEAT-276",
+      "name": "工作台拼图呈效可直接拖动底部胶片条照片替换某一格（含「加边框套拼图」嵌套链）",
+      "module": "src/views/AiWorkbench.vue、src/components/workshop/ai/{WorkbenchCollageDrop.vue,WorkbenchCompare.vue,WorkbenchFilmstrip.vue}、src/utils/{photoDrag.ts,collageDrop.ts}",
+      "status": "done",
+      "purpose": "用户 m01163「工作台也应该支持底下的图片拖动」；澄清 m01186：「把照片拖到拼图对应位置来切换拼图内部子图」——即工作台中间显示拼图成品时，能从底部胶片条把照片拖到某一格替换该格子图，其它格不动、上游效果保留。",
+      "implementation": {
+        "投放层 WorkbenchCollageDrop.vue（新）": "透明的格子投放层：按拼图版式宽高比复刻成品图 contain 后的实际矩形（ResizeObserver 量自身尺寸 + aspect 算留白），再把每个格子按归一化矩形百分比摆进去；dragover 高亮该格、drop 抛 { cellIndex, path, trayIndex }。作为插槽内容放进 WorkbenchCompare 的 .wbc-box 内，天然继承缩放/平移变换。",
+        "WorkbenchCompare.vue": "在 .wbc-box 内新增具名插槽 <slot name=\"overlay\" />（在图片之后，绘制在上层），供上层塞入覆盖层；不传则无影响。",
+        "WorkbenchFilmstrip.vue": "新增 prop draggableCells；为 true 时缩略图 draggable=\"true\" 且 dragstart 写入「路径口径」drag data（setDraggedPhotoPath），cursor grab/grabbing，title 提示可拖到拼图格子。",
+        "photoDrag.ts": "新增第二种拖拽约定 PHOTO_PATH_MIME（application/x-lumaparch-photo-path）+ setDraggedPhotoPath/isDraggingPhotoPath/readDraggedPhotoPath（传照片绝对路径，与托盘下标 MIME 分开）。",
+        "几何换算 collageDrop.ts（新）": "纯函数 collageDropGeometry(collageDoc, frameDoc|null, photoAspect)：纯拼图时格子=拼图元素矩形、aspect=拼图比；边框套拼图时 aspect=边框比（ratio='photo' 跟随拼图），把拼图整幅按图片窗口的 fit（cover/contain，缺省 contain）塞进窗口并居中，再把每个格子换算进边框画布坐标。抽成纯函数便于单测（src/utils/collageDrop.test.ts，5 例）。",
+        "AiWorkbench.vue 接线": "collageStep（链里第一个启用拼图步）；collageDropActive = engine==='chain' 且有拼图步 + composeChain + viewMode==='loupe'（纯拼图与边框套拼图都支持）；collageDropLayout = collageDropGeometry(拼图 doc, 边框 doc|null, 当前照片比)，空版式用 buildCollageDoc(templateForCount(4)) / defaultFrameDoc() 兜底几何；onCollageCellDrop：把拖入照片映射到 photoTableForCollage() 下标（不在托盘则 push 进 ui.tray），只改该格元素 srcIndex，wb.syncOpParams('collage',{layout}) 写回触发即时预览，必要时自动打开 previewOn。胶片条传 :draggable-cells='collageDropActive'。cmp-hint 增「把底部照片拖到拼图格子里替换」文案。"
+      },
+      "highlights": [
+        "只改被拖入的那一格 srcIndex，其它格与拼图模板原样保留；出片口径（拼图素材表）与预览完全一致",
+        "投放层放在 .wbc-box 内继承缩放/平移，放大时格子仍贴住图片；用 contain 复刻留白，格子不会偏移",
+        "照片来源只认胶片条（工作集），路径口径 MIME 与托盘下标 MIME 分离，互不干扰",
+        "「加边框套拼图」也支持：成品画布是边框比，拼图按图片窗口的 fit 塞进去后再把格子换算进边框坐标（collageDropGeometry 纯函数覆盖 contain/cover/ratio=photo 三情形，5 例单测）",
+        "照片不在拼图素材表时按用户确认自动补进托盘（ui.tray）"
+      ],
+      "tests": [
+        "vue-tsc --noEmit：exit 0",
+        "vite build：exit 0（6.96s，含 AiWorkbench 产物）",
+        "node --experimental-strip-types --test frameLayout/collageLayout/workbenchPlan/workbenchChainOps：69 passed 0 failed",
+        "node --experimental-strip-types --test collageDrop：5 passed 0 failed（纯拼图 / contain / cover / ratio=photo / 16:9 塞进 1:1）"
+      ],
+      "keywords": [
+        "工作台",
+        "拼图",
+        "拖拽",
+        "胶片条",
+        "格子投放",
+        "WorkbenchCollageDrop",
+        "PHOTO_PATH_MIME",
+        "photoTableForCollage",
+        "collageDropActive",
+        "onCollageCellDrop",
+        "collageDropGeometry",
+        "边框套拼图"
+      ],
+      "related_files": [
+        "src/components/workshop/ai/WorkbenchCollageDrop.vue",
+        "src/views/AiWorkbench.vue",
+        "src/components/workshop/ai/WorkbenchCompare.vue",
+        "src/components/workshop/ai/WorkbenchFilmstrip.vue",
+        "src/utils/photoDrag.ts",
+        "src/utils/collageDrop.ts",
+        "src/utils/collageDrop.test.ts"
+      ],
+      "created_at": "2026-12-14T15:20:00+08:00",
+      "updated_at": "2026-12-14T15:30:00+08:00"
+    },
+    {
+      "id": "FEAT-277",
+      "name": "拼图/加边框渲染加速：素材并行解码 + 预览画布直接压到预览口径（多线程，非 GPU）",
+      "module": "python/ai_studio/frame_render.py（_decode_pool/render_mixed/_compose/_capped_size）、渲染上下文 renderopts.py（preview_max_edge）、ops_local.py（op_frame/op_collage）、preview.py（传入 preview_max_edge）",
+      "status": "done",
+      "purpose": "用户：「拼图的速度稍微偏慢，拼图和边框这两个功能可以加速吗，多线程并行 GPU 这方面」。目标是降低加边框/拼图的渲染耗时，优先交互预览，其次出片。",
+      "implementation": {
+        "bottleneck": "拼图每帧要解码工作集里每一张原图；24MP JPEG 单张解码 60~150ms，串行 8 张即 0.5~1.2s，是偏慢主因（合成本身只占小头）。加边框只解码当前图，慢在把画布按 3000 重画后再缩到 1280。",
+        "changes": [
+          "frame_render 新增模块级单例 ThreadPoolExecutor（_decode_pool，max_workers=min(8,cpu)）：Pillow 解码在 C 层释放 GIL，线程并行近线性；单例池避免批量出片时 P×P 线程相乘",
+          "render_mixed 其余素材 _decode_pool().map 并行解码（>=3 张时并行），并按成品画布长边 im.draft 降采样（仅预览口径；出片不 draft 以保质量）",
+          "新增 _capped_size：max_long_edge>0 时把版式画布长边压到上限（等比、版式/字号皆比例不变），预览直接按 1280 合成不再 3000² 后缩",
+          "RunContext 新增 preview_max_edge（0=出片全尺寸）；preview.render 传 edge；op_frame/op_collage 透传给 render_on/render_mixed",
+          "出片路径 preview_max_edge=0：保持原分辨率、原画布（质量逐字不变），但仍享并行解码"
+        ],
+        "measured": "24MP×8 合成（随机噪声最坏解码）：op_collage 4宫格 2104ms→预览 380ms（5.5×）/出片 1126ms（1.9×）；3x3 2721ms→533ms（5.1×）/1658ms；op_frame 183ms→预览 54ms（3.4×）。端到端 preview.render：frame 1280x853 261ms、collage 1280x1280 450ms、collage+frame 522ms。"
+      },
+      "highlights": [
+        "多线程（CPU）是这类的正确杠杆：拼图/边框是 JPEG 解码 + 像素合成，GPU 需自定义核 + 显存拷贝，收益低、复杂度高；真正重模型的 GPU/DML 加速已在别处",
+        "批量出片本身已有照片级并行（workflows/batch + parallel.map_photos）；本次补的是「单次拼图内部」的素材解码并行，两者互补",
+        "预览只影响交互帧，出片画质零回归（draft 仅用于预览）"
+      ],
+      "tests": [
+        "python/tests/test_frame_render.py（27 条，含子 IFD 回归）",
+        "collage/preview/srccache 相关 74 条全过"
+      ],
+      "keywords": [
+        "拼图",
+        "加边框",
+        "性能",
+        "加速",
+        "多线程",
+        "并行",
+        "ThreadPoolExecutor",
+        "JPEG解码",
+        "draft",
+        "预览",
+        "preview_max_edge",
+        "GPU"
+      ],
+      "related_files": [
+        "python/ai_studio/frame_render.py",
+        "python/ai_studio/renderopts.py",
+        "python/ai_studio/ops_local.py",
+        "python/ai_studio/preview.py"
+      ],
+      "created_at": "2026-12-14T15:48:00+08:00",
+      "updated_at": "2026-12-14T15:48:00+08:00"
+    },
+    {
+      "id": "FEAT-278",
+      "name": "切图（并入拼图）：拼图工具内切换「拼图 / 切图」，切图复用同一套模板、画幅、间距、圆角，把一张原图按格子切开",
+      "module": "python/ai_studio/workflows/split.py（重写为按版式裁剪）、src/components/workshop/CollageTool.vue、src/components/workshop/FrameCanvas.vue（切片窗口）、src/utils/frameLayout.ts（FrameElement.slice）、src/composables/useToolJob.ts（tool 支持动态取值）、python/ai_studio/op_catalog.json、python/tests/test_split.py",
+      "status": "done",
+      "purpose": "用户先提「在拼图基础上加切图」，后改为（m02003/m04052）「切片和拼图共用，切片在拼图功能内部切换，复用拼图的工具，包括圆角、间隙」；并去掉拼图页「把照片放进托盘」按钮。即：切图不再是独立单步工具，而是拼图工具内的一个模式。",
+      "implementation": {
+        "backend": "workflows/split.py 重写：接收 options.layout（拼图工具生成的版式 JSON）→ frame_render.parse_layout → 取 photo 元素 → 每张 read_image → canvas_size + _fit_cover 把整图 cover 到画布 → 按 _box 逐格 crop → _rounded 套圆角（圆角外露底色，radius 为短边比例口径）→ save_image(f\"{stem}_切图_01.jpg\", quality=94)；保留多张支持（每张各切一遍），主用单张；返回 meta{mode:\"split\",per_photo,count}。缺 layout 时按 parse_layout 既有口径回落默认版式。",
+        "registration": "op_catalog.json 移除独立 split 工具（group creative 只剩 frame/collage，collage 的 desc 补「切图模式」）；workflows/__init__.py 保留 REGISTRY[\"split\"]=split.run（供拼图工具内部切图模式按作业名调用；catalog↔REGISTRY 约束是正向的）；Workshop.vue 移除 split 组件映射与 pickProps 判断；ToolIcon.vue 移除 split 字形；删除 SplitTool.vue。",
+        "frontend": "CollageTool.vue 顶部加「拼图 / 切图」分段器（mode 持久化进 pm-collage-v1）；切图预览复用 FrameCanvas：同一张照片按画布 cover 后按格反向平移，每格标记 slice → overflow hidden + border-radius（FrameCanvas.sliceImgStyle / frameLayout FrameElement.slice，与 split.py 同一套几何）；侧栏切图模式显示模板/画幅/间距/圆角/底色 + 「切哪一张」托盘缩略图（默认第 1 张，托盘点选同步 splitSel）；useToolJob 的 tool 改为函数，paths/options 随模式切到 split/collage；删除「把照片放进托盘」按钮。",
+        "tests": "test_split.py 重写为版式口径 5 例：registered / 3×3 出九张 200×200 / 圆角处露底色 / 批量两张各切 / 缺 layout 回落默认；与 test_catalog_registry 合计 9/9。"
+      },
+      "highlights": [
+        "切图不再是独立工具，而是拼图工具内的模式：模板/画幅/间距/圆角/底色与拼图完全共用",
+        "预览（FrameCanvas 切片窗口）与出片（split.py）同一套格子几何，避免「预览对齐、出片错位」",
+        "拼图页「把照片放进托盘」按钮已删除（用户要求）",
+        "切图出片是 N 张独立 JPG（九宫格发圈），仍本机 Pillow、原图不覆盖"
+      ],
+      "tests": [
+        "python：9/9（5 split + 4 catalog）",
+        "前端：vue-tsc --noEmit 0 error；vite build 成功；toolCatalog.test.ts 20/20"
+      ],
+      "keywords": [
+        "切图",
+        "九宫格",
+        "split",
+        "拼图",
+        "并入",
+        "模式切换",
+        "圆角",
+        "间距",
+        "创意工坊",
+        "op_catalog"
+      ],
+      "related_files": [
+        "python/ai_studio/workflows/split.py",
+        "src/components/workshop/CollageTool.vue",
+        "src/components/workshop/FrameCanvas.vue",
+        "src/utils/frameLayout.ts",
+        "src/composables/useToolJob.ts",
+        "python/ai_studio/op_catalog.json",
+        "python/tests/test_split.py"
+      ],
+      "created_at": "2026-12-14T16:11:00+08:00",
+      "updated_at": "2026-12-14T16:31:00+08:00"
     }
   ],
-  "updated": "2026-12-13T23:55:00+08:00"
+  "updated": "2026-12-14T16:31:00+08:00"
 }

@@ -3,6 +3,65 @@
   "description": "编程过程 Bug 记录档案：记录遇到的 bug、原因、解决方案，供后续编程参考",
   "records": [
     {
+      "id": "BUG-2026-1214-002",
+      "date": "2026-12-14",
+      "status": "resolved",
+      "title": "灯箱「在相册中查看」跳转后查看界面不关闭：同路由导航复用组件实例，灯箱不卸载",
+      "module": "PhotoLightbox 相册跳转（BUG-2026-1214-001 修复的追加）",
+      "symptom": [
+        "点「在相册中查看」后原图查看界面仍开着（用户已在目标相册详情页内时最明显）",
+        "query 完全相同时 vue-router 直接拒绝导航，表现为点了毫无反应"
+      ],
+      "root_cause": {
+        "summary": "goToAlbum 只做了 router.push，没有关闭灯箱：push 到「同路径 + 新 query」时 AlbumDetail 组件实例被复用，内部 PhotoGrid 的灯箱状态不重置；同路径同 query 则导航被拒",
+        "detail": [
+          "用户常在相册详情页里打开灯箱再点「在相册中查看」——目标正是当前页",
+          "路由组件复用 = 不卸载 = 挂在里面的 PhotoLightbox 原样保留"
+        ]
+      },
+      "solution": {
+        "summary": "goToAlbum 先 emit(\"close\") 再 router.push（跨视图导航时旧视图卸载本来就关，同路由导航时 close 负责真正关掉）",
+        "steps": [
+          "PhotoLightbox.goToAlbum 开头 emit(\"close\")；push 失败（重复导航）也被 catch 忽略"
+        ]
+      },
+      "lessons": [
+        "路由跳转不能替代 UI 状态复位：同组件复用的导航不会卸载子组件，挂在里面的浮层必须显式关闭",
+        "「跳到当前所在页」是高频路径，导航代码要按「可能原地不动」来写"
+      ]
+    },
+    {
+      "id": "BUG-2026-1214-001",
+      "date": "2026-12-14",
+      "status": "resolved",
+      "title": "灯箱「在相册中查看」按钮点击无反应：emit openAlbum 大部分调用方未绑定",
+      "module": "PhotoLightbox 相册跳转",
+      "symptom": [
+        "灯箱工具栏点「在相册中查看」没有任何反应",
+        "部分页面（时间线/智慧搜索/回忆）又确实能跳，行为不一致"
+      ],
+      "root_cause": {
+        "summary": "组件 emit('openAlbum', albumId) 依赖父视图 @open-album 接路由，全项目 12 处调用只有 3 处绑定（SmartSearch.vue:720 / Timeline.vue:888 / Memories.vue:480）",
+        "detail": [
+          "PhotoLightbox.vue 把跳转责任交给父视图：@click=\"photo.albumId != null && emit('openAlbum', photo.albumId)\"",
+          "其余 9 处调用（相册详情、隐藏画廊、搜索结果等）没绑 @open-album，点击静默无效",
+          "emit 型跨视图协议没有编译期/运行期兜底，漏绑即静默失效"
+        ]
+      },
+      "solution": {
+        "summary": "组件内直接 router.push({path:`/album/${albumId}`, query:{focus: photo.value.path}})，删除 openAlbum emit；minimal 小窗（无 router、不显示按钮）双重守卫",
+        "steps": [
+          "PhotoLightbox.vue 新增 goToAlbum()：albumId == null 或 minimal 或无 router 直接 return",
+          "router = minimal.value ? null : useRouter()（小窗没装 router，不取避免 undefined）",
+          "按钮 @click 改调 goToAlbum；emits 类型删除 openAlbum 声明"
+        ]
+      },
+      "lessons": [
+        "跨视图协作交互（emit 由父接路由）容易漏绑且静默失效；能组件内闭环的不要外包给每个调用方",
+        "props 里没有的字段不要臆测（albumId 在 photo 对象上而非组件 props，vue-tsc 报 TS2339 才发现）"
+      ]
+    },
+    {
       "id": "BUG-2026-0801-001",
       "date": "2026-08-01",
       "status": "resolved",
@@ -8160,7 +8219,118 @@
         "「像不像」不能靠感觉，要找到同类实现的数值口径（带宽/孔径/孔距/字号）照着做",
         "重复元素（齿孔、网点、格线）应当建模成元素类型，而不是靠手摆一堆图元"
       ]
+    },
+    {
+      "id": "BUG-2026-1214-002",
+      "date": "2026-12-14",
+      "status": "resolved",
+      "title": "单步工具（加边框/拼图）素材拖不动；工作台拖照片落格变成切换当前照片且格子串图",
+      "module": "src-tauri/tauri.conf.json；src/views/AiWorkbench.vue",
+      "symptom": [
+        "加边框/拼图单步工具里，从素材托盘按住左键拖到画布完全没反应，拖不起来",
+        "工作台中间是拼图成品时，从底部胶片条拖照片到某一格：不是落格，而是把预览换成那张（当前照片被切走），并伴随别的格子串成别的照片/子格不对"
+      ],
+      "root_cause": {
+        "summary": "两处叠加：Tauri 默认 dragDropEnabled=true 吞掉 Windows(WebView2) 的 HTML5 拖拽事件；拼图素材表在托盘与工作集之间两套顺序 + 落格时改表长导致 srcIndex 漂移",
+        "detail": [
+          "Tauri v2 窗口默认 dragDropEnabled=true，Windows 下 DOM 原生 draggable 的 dragover/drop 不触发；按下拖动松手被降级成 click → 胶片条 click 切当前照片，造成「换成了其他照片」",
+          "photoTableForCollage 优先用 ui.tray，而底部胶片条是 wb.items，两套顺序；onCollageCellDrop 落格时又把新照片补进 ui.tray 改变表长，其它格的默认 srcIndex 与新表撞车 → 串图、子格错位"
+        ]
+      },
+      "evidence_log": [
+        "用户报障：「单步工具不能拖动；工作台拖动效果错误，换成了其他照片，而且子格不对」"
+      ],
+      "solution": {
+        "summary": "关掉 Tauri 的系统级拖放拦截以放行 HTML5 DnD；拼图素材表统一取当前工作集、落格不再改表长",
+        "steps": [
+          "src-tauri/tauri.conf.json 的窗口加 \"dragDropEnabled\": false（项目无 OS 文件拖入功能，无副作用；需重启桌面端生效）",
+          "photoTableForCollage() 始终返回 wb.items.map(i=>i.path)，与胶片条同源、下标稳定",
+          "onCollageCellDrop 去掉「补进 ui.tray」逻辑，仅用工作集 indexOf 映射，找不到就不动",
+          "验证：npm run build 通过（vue-tsc+vite），npm test 515 全通过"
+        ]
+      },
+      "lessons": [
+        "Tauri/WebView2 上要用 HTML5 拖放，必须先关掉窗口的 dragDropEnabled，否则 dragover/drop 根本不来（且会被降级成 click）",
+        "跨组件传「下标」时，素材表必须与 UI 列表同源且长度稳定；落格千万别改表长，否则下标漂移会串到其它格"
+      ]
+    },
+    {
+      "id": "BUG-2026-1214-003",
+      "date": "2026-12-14",
+      "status": "resolved",
+      "title": "工作台加边框：底部拍摄参数原样印出 {shutter}/{aperture}/{iso}/{focal}（真机 EXIF 读不到）",
+      "module": "python/ai_studio/frame_render.py（read_tokens / _ratio_to_float）",
+      "symptom": [
+        "工作台「加边框」（含拼图+加边框链、单图加边框）预览/出图，底部右侧印的是字面量 \"{shutter} · {aperture} · {iso}\"、\"{focal}\"，机型与日期却正常",
+        "单图模式同样如此"
+      ],
+      "root_cause": {
+        "summary": "Python read_tokens 只读 IFD0、且 _ratio_to_float 只做 float(v)，真机把曝光/光圈/ISO/焦距放 Exif 子 IFD(0x8769) 且取出来是有理数元组，于是全部漏读",
+        "detail": [
+          "Pillow 的 Image.getexif() 默认只暴露 IFD0；0x829A 曝光、0x829D 光圈、0x8827 ISO、0x920A 焦距、0x9003 原始时间、0xA434 镜头都在 Exif 子 IFD(0x8769)",
+          "_ratio_to_float 早期实现 float(v)，而真机/部分写入器给出的是 (分子,分母) 元组 → 抛错返回 None；即使夹具把参数放 IFD0 也读不出快门/光圈/焦距（旧测试只断言了 iso，掩盖了这点）",
+          "Rust 侧 read_photo_exif_one（单步工具预览用）走 exif crate 会遍历所有 IFD，所以前端单步预览是对的 —— 不一致更让人误以为「单图模式也不对」"
+        ]
+      },
+      "evidence_log": [
+        "用户截图：工作台 4 宫格+加边框 与 单图加边框，底部均显示 {shutter} · {aperture} · {iso}、{focal}"
+      ],
+      "solution": {
+        "summary": "read_tokens 合并 IFD0 与 Exif 子 IFD 取值；_ratio_to_float 兼容有理数元组",
+        "steps": [
+          "Image.open 后 `sub_ifd = dict(exif.get_ifd(0x8769) or {})`，tag() 先查 sub_ifd 再回落 exif(IFD0)",
+          "_ratio_to_float 支持 (num,den) 元组 / IFDRational / float，分母为 0 返回 None",
+          "新增回归测试 test_read_tokens_from_exif_subifd（构造带 0x8769 子 IFD 的 JPEG，断言 shutter/aperture/iso/focal/date/camera 全取到）",
+          "验证：python/tests/test_frame_render.py 27 条在 .venv-proto 与 .venv-vcr 均 OK"
+        ]
+      },
+      "lessons": [
+        "Pillow 读真机 EXIF：拍摄参数几乎都在 Exif 子 IFD(0x8769)，必须 get_ifd(0x8769) 合并；只读 IFD0 会漏快门/光圈/ISO/焦距",
+        "EXIF 有理数可能是元组(num,den) 也可能是 IFDRational，float(tuple) 会抛错——取值函数要摊平两种形态",
+        "测试夹具别把参数塞进 IFD0，否则掩盖「子 IFD 读不到」的真实 bug；要用真机结构（子 IFD）建夹具"
+      ]
+    },
+    {
+      "id": "BUG-2026-1214-004",
+      "date": "2026-12-14",
+      "status": "resolved",
+      "title": "工作台拼图/切图步渲染错：1 张照片配 4 格变「四格同一张」，切图版式也不按窗口开窗",
+      "module": "python/ai_studio/frame_render.py（_draw_photo / _compose / render_mixed）、src/components/workshop/CollageTool.vue（setFrameDraft 守卫）",
+      "symptom": [
+        "「拼图」单步工具里选「切图·无缝版式」预览正确（四格是同一张照片被切成的四块），但同一条链条进「工作台」，中间预览与出片变成「四格都是完整同一张图」（比例也被压成整照）。",
+        "用户原话：「我是用的切图，但是工作台打开不对 修复 单步工具对」。",
+        "链条里「拼图」的参数摘要显示「4图·0文字·1:1·长边2000px」，与单步工具里的选择一致，参数是存进去的。"
+      ],
+      "root_cause": {
+        "summary": "两条：① 渲染器 `_draw_photo` 对素材表里不存在的 `srcIndex` 回落成当前张，而前端画布是留底色；② 同一函数完全忽略元素的 `slice` 标记，切图版式被当成普通拼图（整图 cover 每格），前端却按「整照 cover 到画布 + 按格开窗」。",
+        "detail": [
+          "前端 `FrameCanvas` 的切图语义：`slice` 元素=先把**整张照片** cover 到整个画布，再按该格矩形裁一块；其它元素=照片单独 cover 进该格。",
+          "后端 `_draw_photo` 旧实现 `img = photos.get(idx) or photos.get(fallback)`：1 张照片（index 0）配四宫格（srcIndex 0..3）时，1/2/3 号格回落 index 0 → 四格全是同一张图；且 `slice` 键从未被读取。",
+          "证据链：用户机器 `%LOCALAPPDATA%\\com.photomanagementsys.app\\EBWebView\\Default\\Local Storage\\leveldb\\000017.log` 中 `pm-collage-v1` 为 `{\"mode\":\"split\",\"templateId\":\"g4\",...}`，链条摘要同口径；leveldb 无 `slice` 字样 → 链条里存的是不带 slice 的普通拼图文档，四格 srcIndex 0..3、素材表只 1 张。",
+          "另：`CollageTool` 的写回守卫只允许 `mode===\"collage\"` 才 `setFrameDraft`，切图版式不会进链条，工作台仍显示旧版式（进一步放大不一致）。"
+        ]
+      },
+      "evidence_log": [
+        "用户截图：工作台中间四宫格四格为同一张湖面照，底部说明条照常（说明渲染成功、只是版式错）。",
+        "leveldb `pm-collage-v1`={\"mode\":\"split\",\"templateId\":\"g4\",\"ratio\":\"1:1\",\"gap\":0.016,\"radius\":0.026,\"bg\":\"#ffffff\",\"longEdge\":2000,\"cover\":true}；`pm-split-v1`={\"rows\":2,\"cols\":2,\"crop\":true}（旧版残留）；`pm-workbench-params` 无 op:collage。",
+        "单步工具对、工作台不对 → 差异只可能在渲染入口与写回时机。"
+      ],
+      "solution": {
+        "summary": "渲染器补齐 slice 开窗语义 + 素材缺失留底色（与前端同口径）；切图版式也写回链条；补回归测试。",
+        "steps": [
+          "`_draw_photo(canvas, el, photos, fallback, limit=0)`：`el.slice` 时 `full=_fit_cover(img, canvas.width, canvas.height)`，`layer.paste(full, (-x,-y))` 实现开窗；`limit>0 and (idx<0 or idx>=limit)` 直接 return（留底色）；仅 `limit<=0` 才回落 fallback。",
+          "`_compose(..., photo_limit=0)` 透传；`render_mixed` 末尾按 `max(images.keys())+1` 算素材表长度，单图入口 `render`/`render_on` 不传、保持回落语义。",
+          "`CollageTool.vue` watcher 改 `watch([doc, splitDoc, mode])`，切图版式也 `ui.setFrameDraft(JSON.stringify(d), \"collage\")`。",
+          "新增 `python/tests/test_frame_slice.py` 三例：slice 四象限、无 slice 整图、素材缺失留白。",
+          "验证：python 12 例 OK；`npx vue-tsc --noEmit` exit 0；`npx vite build` OK。"
+        ]
+      },
+      "lessons": [
+        "「单步工具对、工作台/出片不对」优先怀疑**两套渲染器语义漂移**：前端 Canvas 预览与 Python Pillow 出片是两份实现，任何新元素字段（如 slice）必须两侧同时补，且要补「工作台链式渲染」这条路径的回归测试。",
+        "素材下标越界的兜底策略要统一：前端留底色、后端回落当前张，会让「几张照片」在不同入口呈现出完全不同的效果；越界时留空比回落更符合用户预期。",
+        "`localStorage` 能直接证明「链条里存了什么」：这次读 leveldb 的 `pm-collage-v1` 才确认是「no slice 的普通拼图 + 4 个 srcIndex」。以后再遇到「参数看着对、效果不对」，先读前端实际落盘的文档 JSON。"
+      ]
     }
   ],
-  "updated": "2026-12-13T22:40:00+08:00"
+  "updated": "2026-12-14"
 }
