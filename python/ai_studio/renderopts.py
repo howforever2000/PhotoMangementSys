@@ -110,6 +110,28 @@ class RunContext:
     缺省 1.0 = 不换算，所有既有调用（正式出片 / 单步工具）行为逐字不变。
     """
 
+    photo_table: dict | None = field(default=None, compare=False)
+    """拼图素材表（照片级，`srcIndex → 绝对路径`，创意组合「拼图」步用）。
+
+    为什么走这里而不是 `params.extra`：拼图版式里的每个格子按 `srcIndex` 取素材，
+    而素材来自**托盘 / 工作集**（一次几十条路径），塞进 string 参数会被
+    `catalog.norm_params` 静默截断 —— 与 `style_prompt` 同理，上下文是唯一能完整
+    送达的位置。当前张的处理结果永远占它在表里对应的那个 `srcIndex` 格子
+    （`op_collage` 在 `ops_local` 里按 `source_path` 反查），其余格子由
+    `frame_render.render_mixed` 按路径读原图；表里没有的格子回落当前张
+    （`_draw_photo` 的 fallback 语义）。
+    """
+
+    preview_max_edge: int = 0
+    """预览口径的「成品画布长边上限」（像素；0 = 不限，按版式 longEdge 全尺寸渲染）。
+
+    为什么需要：加边框 / 拼图会按版式 longEdge（默认 3000）重画画布，而交互预览
+    最终只要长边 1280。先在 3000² 上合成再缩到 1280，白算约 5.5 倍像素；拼图还要按
+    该尺寸解码工作集里的每一张原图。带上本值后 `frame_render` 直接把画布压到目标口径、
+    素材解码也按该上限 `draft` 降采样 —— 版式/字号都是比例，观感一致，像素与解码量骤降。
+    仅**预览同步路径**设置；正式出片恒为 0（全尺寸）。
+    """
+
     def drop_face_analysis(self) -> None:
         """几何有轻微变化（形变）：作废跨步人脸分析，但锚点仍可复用本图掩码。
 

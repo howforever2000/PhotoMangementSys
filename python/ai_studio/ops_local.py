@@ -771,7 +771,78 @@ def op_frame(
     doc = frame_render.parse_layout(params.get("layout"))
     path = str(getattr(ctx, "source_path", "") or "")
     tokens = frame_render.read_tokens(path) if path else {}
-    return frame_render.render_on(img, doc, tokens)
+    # 预览口径：成品画布直接压到预览长边（0=出片，按版式全尺寸）
+    return frame_render.render_on(
+        img, doc, tokens, max_long_edge=int(getattr(ctx, "preview_max_edge", 0) or 0)
+    )
+
+
+def _default_collage_doc() -> Dict[str, Any]:
+    """没调过版式时的拼图兜底：1:1 四宫格（当前张 + 托盘前 3 张）。
+
+    为什么不用「当成加边框」：拼图步的本质是把多张照片合到一张画布，回退成
+    单图会让用户以为拼图坏了。四宫格与前端 `collageLayout` 的默认口径一致
+    （gap 0.02 / radius 0.008 / 白底 / 3000 长边），前端打开「拼图」工具一调版式
+    就会覆盖它。缺的格子由 `frame_render._draw_photo` 回落当前张，不出黑洞。
+    """
+    elements = []
+    for i in range(4):
+        cx, cy = i % 2, i // 2
+        elements.append(
+            {
+                "id": f"cg{i}",
+                "type": "photo",
+                "x": 0.02 + cx * 0.49,
+                "y": 0.02 + cy * 0.49,
+                "w": 0.47,
+                "h": 0.47,
+                "fit": "cover",
+                "radius": 0.008,
+                "strokeWidth": 0,
+                "srcIndex": i,
+                "opacity": 1,
+            }
+        )
+    return {"version": 1, "ratio": "1:1", "bg": "#ffffff", "longEdge": 3000, "elements": elements}
+
+
+def op_collage(
+    img: Image.Image, params: Dict[str, Any], providers: Any, ctx: RunContext = EMPTY_CTX
+) -> Image.Image:
+    """拼图（FEAT-274）作为链条组件：当前张的处理结果 + 工作集其它照片合成一张。
+
+    素材表在 `ctx.photo_table`（`srcIndex → 路径`，托盘/工作集顺序即格子号）；
+    当前张占它在表里对应的格子（按 `ctx.source_path` 反查 `srcIndex`，不在表里
+    则占 0 号格），其余格子读原图 —— 语义是「处理后的这张放进拼图，别的照片
+    原样入格」，与拼图工具里「锁定当前张」的口径一致。
+
+    版式来自 `params.layout`（拼图工具里调好的文档）；留空回落四宫格兜底。
+    """
+    raw = str(params.get("layout") or "")
+    doc = frame_render.parse_layout(raw) if raw.strip() else _default_collage_doc()
+
+    table_raw = getattr(ctx, "photo_table", None) or {}
+    table: Dict[int, str] = {}
+    for k, v in table_raw.items():
+        if isinstance(v, str) and v:
+            try:
+                table[int(k)] = v
+            except (TypeError, ValueError):
+                continue
+
+    path = str(getattr(ctx, "source_path", "") or "")
+    base_index = next((idx for idx, p in sorted(table.items()) if p == path), 0)
+    photos = [(idx, p) for idx, p in sorted(table.items()) if p != path]
+    tokens = frame_render.read_tokens(path) if path else {}
+    # 预览口径：并行解码素材 + 画布压到预览长边（0=出片，全尺寸、并行解码同样生效）
+    return frame_render.render_mixed(
+        doc,
+        img,
+        base_index,
+        photos,
+        tokens,
+        max_long_edge=int(getattr(ctx, "preview_max_edge", 0) or 0),
+    )
 
 
 OPS_LOCAL = {
@@ -784,6 +855,7 @@ OPS_LOCAL = {
     "face_relight": op_face_relight,
     "local_vibrance": op_local_vibrance,
     "frame": op_frame,
+    "collage": op_collage,
 }
 
 __all__ = [
@@ -805,5 +877,6 @@ __all__ = [
     "op_face_relight",
     "op_local_vibrance",
     "op_frame",
+    "op_collage",
     "OPS_LOCAL",
 ]

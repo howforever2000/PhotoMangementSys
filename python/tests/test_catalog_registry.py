@@ -42,15 +42,23 @@ def test_registry_entries_are_callable():
 
 
 def test_collage_reuses_frame_op():
-    """拼图必须复用 frame 算子：后端不再有第二套排版实现。"""
+    """拼图必须复用 frame 渲染器：后端不再有第二套排版实现。
+
+    FEAT-276 起拼图是链条里的一等算子（`op: collage`），由 `ops_local.op_collage`
+    转调 `frame_render.render_mixed`——仍然复用同一套版式渲染，没有第二份实现。
+    """
     data = _catalog()
     by_id = {t["id"]: t for t in data["tools"]}
     assert "collage" in by_id, "缺拼图工具"
     collage = by_id["collage"]
-    assert collage["op"] == "frame", "拼图应当复用 frame 算子"
+    assert collage["op"] == "collage", "拼图链条算子应名为 collage"
     assert collage["backend"] == "local"
     assert collage["providerPolicy"] == "none", "拼图纯本机渲染，不该要求模型"
     assert collage["module"] == "ai_studio.workflows.collage"
+    # collage 算子必须落在 ops_local（转调 frame_render，而非另起一套排版）
+    ops = {o["id"]: o for o in data["ops"]}
+    assert "collage" in ops, "缺 collage 链条算子"
+    assert ops["collage"]["module"] == "ai_studio.ops_local"
 
 
 def test_collage_workflow_produces_single_output():

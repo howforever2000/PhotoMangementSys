@@ -18,6 +18,7 @@ from . import (
     recipe,
     restore,
     smart_edit,
+    split,
     style_transfer,
     upscale,
 )
@@ -45,6 +46,8 @@ REGISTRY = {
     "frame": frame.run,
     # 拼图（FEAT-264）：同一套版式渲染器的拼贴模式，只换成品名
     "collage": collage.run,
+    # 切图（FEAT-278）：一张图按网格切成多张独立成品（九宫格发圈）
+    "split": split.run,
 }
 
 __all__ = ["REGISTRY"]

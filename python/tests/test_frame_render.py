@@ -58,6 +58,40 @@ class TestTokens(unittest.TestCase):
         self.assertEqual(t.get("time"), "10:30")
         self.assertEqual(t.get("iso"), "ISO 400")
 
+    def test_read_tokens_from_exif_subifd(self):
+        """真机把曝光/光圈/ISO/焦距放在 **Exif 子 IFD（0x8769）**。
+
+        早期实现只读 IFD0 + 只做 `float(v)`，遇到子 IFD 里的有理数元组就读不到，
+        版式于是原样印出 `{shutter} · {aperture} · {iso}`（用户实测截图即此）。
+        这条钉住「子 IFD + 有理数元组」两种口径都能取到值。
+        """
+        from PIL.TiffImagePlugin import IFDRational
+
+        tmp = os.path.join(ROOT, "_frame_test_subifd.jpg")
+        im = Image.new("RGB", (32, 24), (100, 100, 100))
+        exif = Image.Exif()
+        exif[0x010F] = "HONOR"
+        exif[0x0110] = "MAA-AN10"
+        exif[0x8769] = {
+            0x829A: IFDRational(1, 250),    # ExposureTime
+            0x829D: IFDRational(18, 10),    # FNumber
+            0x8827: 800,                    # ISO
+            0x920A: IFDRational(56, 10),    # FocalLength
+            0x9003: "2026:12:04 14:42:00",  # DateTimeOriginal
+        }
+        try:
+            im.save(tmp, exif=exif)
+            t = fr.read_tokens(tmp)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        self.assertEqual(t.get("shutter"), "1/250s")
+        self.assertEqual(t.get("aperture"), "f/1.8")
+        self.assertEqual(t.get("iso"), "ISO 800")
+        self.assertEqual(t.get("focal"), "5.6mm")
+        self.assertEqual(t.get("date"), "2026-12-04")
+        self.assertEqual(t.get("camera"), "HONOR MAA-AN10")
+
 
 class TestRender(unittest.TestCase):
     def setUp(self):

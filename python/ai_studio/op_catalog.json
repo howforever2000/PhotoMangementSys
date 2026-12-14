@@ -598,6 +598,25 @@
       "requiresBefore": []
     },
     {
+      "id": "collage",
+      "label": "拼图",
+      "desc": "把当前照片按拼图版式与工作集其它照片拼成一张：当前张的处理结果放进它在托盘里对应的格子，其余格子填其它照片的原图（版式在「拼图」工具里调好；留空 = 默认四宫格）",
+      "backend": "local",
+      "stage": 89,
+      "group": "creative",
+      "module": "ai_studio.ops_local",
+      "params": {
+        "layout": {
+          "type": "string",
+          "default": "",
+          "label": "版式",
+          "maxLen": 20000
+        }
+      },
+      "requires": {},
+      "requiresBefore": []
+    },
+    {
       "id": "ocr",
       "label": "文字提取",
       "desc": "PaddleOCR det+rec 本机离线识别，仅由 ocr 工作流编排，不允许 planner / 配方直接调用",
@@ -835,12 +854,12 @@
     {
       "id": "collage",
       "label": "拼图",
-      "desc": "把多张照片拼成一张：常用模板（两格 / 三格 / 四宫格 / 五格 / 六宫格 / 九宫格）、可调间距与圆角，本机 Pillow 渲染",
+      "desc": "把多张照片拼成一张：常用模板（两格 / 三格 / 四宫格 / 五格 / 六宫格 / 九宫格）、可调间距与圆角；切图模式把一张照片按同一套模板切成多张（九宫格发圈），本机 Pillow 渲染",
       "icon": "collage",
       "runtime": "python",
       "backend": "local",
       "module": "ai_studio.workflows.collage",
-      "op": "frame",
+      "op": "collage",
       "costModel": "local-free",
       "surface": "single",
       "group": "creative",

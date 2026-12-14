@@ -33,6 +33,8 @@
 from __future__ import annotations
 
 import base64
+import hashlib
+import json
 import os
 import time
 from dataclasses import replace
@@ -89,7 +91,7 @@ FACE_GATE_MARGIN = 1.25
 # 目前只有「加边框」（FEAT-260）：它按自己的 longEdge 重画整个画布（默认 3000），
 # 即使输入已经缩到 640，输出也会跳回 1200/3000 —— 不补一次缩放，预览就偏离 maxEdge 口径
 # （前端拿到 3000px 的 data URL，拖滑杆一发就是几 MB）。
-RESIZE_OPS = frozenset({"frame"})
+RESIZE_OPS = frozenset({"frame", "collage"})
 
 
 def _requires_full_res(plan: Dict[str, Any], max_edge: int) -> bool:
@@ -293,6 +295,7 @@ def render(
     max_edge: int | None = None,
     want_path: bool = False,
     want_lut: bool = False,
+    photo_table: Dict[int, str] | None = None,
 ) -> Dict[str, Any]:
     """同步预览主入口：返回 `{image,width,height,ms,dropped,warnings}`。
 
@@ -347,7 +350,13 @@ def render(
     use_disk = _DISK_CACHE and not want_lut
     ckey = None
     if want_path or use_disk:
-        ckey = previewcache.cache_key(src_path, recipe_id, ready_plan, edge, JPEG_QUALITY)
+        # 拼图素材表进缓存指纹：托盘换了照片，同一张图 + 同一计划也不能复用旧缓存。
+        table_fingerprint = ""
+        if photo_table:
+            table_fingerprint = hashlib.sha1(
+                json.dumps(sorted(photo_table.items()), ensure_ascii=False, default=str).encode("utf-8")
+            ).hexdigest()[:16]
+        ckey = previewcache.cache_key(src_path, recipe_id, ready_plan, edge, JPEG_QUALITY, extra=table_fingerprint)
     if ckey:
         hit = previewcache.lookup(ckey)
         if hit is not None:
@@ -438,7 +447,15 @@ def render(
     ctx = RunContext(res_scale=res_scale) if res_scale != 1.0 else RunContext()
     # 预览也要带原图路径：链条里的「加边框」靠它读 EXIF，否则预览里是空文字、
     # 出片却是真参数（两套结果）。source_path 不参与渲染参数夹取。
-    ctx = replace(ctx, source_path=src_path)
+    # photo_table（FEAT-274）：拼图步的托盘素材表，预览与出片同一份口径。
+    # preview_max_edge：让「加边框/拼图」把成品画布直接压到预览口径（1280），
+    # 不再 3000² 合成后再缩、也不再按 3000 解码整张工作集原图（拼图提速关键）。
+    ctx = replace(
+        ctx,
+        source_path=src_path,
+        photo_table=photo_table or None,
+        preview_max_edge=edge if edge and edge > 0 else 0,
+    )
     out = pipeline.execute_plan(exec_src, ready_plan, None, on_step=events.append, ctx=ctx, log_tag=None)
     warnings = warnings + _step_warnings(events)
 

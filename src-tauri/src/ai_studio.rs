@@ -430,16 +430,28 @@ pub async fn ai_preview(
     plan: Option<serde_json::Value>,
     max_edge: Option<u32>,
     want_lut: Option<bool>,
+    photo_table: Option<Vec<String>>,
     app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     let t = log_call!(
         "ai_preview",
         &format!(
-            "path={path} recipe={recipe_id:?} plan={} maxEdge={max_edge:?} lut={want_lut:?}",
-            plan.is_some()
+            "path={path} recipe={recipe_id:?} plan={} maxEdge={max_edge:?} lut={want_lut:?} photos={}",
+            plan.is_some(),
+            photo_table.as_ref().map(|p| p.len()).unwrap_or(0)
         )
     );
-    let r = preview_inner(path, recipe_id, params_override, plan, max_edge, want_lut, app).await;
+    let r = preview_inner(
+        path,
+        recipe_id,
+        params_override,
+        plan,
+        max_edge,
+        want_lut,
+        photo_table,
+        app,
+    )
+    .await;
     match &r {
         Ok(v) => {
             let w = v.get("width").and_then(|x| x.as_u64()).unwrap_or(0);
@@ -458,6 +470,7 @@ async fn preview_inner(
     plan: Option<serde_json::Value>,
     max_edge: Option<u32>,
     want_lut: Option<bool>,
+    photo_table: Option<Vec<String>>,
     app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     if path.trim().is_empty() {
@@ -472,6 +485,7 @@ async fn preview_inner(
         "plan": plan,
         "maxEdge": max_edge,
         "wantLut": want_lut,
+        "photoTable": photo_table,
     });
 
     let base = ai_service::ensure_ready(&app).await?;

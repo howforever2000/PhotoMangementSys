@@ -78,6 +78,10 @@ async def preview_image(req: PreviewRequest) -> dict:
     业务编排全在 `preview.render`，本路由只做装配与 400 错误翻译。
     """
     try:
+        # 拼图素材表（FEAT-274）：列表 → {下标: 路径}（托盘顺序即格子号）。
+        photo_table = None
+        if req.photoTable:
+            photo_table = {i: p for i, p in enumerate(req.photoTable) if isinstance(p, str) and p} or None
         return await run_in_threadpool(
             preview_service.render,
             req.path,
@@ -87,6 +91,7 @@ async def preview_image(req: PreviewRequest) -> dict:
             req.maxEdge,
             False,  # want_path：LUT/预览默认不落盘，保持 data URL 口径
             bool(req.wantLut),
+            photo_table,
         )
     except preview_service.PreviewError as e:
         raise HTTPException(status_code=400, detail=str(e)) from None

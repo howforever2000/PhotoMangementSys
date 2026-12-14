@@ -158,6 +158,14 @@ def run(req, progress, cancel) -> dict:
     # 作业级渲染参数（文生图采样步数）：创意组合里也可能有云端步，所以 A 模式同样接。
     ctx = RunContext(clamp_render_steps(opts.get("steps", opts.get("renderSteps", 1))))
 
+    # 拼图素材表（FEAT-274）：托盘/工作集顺序即格子号（srcIndex → 路径）。
+    # 列表形式与前端契约一致（下标即 srcIndex）；非列表或缺席 = 没有素材表，
+    # 拼图步兜底四宫格。放在 ctx 而不是 plan/参数：几十条路径会撞参数截断。
+    photo_raw = opts.get("photoTable")
+    photo_table: Dict[int, str] | None = None
+    if isinstance(photo_raw, list) and photo_raw:
+        photo_table = {i: p for i, p in enumerate(photo_raw) if isinstance(p, str) and p} or None
+
     # 并行完成后按序收：steps_all / verifications 必须与 paths 对齐
     steps_by_photo: Dict[int, List[Dict[str, Any]]] = {}
     verify_by_photo: Dict[int, Dict[str, Any]] = {}
@@ -197,9 +205,11 @@ def run(req, progress, cancel) -> dict:
         # 每步组件日志的照片标签：并行下多张的 step 行会交错，靠这张标签分得清谁是谁
         photo_tag = f"photo={index + 1}/{total}:{stem_of(path)}"
         # 照片级 ctx：带上本张路径（「加边框」组件要用它读 EXIF 印拍摄参数），
-        # 不与其它照片共享（照片级并行下 path 必须逐张独立）。
+        # 不与其它照片共享（照片级并行下 path 必须逐张独立）；拼图素材表同批
+        # 下传（表本身作业级，但 op_collage 按 source_path 反查当前张的格子）。
         result = run_plan(img, plan, req.providers, cancel, trace, emit, base_pct, span,
-                          replace(ctx, source_path=path), log_tag=photo_tag)
+                          replace(ctx, source_path=path, photo_table=photo_table),
+                          log_tag=photo_tag)
         steps_by_photo[index] = trace.snapshot()
 
         # 本地零模型 critic：默认开（Q4）；不调用任何外部模型

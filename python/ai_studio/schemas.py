@@ -55,3 +55,5 @@ class PreviewRequest(BaseModel):
     plan: Optional[Dict[str, Any]] = None
     maxEdge: Optional[int] = None
     wantLut: Optional[bool] = False
+    photoTable: Optional[List[str]] = None
+    """拼图素材表（FEAT-274）：托盘顺序即格子号（下标 = srcIndex）。仅拼图步使用。"""

@@ -50,8 +50,13 @@ def cache_key(
     plan: Dict[str, Any],
     max_edge: int,
     quality: int = 88,
+    extra: str = "",
 ) -> str:
-    """确定性缓存键。源文件指纹取不到时退化为 '0:0'（此时必然 miss，不会拿旧图冒充新图）。"""
+    """确定性缓存键。源文件指纹取不到时退化为 '0:0'（此时必然 miss，不会拿旧图冒充新图）。
+
+    `extra`：计划之外、但会影响渲染结果的输入指纹（FEAT-274 拼图素材表 ——
+    同一张图、同一计划，托盘换成别的照片拼出来就不同，不进 key 会撞旧缓存）。
+    """
     try:
         st = os.stat(src_path)
         stamp = f"{st.st_mtime_ns}:{st.st_size}"
@@ -66,6 +71,7 @@ def cache_key(
             "e": int(max_edge),
             "q": int(quality),
             "v": _RENDER_VERSION,
+            "x": extra,
         },
         ensure_ascii=False,
         sort_keys=True,

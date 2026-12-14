@@ -26,10 +26,31 @@ from __future__ import annotations
 
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from typing import Any, Dict, List, Optional, Tuple
 
 from PIL import Image, ImageChops, ImageDraw, ImageFont
+
+# ---------------------------------------------------------------- 素材解码
+#
+# 拼图每帧要把「工作集里每一张」原图解码进来。24MP 级 JPEG 单张解码 60~150ms，
+# 串行 8 张就 0.5~1.2s（实测），是拼图偏慢的主因 —— 而合成本身只占小头。
+# 解码在 Pillow 的 C 层完成、会释放 GIL，故**进程内线程并行**几乎线性加速
+# （实测 8×24MP：串行 ~1.0s → 4 线程 ~0.29s → 8 线程 ~0.15s）。
+# 用**模块级单例池**：批量出片时照片级并行已在跑，若每次拼图再各自新建池，
+# 线程数会相乘（P×P）而过载；共享一个池则总数恒定。
+_DECODE_POOL: Optional[ThreadPoolExecutor] = None
+
+
+def _decode_pool() -> ThreadPoolExecutor:
+    global _DECODE_POOL
+    if _DECODE_POOL is None:
+        _DECODE_POOL = ThreadPoolExecutor(
+            max_workers=max(2, min(8, os.cpu_count() or 4)),
+            thread_name_prefix="frame-dec",
+        )
+    return _DECODE_POOL
 
 # 字体族：与前端预览用同一批系统字体（Windows 自带，不打进包）
 _FONTS = {
@@ -219,10 +240,23 @@ def _fmt_aperture(v: float) -> str:
 
 
 def _ratio_to_float(v: Any) -> Optional[float]:
-    """EXIF 里的有理数 / IFDRational → float。"""
+    """EXIF 里的有理数 → float。
+
+    真机（手机/相机）的曝光时间、光圈、焦距是**有理数**，Pillow 取出来可能是
+    `IFDRational`、`float`，也可能是 `(分子, 分母)` 元组（不同写入器/版本而异）。
+    早期实现只做 `float(v)`，遇到元组直接抛错 → 快门/光圈/焦距永远读不到，
+    版式里就原样印出 `{shutter} · {aperture} · {iso}`。这里把三种形态都摊平。
+    """
     try:
         if v is None:
             return None
+        if isinstance(v, (tuple, list)) and len(v) == 2:
+            num = float(v[0])
+            den = float(v[1])
+            if den == 0:
+                return None
+            val = num / den
+            return val if val > 0 else None
         num = float(v)
         return num if num > 0 else None
     except Exception:
@@ -236,10 +270,25 @@ def read_tokens(path: str) -> Dict[str, str]:
     try:
         with Image.open(path) as im:
             exif = im.getexif()
+            # 真机把曝光/光圈/ISO/焦距/原始时间/镜头放在 **Exif 子 IFD（0x8769）** 里，
+            # `getexif()` 默认只暴露 IFD0（机型/日期时间等），不读子 IFD 就会漏掉
+            # 全部拍摄参数 → 版式里印出字面量 `{shutter}`。这里把子 IFD 也合进来，
+            # 两种来源都查（夹具/部分写入器会把它们放进 IFD0）。
+            try:
+                sub_ifd: Dict[int, Any] = dict(exif.get_ifd(0x8769) or {})
+            except Exception:
+                sub_ifd = {}
     except Exception:
         return tokens
 
     def tag(_id: int) -> Any:
+        # 子 IFD 优先（真机口径），再回落 IFD0
+        try:
+            v = sub_ifd.get(_id)
+            if v is not None:
+                return v
+        except Exception:
+            pass
         try:
             return exif.get(_id)
         except Exception:
@@ -323,19 +372,39 @@ def _color(value: Any, alpha: float) -> Tuple[int, int, int, int]:
 
 
 def _draw_photo(
-    canvas: Image.Image, el: Dict[str, Any], photos: Dict[int, Image.Image], fallback: int
+    canvas: Image.Image,
+    el: Dict[str, Any],
+    photos: Dict[int, Image.Image],
+    fallback: int,
+    limit: int = 0,
 ) -> None:
     box = _box(el, canvas.width, canvas.height)
     x, y, bw, bh = box
     idx = int(el.get("srcIndex") or 0)
-    img = photos.get(idx) or photos.get(fallback)
+    # `limit` = 拼图素材表的张数（只在 `render_mixed` 传）：格子的 `srcIndex` 超出
+    # 素材表时**留底色**，不回落当前张 —— 与前端画布「空着的格子留底色」同口径。
+    # 早期不限界，1 张照片配四宫格会在工作台/出片里变成「同一张图重复 4 格」
+    # （用户口径：单步工具对、工作台不对）。单图入口（render/render_on）不传，
+    # 仍按 fallback 回落，避免把一个格子的 srcIndex 误判成「没素材」而开天窗。
+    if limit > 0 and (idx < 0 or idx >= limit):
+        return
+    img = photos.get(idx)
+    if img is None and limit <= 0:
+        img = photos.get(fallback)
     if img is None:
         return
     layer = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
-    fitted = _fit_cover(img, bw, bh) if el.get("fit") == "cover" else _fit_contain(img, bw, bh)
-    if el.get("fit") == "cover":
-        layer.paste(fitted, (0, 0))
+    if el.get("slice"):
+        # 切图（FEAT-278）：本格是「整张照片按画布 cover 后的一个窗口」——与前端
+        # FrameCanvas 同口径：先把照片 cover 到**整幅画布**，再按本格矩形裁出那一块
+        # （负偏移贴进本格层，Pillow 自动裁掉越界部分）。早期实现忽略 `slice`，
+        # 工作台预览就会把同一张图重复铺 N 格（用户口径：单步工具对、工作台不对）。
+        full = _fit_cover(img, canvas.width, canvas.height).convert("RGBA")
+        layer.paste(full, (-x, -y))
+    elif el.get("fit") == "cover":
+        layer.paste(_fit_cover(img, bw, bh), (0, 0))
     else:
+        fitted = _fit_contain(img, bw, bh)
         layer.paste(fitted, ((bw - fitted.width) // 2, (bh - fitted.height) // 2))
 
     # 圆角：按**短边**比例算半径（与前端 CSS 的 border-radius 同语义）
@@ -503,16 +572,31 @@ def _draw_holes(canvas: Image.Image, el: Dict[str, Any]) -> None:
 
 # ---------------------------------------------------------------- 入口
 
+def _capped_size(doc: Dict[str, Any], photo_aspect: float, max_long_edge: int) -> Tuple[int, int]:
+    """版式画布像素尺寸；`max_long_edge>0` 时把长边压到该上限（等比，版式不变）。
+
+    预览口径用它把「3000 长边」的成品直接算成 1280，省掉先合成后缩小；
+    出片（max_long_edge=0）完全不变。
+    """
+    w, h = canvas_size(doc, photo_aspect)
+    if max_long_edge and max_long_edge > 0 and max(w, h) > max_long_edge:
+        s = max_long_edge / float(max(w, h))
+        w, h = max(1, int(round(w * s))), max(1, int(round(h * s)))
+    return w, h
+
+
 def _compose(
     doc: Dict[str, Any],
     images: Dict[int, Image.Image],
     tokens: Dict[int, Dict[str, str]],
     fallback: int,
+    max_long_edge: int = 0,
+    photo_limit: int = 0,
 ) -> Image.Image:
     """核心：按布局在已解码的图片上绘制（路径/EXIF 已在调用方处理）。"""
     first = images.get(fallback) or (next(iter(images.values())) if images else None)
     photo_aspect = (first.width / first.height) if first and first.height else 1.5
-    w, h = canvas_size(doc, photo_aspect)
+    w, h = _capped_size(doc, photo_aspect, max_long_edge)
 
     canvas = Image.new("RGBA", (w, h), _color(doc.get("bg") or "#ffffff", 1.0))
     elements = [e for e in (doc.get("elements") or []) if isinstance(e, dict)]
@@ -526,7 +610,7 @@ def _compose(
         if _num(el.get("opacity"), 1.0) <= 0:
             continue
         if kind == "photo":
-            _draw_photo(canvas, el, images, fallback)
+            _draw_photo(canvas, el, images, fallback, photo_limit)
         elif kind == "text":
             _draw_text(canvas, el, main_tokens)
         elif kind == "rect":
@@ -543,6 +627,7 @@ def render(
     doc: Dict[str, Any],
     photos: List[Tuple[int, str]],
     extra_tokens: Optional[Dict[str, Dict[str, str]]] = None,
+    max_long_edge: int = 0,
 ) -> Image.Image:
     """按布局把若干张照片（按路径）画成一张成品（RGB）。
 
@@ -565,13 +650,14 @@ def render(
         tokens[idx] = t
 
     fallback = photos[0][0] if photos else 0
-    return _compose(doc, images, tokens, fallback)
+    return _compose(doc, images, tokens, fallback, max_long_edge=max_long_edge)
 
 
 def render_on(
     image: Image.Image,
     doc: Dict[str, Any],
     tokens: Optional[Dict[str, str]] = None,
+    max_long_edge: int = 0,
 ) -> Image.Image:
     """把版式套到**内存里的一张图**上（创意组合/链条用：照片已经由上一步产出）。
 
@@ -579,4 +665,74 @@ def render_on(
     而版式里的 photo 元素只应引用这张当前图。占位符需要 EXIF 时由调用方传入
     （`ctx.source_path` 读出来的那份）—— 本函数不读盘。
     """
-    return _compose(doc, {0: image.convert("RGB")}, {0: dict(tokens or {})}, 0)
+    return _compose(
+        doc, {0: image.convert("RGB")}, {0: dict(tokens or {})}, 0, max_long_edge=max_long_edge
+    )
+
+
+def render_mixed(
+    doc: Dict[str, Any],
+    base_image: Image.Image,
+    base_index: int,
+    photos: List[Tuple[int, str]],
+    base_tokens: Optional[Dict[str, str]] = None,
+    max_long_edge: int = 0,
+) -> Image.Image:
+    """把**内存里的一张图**与若干张盘上的照片画进同一版式（创意组合「拼图」步）。
+
+    与 `render` 的差别：当前张在链条里已经过前几步的处理（磨皮/影调后的结果），
+    不能按路径重读原图 —— 所以它作为 `base_image` 直接进版式，占 `base_index`
+    对应的格子；其余格子按路径读原图（EXIF 占位符按各自路径读）。同一 `srcIndex`
+    同时出现在两侧时内存图优先（当前张的结果压过托盘原图，语义是「处理后的它」）。
+
+    与 `render_on` 的差别：链条里现在允许一个格子集合（FEAT-274 拼图步），
+    版式里其它 `srcIndex` 的素材按路径补齐；读盘失败的格子交给 `_compose`
+    的 fallback 语义（回落当前张），不黑块。
+
+    提速（拼图主路径）：其余素材**并行解码**，并按成品画布长边 `draft` 降采样
+    （预览口径下 cap≈1280，24MP 原图无需全解），详见文件顶部 `_decode_pool` 注释。
+    `max_long_edge` 与 `_compose` 的成品画布上限同义。
+    """
+    images: Dict[int, Image.Image] = {int(base_index): base_image.convert("RGB")}
+    tokens: Dict[int, Dict[str, str]] = {int(base_index): dict(base_tokens or {})}
+
+    pa = (base_image.width / base_image.height) if base_image.height else 1.5
+    cap_w, cap_h = _capped_size(doc, pa, max_long_edge)
+    # 仅**预览**（有限长边）才按画布上限 draft 降采样解码；出片（max_long_edge=0）
+    # 保持原分辨率解码，绝不因为 draft 把一个格子降采样到不够大再被放大回去。
+    cap = max(cap_w, cap_h) if (max_long_edge and max_long_edge > 0) else 0
+
+    todo: List[Tuple[int, str]] = []
+    for idx, path in photos:
+        idx = int(idx)
+        if idx not in images:
+            todo.append((idx, path))
+
+    def _load(item: Tuple[int, str]) -> Tuple[int, Optional[Image.Image], Dict[str, str]]:
+        idx, path = item
+        try:
+            with Image.open(path) as im:
+                if cap > 0:
+                    try:
+                        im.draft("RGB", (cap, cap))  # JPEG 按 1/2、1/4、1/8 降采样解码
+                    except Exception:
+                        pass
+                rgb = im.convert("RGB")
+        except Exception:
+            return idx, None, {}
+        return idx, rgb, read_tokens(path)
+
+    if len(todo) >= 3:
+        results = list(_decode_pool().map(_load, todo))
+    else:
+        results = [_load(it) for it in todo]
+    for idx, rgb, t in results:
+        if rgb is not None and idx not in images:
+            images[idx] = rgb
+            tokens[idx] = t
+
+    fallback = int(base_index)
+    # 拼图/切图步：素材表长度 = 已解码到的最大下标 + 1（`srcIndex` 从 0 起连续给）。
+    # 超出这个范围的格子留底色，与前端画布一致；单图入口不传这个上限。
+    photo_limit = (max(images.keys()) + 1) if images else 0
+    return _compose(doc, images, tokens, fallback, max_long_edge=max_long_edge, photo_limit=photo_limit)
