@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+import { useRouter } from "vue-router";
 import type { AlbumContentRow } from "../types/content";
 import type { PhotoInfo } from "../types/photo";
 import { useAlbumStore } from "../stores/album";
@@ -18,7 +19,7 @@ import { resolvePhotoSrc } from "../utils/photoSrc";
  * - 全屏遮罩展示当前照片原图
  * - 上一张/下一张（左右方向键）、关闭（ESC）
  * - 底部元数据面板：文件名、AI 分类/人物/置信度、EXIF、影调
- * - 工具栏：评分 / 标签 / 工具（送创意工坊）/ （可选）删除 / 在相册中查看（emit openAlbum，父视图接路由）
+ * - 工具栏：评分 / 标签 / 工具（送创意工坊）/ （可选）删除 / 在相册中查看（组件内直接路由跳转）
  *
  * FEAT-D：自动扫描复用
  *   若当前照片在 photo_content_scan 中尚无记录，watch photo 变化时静默调
@@ -67,8 +68,8 @@ const emit = defineEmits<{
   (e: "archive", path: string, marked: boolean): void;
   /** FEAT-095：请求隐藏（marked=true）/ 取消隐藏（false） */
   (e: "hide", path: string, marked: boolean): void;
-  /** 请求跳到当前照片所属相册（由父视图决定路由；无 albumId 时不触发） */
-  (e: "openAlbum", albumId: number): void;
+  // FEAT-260：「在相册中查看」不再 emit openAlbum 由父视图接路由 —— 12 处调用方里只有
+  // 3 处绑过该事件，其余点击无反应（bug 本体）。改为组件内直接 router.push，一处修好处处生效。
 }>();
 
 const current = ref(props.index);
@@ -209,6 +210,9 @@ onBeforeUnmount(() => {
 /* ---- 照片详细信息（分辨率/文件大小/像素分布图，按需实时读取）---- */
 const albumStore = useAlbumStore();
 const contentStore = useContentStore();
+/** FEAT-260：「在相册中查看」由组件内直接路由跳转。
+ *  小窗（minimal）没装 router —— 按钮本身也不显示，这里不取，避免无谓的 undefined。 */
+const router = minimal.value ? null : useRouter();
 const photoInfo = ref<PhotoInfo | null>(null);
 const infoError = ref("");
 const histCanvas = ref<HTMLCanvasElement | null>(null);
@@ -435,6 +439,11 @@ const tags = ref<string[]>([]);
 const tagInput = ref("");
 /** 标签输入框（操作栏的「标签」按钮要把焦点送到这里） */
 const tagInputEl = ref<HTMLInputElement | null>(null);
+/**
+ * FEAT-260：标签输入框默认隐藏，点「标签」按钮 / 区块内「添加」才出现。
+ * 看图为主，侧栏不该常驻一个空输入框。
+ */
+const tagInputVisible = ref(false);
 
 /**
  * 信息栏各区块的折叠状态（空数组 = 全部展开）。
@@ -469,6 +478,8 @@ async function loadUserMeta(path: string) {
   rating.value = 0;
   tags.value = [];
   tagInput.value = "";
+  tagInputVisible.value = false;
+  resetPlaceEditor();
   try {
     const rows = await albumStore.getPhotoRatings([path]);
     rating.value = rows.find(([p]) => p === path)?.[1] ?? 0;
@@ -555,8 +566,84 @@ function removeTag(t: string) {
 async function openTags(): Promise<void> {
   metaCollapsed.value = false;
   closedSecs.value = closedSecs.value.filter((k) => k !== "tags");
+  // FEAT-260：输入框默认隐藏，走到这里才展开
+  tagInputVisible.value = true;
   await nextTick();
   tagInputEl.value?.focus();
+}
+
+/* ---- FEAT-260（R4）：地点点击修改，直接写入 photo_content_scan.location ---- */
+const placeEditing = ref(false);
+const placeInput = ref("");
+const placeInputEl = ref<HTMLInputElement | null>(null);
+
+/** 复位地点编辑态（切照片时调用，防止把上一张的草稿带过去） */
+function resetPlaceEditor() {
+  placeEditing.value = false;
+  placeInput.value = "";
+}
+
+function beginEditPlace() {
+  placeInput.value = meta.value?.location ?? "";
+  placeEditing.value = true;
+  nextTick(() => placeInputEl.value?.focus());
+}
+
+function cancelEditPlace() {
+  placeEditing.value = false;
+}
+
+/** 保存地点：留空 = 清除；成功后写 metaOverrides 让面板即时刷新 */
+async function savePlace(): Promise<void> {
+  if (!placeEditing.value) return;
+  placeEditing.value = false;
+  const prev = meta.value?.location ?? "";
+  const val = placeInput.value.trim();
+  if (val === prev.trim()) return; // 没改就不动库
+  const path = photo.value.path;
+  try {
+    const saved = await invoke<string | null>("set_photo_location", {
+      path,
+      location: val,
+    });
+    const cur = meta.value;
+    if (cur) metaOverrides.value[path] = { ...cur, location: saved };
+    notify.success(saved ? "地点已保存" : "地点已清除");
+  } catch (e) {
+    notify.error("保存地点失败", String(e));
+  }
+}
+
+/* ---- FEAT-260（R3）：右上角路径点击 → 文件管理器定位 ---- */
+async function revealInExplorer(): Promise<void> {
+  const p = photo.value.path;
+  try {
+    await invoke("reveal_photo_path", { path: p });
+  } catch {
+    // reveal 在部分环境不可用（路径被移动 / 平台差异）：降级为打开所在文件夹
+    try {
+      const dir = p.slice(0, Math.max(p.lastIndexOf("\\"), p.lastIndexOf("/")));
+      if (dir) await invoke("open_folder", { path: dir });
+    } catch (e2) {
+      notify.error("无法打开文件管理器", String(e2));
+    }
+  }
+}
+
+/* ---- FEAT-260（R2）：相册按钮直接路由跳转，不再依赖父视图绑定 openAlbum ---- */
+function goToAlbum(): void {
+  const albumId = photo.value.albumId;
+  if (albumId == null) return;
+  if (minimal.value || !router) return; // 小窗没装 router，按钮也不显示
+  // BUG-2026-1214-002：先关灯箱再跳转。同一相册详情页内点击时，
+  // push 到「同路径 + 新 query」会复用组件实例 —— 灯箱不卸载，
+  // 表现为「跳了但查看界面还开着」；且 query 相同时 vue-router 直接拒绝导航。
+  emit("close");
+  router
+    .push({ path: `/album/${albumId}`, query: { focus: photo.value.path } })
+    .catch(() => {
+      /* 同路由重复跳转被 vue-router 拒绝属正常，忽略 */
+    });
 }
 
 /** 删除按钮：仅向父视图发出请求，确认流程与列表更新由父视图负责 */
@@ -815,16 +902,45 @@ void initForCurrentPhoto();
             <span v-else class="lb-unknown">未记录拍摄时间</span>
           </div>
 
-          <!-- 何地 -->
+          <!-- 何地：FEAT-260 点击进入行内编辑（不再用链接打开浏览器），GPS 地图入口收成小图标 -->
           <div class="lb-place">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s7-6.3 7-11a7 7 0 10-14 0c0 4.7 7 11 7 11z" /><circle cx="12" cy="10" r="2.4" /></svg>
-            <a v-if="mapUrl" :href="mapUrl" target="_blank" rel="noreferrer" class="lb-place-link">{{ placeText }}</a>
-            <template v-else-if="placeText">{{ placeText }}</template>
-            <span v-else-if="backfilling" class="lb-unknown">正在读取 GPS…</span>
-            <span v-else class="lb-unknown">未记录地点</span>
+            <template v-if="placeEditing">
+              <input
+                ref="placeInputEl"
+                v-model="placeInput"
+                class="lb-place-input"
+                placeholder="地点（留空清除）"
+                maxlength="60"
+                aria-label="编辑地点"
+                @keydown.enter.prevent="savePlace"
+                @keydown.esc.prevent="cancelEditPlace(); placeInputEl?.blur()"
+                @blur="savePlace"
+              />
+              <button class="lb-tag-add-btn" type="button" title="保存地点（回车）" @click="placeInputEl?.blur()">保存</button>
+            </template>
+            <template v-else>
+              <button
+                v-if="placeText"
+                class="lb-place-link lb-place-editable"
+                type="button"
+                :title="`${placeText}（点击修改）`"
+                @click="beginEditPlace"
+              >{{ placeText }}</button>
+              <button
+                v-else-if="!backfilling"
+                class="lb-place-link lb-place-editable lb-place-empty"
+                type="button"
+                title="点击填写地点"
+                @click="beginEditPlace"
+              >未记录地点</button>
+              <span v-else class="lb-unknown">正在读取 GPS…</span>
+              <a v-if="mapUrl" :href="mapUrl" target="_blank" rel="noreferrer" class="lb-map-link" title="在地图中查看坐标">🗺</a>
+            </template>
           </div>
 
-          <div class="lb-path" :title="photo.path">{{ photo.path }}</div>
+          <!-- 文件路径：FEAT-260 点击 → 文件管理器定位（不再需要手动复制路径） -->
+          <div class="lb-path lb-path-clickable" title="点击在文件管理器中定位" @click="revealInExplorer">{{ photo.path }}</div>
 
           <!-- 怎么拍的：2×2 参数瓷砖 -->
           <div
@@ -888,7 +1004,11 @@ void initForCurrentPhoto();
                 </span>
               </div>
               <p v-else class="lb-tag-empty">还没有标签。标签会进到「智能搜索 → 标签搜索」里，可用来精确找图。</p>
-              <div class="lb-tag-add">
+              <!-- FEAT-260：输入框默认隐藏，点「添加标签」才出现 -->
+              <button v-if="!tagInputVisible" class="lb-tag-add-btn lb-tag-add-trigger" type="button" @click="openTags">
+                ＋ 添加标签
+              </button>
+              <div v-show="tagInputVisible" class="lb-tag-add">
                 <input
                   ref="tagInputEl"
                   v-model="tagInput"
@@ -989,10 +1109,10 @@ void initForCurrentPhoto();
           创意工坊
         </button>
         <button
-          v-if="photo?.albumId != null"
+          v-if="photo?.albumId != null && !minimal"
           class="lb-btn"
-          title="在所属相册中查看（保留当前浏览位置由父视图决定）"
-          @click="photo.albumId != null && emit('openAlbum', photo.albumId)"
+          title="在所属相册中查看（保留当前浏览位置）"
+          @click="goToAlbum"
         >
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z" /></svg>
           在相册中查看
@@ -1387,6 +1507,33 @@ void initForCurrentPhoto();
   color: #5f6879;
   word-break: break-all;
 }
+/* FEAT-260：路径点击 → 文件管理器定位 */
+.lb-path-clickable { cursor: pointer; }
+.lb-path-clickable:hover { color: #9fb6e8; text-decoration: underline; }
+/* FEAT-260：地点行内编辑 —— 按钮复用 .lb-place-link 配色，补按钮默认样式重置 */
+.lb-place-editable {
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.lb-place-empty { color: #767f92; border-bottom-color: rgba(118, 127, 146, 0.4); }
+.lb-place-empty:hover { color: #a8b3c7; }
+.lb-place-input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(106, 141, 240, 0.8);
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  font-size: 12.5px;
+  outline: none;
+}
+.lb-map-link { flex: none; font-size: 12px; text-decoration: none; opacity: 0.75; }
+.lb-map-link:hover { opacity: 1; }
 
 .lb-sec { margin-top: 22px; }
 /* 区块头是按钮（可折叠），不是标题文字：
@@ -1695,6 +1842,8 @@ void initForCurrentPhoto();
 }
 .lb-tag-add-btn:hover:not(:disabled) { background: rgba(106, 141, 240, 0.26); }
 .lb-tag-add-btn:disabled { opacity: 0.4; cursor: default; }
+/* FEAT-260：「＋添加标签」入口按钮（输入框默认隐藏，点它才展开） */
+.lb-tag-add-trigger { margin-top: 8px; padding: 4px 12px; }
 
 /* ── 8 向把手（与 ResizableDialog 同一套 class 约定）────── */
 .lb-layout .rzd-grip { position: absolute; z-index: 6; }

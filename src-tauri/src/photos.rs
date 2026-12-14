@@ -1033,3 +1033,18 @@ pub fn open_folder(path: String) -> Result<(), String> {
         .map(|_| ())
         .map_err(|e| format!("无法打开文件夹: {e}"))
 }
+
+/// 在系统文件管理器中定位单个文件（选中该文件）—— FEAT-260（灯箱路径可点）
+///
+/// 与 `open_folder`（进入目录内容）互补：文件→选中定位，目录→直接打开。
+/// 复用 devtools 的 `reveal_in_explorer`（含"路径不存在退到最近父目录"的降级）。
+#[tauri::command]
+pub fn reveal_photo_path(path: String) -> Result<(), String> {
+    let _t = log_call!("reveal_photo_path", &format!("path={path}"));
+    let r = crate::devtools::reveal_in_explorer(std::path::Path::new(&path), false);
+    match &r {
+        Ok(()) => crate::logger::log_call_end_with("reveal_photo_path", _t, "OK"),
+        Err(e) => crate::logger::log_call_end_with("reveal_photo_path", _t, &format!("ERR | {e}")),
+    }
+    r
+}

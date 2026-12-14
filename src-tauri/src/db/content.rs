@@ -1466,6 +1466,32 @@ impl Database {
         }
     }
 
+    /// FEAT-260：手动修改单张照片的地点（大图查看器行内编辑，写入 photo_content_scan.location）
+    ///
+    /// - `location` 去首尾空白后为空 = 清除地点（写 NULL，与「未记录地点」组语义一致）；
+    /// - 与 `set_photo_tags` 同一范式：按 `path + user_id` 定位，不影响其它列。
+    /// 返回实际写入的地点（None = 已清除），调用方可据此刷新界面。
+    pub fn set_photo_location(
+        &self,
+        user_id: i64,
+        path: &str,
+        location: &str,
+    ) -> Result<Option<String>, DbError> {
+        let loc = location.trim();
+        let value: Option<&str> = if loc.is_empty() { None } else { Some(loc) };
+        let n = self
+            .conn
+            .execute(
+                "UPDATE photo_content_scan SET location = ?1 WHERE path = ?2 AND user_id = ?3",
+                params![value, path, user_id],
+            )
+            .map_err(DbError::Sqlite)?;
+        if n == 0 {
+            return Err(DbError::Other(format!("未找到照片的扫描记录: {path}")));
+        }
+        Ok(value.map(str::to_string))
+    }
+
     /// 按路径查单张照片的扫描记录（FEAT-095：信息页「拍摄时间 / 地点」兜底数据源）
     pub fn get_photo_content_by_path(
         &self,

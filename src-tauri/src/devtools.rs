@@ -262,8 +262,9 @@ pub async fn dev_reveal_path(app: tauri::AppHandle, key: String) -> Result<(), S
 
 /// 在资源管理器中定位路径：文件→选中定位，目录→直接打开；
 /// 路径不存在时退到最近存在的父目录（避免只报「找不到」）。
+/// pub(crate)：除 dev_reveal_path 外，reveal_photo_path（photos.rs）也复用本实现。
 #[cfg(target_os = "windows")]
-fn reveal_in_explorer(path: &Path, is_dir: bool) -> Result<(), String> {
+pub(crate) fn reveal_in_explorer(path: &Path, is_dir: bool) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     let mut target = path.to_path_buf();
     let mut as_dir = is_dir;
@@ -289,7 +290,7 @@ fn reveal_in_explorer(path: &Path, is_dir: bool) -> Result<(), String> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn reveal_in_explorer(path: &Path, _is_dir: bool) -> Result<(), String> {
+pub(crate) fn reveal_in_explorer(path: &Path, _is_dir: bool) -> Result<(), String> {
     Err(format!(
         "仅 Windows 支持在资源管理器中定位（当前：{}）",
         path.display()

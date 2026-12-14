@@ -192,6 +192,7 @@ use photos::{
     open_folder,
     prewarm_thumbs,
     restore_photo_records,
+    reveal_photo_path,
     set_photo_rating,
 };
 use tone::commands::{scan_album_tones};
@@ -681,6 +682,7 @@ pub fn run() {
             delete_album,
             delete_albums,
             open_folder,
+            reveal_photo_path,
             set_cover,
             import_albums,
             create_folder,
@@ -784,6 +786,7 @@ pub fn run() {
             content::commands::list_photos_by_location,
             content::commands::set_photo_tags,
             content::commands::get_photo_tags,
+            content::commands::set_photo_location,
             content::commands::smart_search,
             content::commands::warmup_semantic_service,
             // FEAT-SEM：语义链路状态（分档原因，供搜索页给出准确提示与重试入口）
