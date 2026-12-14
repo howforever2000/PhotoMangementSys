@@ -43,6 +43,36 @@ _HIGHLIGHT_CEIL = 0.975
 _SIGMA_FINE = 0.004
 _SIGMA_MID = 0.020
 
+# ---------------- 自适应强度（自动调色入口用）----------------
+#
+# 「强度按本图统计自适应」的统计量是 `midband_ratio`（中频层次相对量），参考值取
+# 26 张手机实拍（12MP，含夜景 / 逆光 / 高调）比值的**中位数**（实测 p25≈0.063、
+# p50≈0.10、p75≈0.137、p90≈0.17）：比值落在中位数上的图，强度按用户给的值原样执行。
+#   factor = sqrt(_AUTO_REF / ratio)，再夹到 [_AUTO_CUT, _AUTO_BOOST]：
+#   比值减半 → ×1.41（封顶 1.35）；比值翻倍 → ×0.71（托底 0.65）。
+# 用平方根而不是线性：线性会把「比值差一倍」直接变成 2 倍强度，跨图观感差太大。
+_AUTO_REF = 0.10
+_AUTO_BOOST = 1.35
+_AUTO_CUT = 0.65
+# 归一化分母的下限：欠曝图按「参考中灰 0.35」而不是它自己的平均亮度。
+# 为什么必须有这个下限：只除以平均亮度时，暗而平的图（中频绝对量很小）会因为
+# 分母小而被判成「已经很硬」—— 实测 26 张里有 8 张平均亮度 < 0.35，其中
+# mmexport1795966833153（均亮 0.19、层次跨度只有 0.34）比值 0.118 高于中位数，
+# 会被少给层次，方向正好相反。0.35 取在调色管线「合理曝光带 [0.40, 0.50]」下限之下。
+_AUTO_LUM_FLOOR = 0.35
+
+
+def _detail_band(ls: np.ndarray) -> np.ndarray:
+    """1/4 图亮度上的细节带：细带 `L - blur(σ_f)` 与中带 `blur(σ_f) - blur(σ_m)` 的加权和。
+
+    `apply_clarity` 与 `midband_ratio` 共用这同一个定义 —— 「按本图统计自适应」的
+    统计量必须就是被增强的那条带，否则统计与效果脱节（改权重/半径时两处一起变）。
+    """
+    short = float(min(ls.shape[:2]))
+    base = blur(ls, max(1.0, _SIGMA_FINE * short))
+    mid = blur(ls, max(3.0, _SIGMA_MID * short))
+    return _FINE * (ls - base) + _MID * (base - mid)
+
 
 def apply_clarity(img_u8: np.ndarray, strength: float = 0.5,
                   protect_skin: bool = True) -> np.ndarray:
@@ -61,11 +91,7 @@ def apply_clarity(img_u8: np.ndarray, strength: float = 0.5,
 
     small = _down4(rgb)
     ls = small @ LUMA
-    short = float(min(ls.shape[:2]))
-    base = blur(ls, max(1.0, _SIGMA_FINE * short))
-    mid = blur(ls, max(3.0, _SIGMA_MID * short))
-    detail = _FINE * (ls - base) + _MID * (base - mid)
-    delta = _up4_smooth(detail, h, w)
+    delta = _up4_smooth(_detail_band(ls), h, w)
 
     wgt = smoothstep(lum, 0.06, 0.28) * (1.0 - smoothstep(lum, 0.80, 0.98))
     if protect_skin:
@@ -92,4 +118,35 @@ def apply_clarity(img_u8: np.ndarray, strength: float = 0.5,
     return np.clip(out * 255.0 + 0.5, 0, 255).astype(np.uint8)
 
 
-__all__ = ["apply_clarity"]
+def midband_ratio(img_u8: np.ndarray) -> float:
+    """本图中频层次的相对量：细节带平均绝对值 ÷ max(平均亮度, `_AUTO_LUM_FLOOR`)。
+
+    回答「这张图本身硬不硬」：比值小 = 中频层次少（发灰发平），值得多给层次；
+    比值大 = 明暗块面已经够硬，再加容易出光晕。
+    分母下限见 `_AUTO_LUM_FLOOR`：除以平均亮度是为了让这个量与曝光无关，但纯
+    相对量会把欠曝的平图误判成「已经很硬」，所以暗图统一按参考中灰归一。
+    在 1/4 图上算（与 `apply_clarity` 同一分辨率），单张 12MP 约几十毫秒。
+    """
+    rgb = img_u8.astype(np.float32) / 255.0
+    ls = _down4(rgb) @ LUMA
+    if ls.size == 0:
+        return 0.0
+    return float(np.abs(_detail_band(ls)).mean() / max(float(ls.mean()), _AUTO_LUM_FLOOR))
+
+
+def auto_strength(img_u8: np.ndarray, base: float) -> tuple[float, float]:
+    """把基准强度按本图统计折算成实际强度，返回 `(实际强度, 本图 ratio)`。
+
+    `base` 是用户给的基准强度（0~1，0 = 关闭）。实际强度 = base ×
+    sqrt(`_AUTO_REF` / ratio)，夹在 `[base×_AUTO_CUT, base×_AUTO_BOOST]` 并收进 [0,1]。
+    `base≤0` 时直接返回 `(0.0, 0.0)`：关闭路径不做任何统计，也不起任何作用。
+    """
+    b = float(np.clip(base, 0.0, 1.0))
+    if b <= 1e-3:
+        return 0.0, 0.0
+    ratio = midband_ratio(img_u8)
+    factor = float(np.clip(np.sqrt(_AUTO_REF / max(ratio, 1e-6)), _AUTO_CUT, _AUTO_BOOST))
+    return float(np.clip(b * factor, 0.0, 1.0)), ratio
+
+
+__all__ = ["apply_clarity", "auto_strength", "midband_ratio"]

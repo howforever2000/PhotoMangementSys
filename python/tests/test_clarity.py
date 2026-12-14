@@ -8,10 +8,12 @@
   5. **不新增高光截断**：`critic` 的 clipAny（>=250）不得上升。
   6. **不改色相**：按亮度比例回乘，通道比值保持（局部对比不该带偏颜色）。
   7. **已注册进清单与算子表**，且 stage 位于滤镜之后、形变之前。
+  8. **自适应强度**：平的图多给、已经够硬的图少给；欠曝图不被误判成「已经很硬」。
 """
 import os
 import sys
 import unittest
+from unittest import mock
 
 import numpy as np
 from PIL import Image
@@ -136,6 +138,80 @@ class TestRegistered(unittest.TestCase):
         self.assertGreater(catalog.stage_of("local_clarity"), catalog.stage_of("local_film"))
         self.assertLess(catalog.stage_of("local_clarity"), catalog.stage_of("face_reshape"))
         self.assertLess(catalog.stage_of("local_clarity"), catalog.stage_of("skin_smooth"))
+
+
+# ---------------- 自适应强度（自动调色入口用）----------------
+
+def _gradient_scene(level: float, amp: float = 0.0, h: int = 480, w: int = 640) -> np.ndarray:
+    """平均亮度恒为 `level` 的合成图；`amp>0` 时铺一层中频方块（周期 48px ≈ 2×σ_mid）。
+
+    同一 `level` 下 `amp` 越大中频层次越多 —— 用它把「图的硬软」和「曝光」分开测。
+    """
+    yy, xx = np.mgrid[0:h, 0:w]
+    base = (level - 0.05) + 0.10 * yy / float(h)
+    if amp:
+        checker = (((yy // 48) + (xx // 48)) % 2).astype(np.float32)
+        base = base + (checker - 0.5) * (2.0 * amp)
+    img = np.stack([base, base, base], axis=-1) * 255.0
+    return np.clip(img, 0, 255).astype(np.uint8)
+
+
+class TestAutoStrength(unittest.TestCase):
+    """`midband_ratio` / `auto_strength`：强度按本图统计自适应（给自动调色入口用）。"""
+
+    def test_flat_gets_more_than_hard(self):
+        flat, hard = _gradient_scene(0.40), _gradient_scene(0.40, amp=0.18)
+        f_final, f_ratio = clarity.auto_strength(flat, 0.35)
+        h_final, h_ratio = clarity.auto_strength(hard, 0.35)
+        self.assertLess(f_ratio, h_ratio, "平图的中频比值必须低于硬图")
+        self.assertGreater(f_final, h_final, "平图必须比硬图多给层次")
+        self.assertGreaterEqual(f_final, 0.35, "平图不该比基准值少")
+        self.assertLessEqual(h_final, 0.35, "已经够硬的图不该比基准值多")
+
+    def test_reference_ratio_keeps_base(self):
+        """比值恰在参考值上 → 强度按用户给的值原样执行。"""
+        with mock.patch.object(clarity, "midband_ratio", return_value=clarity._AUTO_REF):
+            final, _ = clarity.auto_strength(_gradient_scene(0.40), 0.35)
+        self.assertAlmostEqual(final, 0.35, places=6)
+
+    def test_factor_is_bounded(self):
+        """倍率有上下限：极端平/极端硬都只走到边界，不无限放大或归零。"""
+        img = _gradient_scene(0.40)
+        with mock.patch.object(clarity, "midband_ratio", return_value=0.0):
+            top = clarity.auto_strength(img, 0.5)[0]
+        with mock.patch.object(clarity, "midband_ratio", return_value=10.0):
+            bottom = clarity.auto_strength(img, 0.5)[0]
+        self.assertAlmostEqual(top, 0.5 * clarity._AUTO_BOOST, places=6)
+        self.assertAlmostEqual(bottom, 0.5 * clarity._AUTO_CUT, places=6)
+
+    def test_never_exceeds_full_strength(self):
+        final, _ = clarity.auto_strength(_gradient_scene(0.40), 1.0)
+        self.assertLessEqual(final, 1.0)
+
+    def test_zero_base_is_off(self):
+        img = _gradient_scene(0.40)
+        self.assertEqual(clarity.auto_strength(img, 0.0), (0.0, 0.0))
+        self.assertEqual(clarity.auto_strength(img, -0.5), (0.0, 0.0))
+        final, _ = clarity.auto_strength(img, 0.0)
+        self.assertTrue(np.array_equal(clarity.apply_clarity(img, final), img))
+
+    def test_dark_image_is_not_treated_as_hard(self):
+        """欠曝图按参考中灰归一：只除以自己的平均亮度会把它误判成「已经很硬」而少给层次。
+
+        合成一张均亮 0.15、中频量中等的图（实测 det≈0.03）：没有 `_AUTO_LUM_FLOOR`
+        时比值 ≈0.21（高于参考值 → 收），有下限时 ≈0.087（低于参考值 → 放）。
+        """
+        dark = _gradient_scene(0.15, amp=0.06)
+        final, ratio = clarity.auto_strength(dark, 0.35)
+        mean = float((dark.astype(np.float32) / 255.0).mean())
+        det = ratio * max(mean, clarity._AUTO_LUM_FLOOR)
+        self.assertGreater(det / mean, clarity._AUTO_REF, "反例口径不成立：去掉下限也不会被误判")
+        self.assertLess(ratio, clarity._AUTO_REF)
+        self.assertGreater(final, 0.35, "欠曝图必须多给层次，而不是少给")
+
+    def test_uniform_image_has_no_midband(self):
+        flat = np.full((240, 320, 3), 120, dtype=np.uint8)
+        self.assertAlmostEqual(clarity.midband_ratio(flat), 0.0, places=6)
 
 
 if __name__ == "__main__":
