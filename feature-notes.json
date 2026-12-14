@@ -11369,7 +11369,7 @@
     },
     {
       "id": "FEAT-279",
-      "name": "照片地点手动编辑增强：落库持久化 + 归一化「省 · 市」口径 + 回写区域代表坐标（无 GPS 也能在地图上落点）",
+      "name": "照片地点手动编辑增强：落库持久化 + 编辑模板「省\\市」（四川省\\成都市）+ 归一化显示「省 · 市」+ 回写区域代表坐标（无 GPS 也能在地图上落点）",
       "module": "src-tauri/src/geo_index.rs（normalize_place / place_center）、src-tauri/src/db/content.rs（set_photo_location / location_manual 列）、src-tauri/src/content.rs（set_photo_location 命令返回结构体）、src/components/PhotoLightbox.vue（savePlace / 输入提示）",
       "status": "done",
       "purpose": "用户在灯箱信息栏点击地点改为「四川达州」后退出再看就没了；且手填地点格式不统一、无 GPS 时在地点地图上看不到。要求：手填地址写入数据库、支持覆盖已有值、统一省市输入格式、能在地图上显示。",
@@ -11382,7 +11382,8 @@
         "手填地点写入 photo_content_scan.location，且 location_manual=1 后 EXIF 补全/重扫不再覆盖",
         "支持覆盖已有地点（改成另一省市时坐标同步更新）",
         "输入格式统一为「省 · 市」（直辖市/港澳台只有省名），无法识别的文字保留原文",
-        "无 GPS 的照片会写入区域代表坐标，地点画廊地图上可以落点成组，点击可查该组照片"
+        "无 GPS 的照片会写入区域代表坐标，地点画廊地图上可以落点成组，点击可查该组照片",
+        "编辑态用「省\\市」模板（四川省\\成都市），解析后统一表现为中间点形式「四川省 · 成都市」；反斜杠/全角＼/斜杠都可作为省市分隔"
       ],
       "tests": [
         "cargo test --lib：312 passed / 0 failed（新增 geo_index 2 例 + db 1 例）",
@@ -11409,8 +11410,8 @@
         "src/components/PhotoLightbox.vue"
       ],
       "created_at": "2026-12-14T20:10:00+08:00",
-      "updated_at": "2026-12-14T20:10:00+08:00"
+      "updated_at": "2026-12-14T20:40:00+08:00"
     }
   ],
-  "updated": "2026-12-14T20:10:00+08:00"
+  "updated": "2026-12-14T20:40:00+08:00"
 }

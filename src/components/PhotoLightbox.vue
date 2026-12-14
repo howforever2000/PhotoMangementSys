@@ -584,7 +584,8 @@ function resetPlaceEditor() {
 }
 
 function beginEditPlace() {
-  placeInput.value = meta.value?.location ?? "";
+  // 编辑态用「省\市」模板（四川省\成都市）；存库/展示统一为「省 · 市」中间点形式
+  placeInput.value = (meta.value?.location ?? "").replace(/\s*·\s*/g, "\\");
   placeEditing.value = true;
   nextTick(() => placeInputEl.value?.focus());
 }
@@ -599,7 +600,9 @@ async function savePlace(): Promise<void> {
   placeEditing.value = false;
   const prev = meta.value?.location ?? "";
   const val = placeInput.value.trim();
-  if (val === prev.trim()) return; // 没改就不动库
+  // 未改就不动库（编辑态「省\市」模板与已存「省 · 市」同义，同样视为未改）
+  const asDot = val.replace(/\s*[\\/／＼]\s*/g, " · ");
+  if (val === prev.trim() || asDot === prev.trim()) return;
   const path = photo.value.path;
   try {
     const saved = await invoke<{ location: string | null; lat: number | null; lon: number | null }>(
@@ -923,9 +926,9 @@ void initForCurrentPhoto();
                 ref="placeInputEl"
                 v-model="placeInput"
                 class="lb-place-input"
-                placeholder="省 · 市（如 四川省 · 达州市，留空清除）"
+                placeholder="模板：四川省\成都市（留空清除）"
                 maxlength="60"
-                aria-label="编辑地点（省 · 市）"
+                aria-label="编辑地点（省\市模板：四川省\成都市）"
                 @keydown.enter.prevent="savePlace"
                 @keydown.esc.prevent="cancelEditPlace(); placeInputEl?.blur()"
                 @blur="savePlace"

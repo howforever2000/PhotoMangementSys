@@ -159,7 +159,8 @@ fn match_place<'a>(idx: &'a GeoIndex, input: &str) -> Option<Matched<'a>> {
     let compact: String = input
         .chars()
         .filter(|c| {
-            !c.is_whitespace() && !matches!(c, '·' | '/' | '\\' | ',' | '，' | '、' | '-' | '－' | '|')
+            !c.is_whitespace()
+                && !matches!(c, '·' | '/' | '\\' | '＼' | ',' | '，' | '、' | '-' | '－' | '|')
         })
         .collect();
     if compact.is_empty() {
@@ -437,6 +438,10 @@ mod tests {
     fn test_normalize_place() {
         assert_eq!(normalize_place("四川达州").as_deref(), Some("四川省 · 达州市"));
         assert_eq!(normalize_place("四川/达州").as_deref(), Some("四川省 · 达州市"));
+        // 模板写法：省 \ 市（反斜杠划分省市，解析后统一表现为中间点形式）
+        assert_eq!(normalize_place("四川省\\成都市").as_deref(), Some("四川省 · 成都市"));
+        assert_eq!(normalize_place("四川\\成都").as_deref(), Some("四川省 · 成都市"));
+        assert_eq!(normalize_place("四川省＼成都市").as_deref(), Some("四川省 · 成都市"));
         assert_eq!(normalize_place("四川省达州市").as_deref(), Some("四川省 · 达州市"));
         assert_eq!(normalize_place("四川省 · 达州市").as_deref(), Some("四川省 · 达州市"));
         assert_eq!(normalize_place("成都").as_deref(), Some("四川省 · 成都市"));
