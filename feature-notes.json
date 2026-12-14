@@ -11457,7 +11457,42 @@
       ],
       "created_at": "2026-12-14T21:20:00+08:00",
       "updated_at": "2026-12-14T21:20:00+08:00"
+    },
+    {
+      "id": "FEAT-281",
+      "name": "地点画廊「未记录地点」多选支持批量设置地点 + Shift 点击首尾连选中间全部",
+      "module": "src/components/LocationGallery.vue（onCellClick / selectRange / applyLocation + 批量操作条 + 设置地点弹窗）",
+      "status": "done",
+      "purpose": "用户要求：未记录地点的照片界面点击多选支持设置地址；支持 Shift 选首和尾、中间全选。",
+      "implementation": {
+        "frontend": "LocationGallery.vue：记录 lastPickIndex 锚点，onCellClick 在批量态下 Shift+点击调用 selectRange(anchor, index) 把首尾之间（含首尾）全部加入 selected，普通点击则切换该张并更新锚点；退出批量 / 全选 / 打开分组 / 返回卡片时清空锚点。批量操作条新增「📍 设置地点…」按钮与提示「Shift+点击可连选首尾之间全部」；点击弹窗输入模板地点（四川省\\成都市）→ invoke batch_set_photo_location(paths, location, onlyEmpty:true) → toast 汇报 updated/skipped/missing → 关闭批量、refreshGroups + 重拉当前分组（未记录组设完地点后照片自动离开该组；若组消失则返回卡片页）。弹窗样式 .lg-mask/.lg-dialog/.lg-loc-input 按现有 token 适配深浅主题；可多选单元格加 user-select:none 与 img user-drag:none，避免 Shift 连选时选中文本/拖出图片。"
+      },
+      "highlights": [
+        "未记录地点（以及任意地点分组）多选后可一键批量设置地点，只对无地点照片生效",
+        "Shift+点击支持从首张到末张整段连选（无需逐张点）",
+        "设置完成后自动刷新分组与网格（已设地点的照片离开「未记录地点」组）"
+      ],
+      "tests": [
+        "前端：npx vue-tsc --noEmit 0 error",
+        "复用后端 FEAT-280 的 batch_set_photo_location（cargo test --lib 313 passed）"
+      ],
+      "keywords": [
+        "未记录地点",
+        "地点画廊",
+        "多选",
+        "批量设置地点",
+        "Shift 连选",
+        "首尾全选",
+        "LocationGallery",
+        "onlyEmpty",
+        "batch_set_photo_location"
+      ],
+      "related_files": [
+        "src/components/LocationGallery.vue"
+      ],
+      "created_at": "2026-12-14T22:10:00+08:00",
+      "updated_at": "2026-12-14T22:10:00+08:00"
     }
   ],
-  "updated": "2026-12-14T21:20:00+08:00"
+  "updated": "2026-12-14T22:10:00+08:00"
 }

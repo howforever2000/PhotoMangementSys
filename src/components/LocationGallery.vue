@@ -25,7 +25,7 @@ import StatBand, { type StatItem } from "./ui/StatBand.vue";
 import { usePhotoActions } from "../composables/usePhotoActions";
 import { usePhotoExport } from "../composables/usePhotoExport";
 import { trace } from "../utils/trace";
-import type { ContentSearchHit, LocationGroupRow } from "../types/content";
+import type { ContentSearchHit, LocationGroupRow, PhotoLocationBatchOutcome } from "../types/content";
 
 const theme = useThemeStore();
 const notify = useNotify();
@@ -172,6 +172,9 @@ function groupLabel(g: LocationGroupRow): string {
 
 async function openGroup(g: LocationGroupRow) {
   activeGroup.value = g;
+  selectMode.value = false;
+  selected.value = new Set();
+  lastPickIndex.value = null;
   photosLoading.value = true;
   photos.value = [];
   photosDone.value = false;
@@ -272,6 +275,9 @@ function backToCards() {
   teardownMoreIo();
   activeGroup.value = null;
   photos.value = [];
+  selectMode.value = false;
+  selected.value = new Set();
+  lastPickIndex.value = null;
 }
 
 /* -------------------- FEAT-050：删除（记录删除 / 回收站磁盘删除） -------------------- */
@@ -279,6 +285,8 @@ function backToCards() {
 
 const selectMode = ref(false);
 const selected = ref<Set<string>>(new Set());
+/** FEAT-281：Shift 连选的锚点下标（上一次普通点击的格子） */
+const lastPickIndex = ref<number | null>(null);
 /** 删除方式选择弹窗（两种选择即最终确认，点击方式立即执行） */
 const modeDialogPaths = ref<string[] | null>(null);
 /** FEAT-095：归档 / 隐藏（与全站共用同一套语义） */
@@ -303,7 +311,10 @@ async function onCtxRefresh() {
 
 function toggleSelectMode() {
   selectMode.value = !selectMode.value;
-  if (!selectMode.value) selected.value = new Set();
+  if (!selectMode.value) {
+    selected.value = new Set();
+    lastPickIndex.value = null;
+  }
 }
 function toggleSelect(path: string) {
   const next = new Set(selected.value);
@@ -311,6 +322,31 @@ function toggleSelect(path: string) {
   else next.add(path);
   selected.value = next;
 }
+
+/** FEAT-281：Shift 连选 —— 把 [from, to] 之间的照片全部加入选中区（含首尾） */
+function selectRange(from: number, to: number) {
+  if (from < 0 || to < 0 || !photos.value.length) return;
+  const lo = Math.min(from, to);
+  const hi = Math.min(Math.max(from, to), photos.value.length - 1);
+  const next = new Set(selected.value);
+  for (let i = lo; i <= hi; i++) next.add(photos.value[i].path);
+  selected.value = next;
+}
+
+/** 格点击：普通态开大图；批量态 = 勾选 / Shift 连选 */
+function onCellClick(p: ContentSearchHit, index: number, e: MouseEvent) {
+  if (!selectMode.value) {
+    openLightbox(p);
+    return;
+  }
+  if (e.shiftKey && lastPickIndex.value !== null) {
+    selectRange(lastPickIndex.value, index);
+    return;
+  }
+  toggleSelect(p.path);
+  lastPickIndex.value = index;
+}
+
 /**
  * 全选 / 取消全选（FEAT-096：参数为「本次点击意图」，由三态复选框算好传进来）
  *
@@ -318,6 +354,57 @@ function toggleSelect(path: string) {
  */
 function selectAll(selectAll = true) {
   selected.value = selectAll ? new Set(photos.value.map((p) => p.path)) : new Set();
+  lastPickIndex.value = null;
+}
+
+/* ---- FEAT-281：多选设置地点（只对无地点的照片生效） ---- */
+const locationOpen = ref(false);
+const locationInput = ref("");
+const savingLocation = ref(false);
+
+function openLocationDialog() {
+  if (!selected.value.size) return;
+  locationInput.value = "";
+  locationOpen.value = true;
+}
+
+async function applyLocation() {
+  const paths = [...selected.value];
+  const loc = locationInput.value.trim();
+  if (!paths.length || savingLocation.value) return;
+  if (!loc) {
+    notify.warning("请填写地点", "模板：四川省\\成都市");
+    return;
+  }
+  savingLocation.value = true;
+  try {
+    const out = await invoke<PhotoLocationBatchOutcome>("batch_set_photo_location", {
+      paths,
+      location: loc,
+      onlyEmpty: true,
+    });
+    const parts = [`已为 ${out.updated} 张设置地点「${out.location ?? loc}」`];
+    if (out.skipped) parts.push(`${out.skipped} 张已有地点已跳过`);
+    if (out.missing) parts.push(`${out.missing} 张尚未入库已跳过`);
+    notify.success("批量设置地点完成", parts.join("，"));
+    locationOpen.value = false;
+    selectMode.value = false;
+    selected.value = new Set();
+    lastPickIndex.value = null;
+    // 设置地点后照片会离开「未记录地点」组（或数量变化）→ 重拉分组与当前网格
+    const prevLoc = activeGroup.value?.location ?? null;
+    await refreshGroups();
+    const fresh = groups.value.find((g) => g.location === prevLoc) ?? null;
+    if (fresh) {
+      await openGroup(fresh);
+    } else {
+      backToCards();
+    }
+  } catch (e) {
+    notify.error("设置地点失败", String(e));
+  } finally {
+    savingLocation.value = false;
+  }
 }
 
 function openModeDialog(paths: string[]) {
@@ -562,6 +649,14 @@ onBeforeUnmount(() => {
             :total-count="photos.length"
             @toggle="selectAll"
           />
+          <span class="lg-select-tip" title="先点首张，再按住 Shift 点末张，中间全选">Shift+点击可连选首尾之间全部</span>
+          <!-- FEAT-281：多选设置地点（只对无地点的照片生效） -->
+          <button
+            class="btn"
+            :disabled="!selected.size || savingLocation"
+            :title="selected.size ? `为选中的 ${selected.size} 张照片设置地点（只对无地点的生效）` : '请先勾选照片'"
+            @click="openLocationDialog"
+          >📍 设置地点…</button>
           <!-- FEAT-187：选中照片一起送进创意工坊（与单张入口同一份编排） -->
           <button
             class="btn"
@@ -599,12 +694,12 @@ onBeforeUnmount(() => {
       </div>
       <div v-else class="photo-grid">
         <figure
-          v-for="p in photos"
+          v-for="(p, i) in photos"
           :key="p.id"
           class="photo-cell"
           :class="{ selectable: selectMode, checked: selectMode && selected.has(p.path) }"
           :title="[p.label, p.shoot_time].filter(Boolean).join(' · ')"
-          @click="selectMode ? toggleSelect(p.path) : openLightbox(p)"
+          @click="onCellClick(p, i, $event)"
           @contextmenu.prevent="onCellContextMenu($event, p.path)"
         >
           <img v-if="thumbMap[p.path]" :src="fileUrl(thumbMap[p.path])" loading="lazy" alt="" />
@@ -654,12 +749,94 @@ onBeforeUnmount(() => {
       @pick="pickMode"
       @cancel="modeDialogPaths = null"
     />
+
+    <!-- FEAT-281：多选设置地点（只对无地点的照片生效） -->
+    <Teleport to="body">
+      <div v-if="locationOpen" class="lg-mask" @click.self="locationOpen = false">
+        <div class="lg-dialog">
+          <h4>为选中的 {{ selected.size }} 张照片设置地点</h4>
+          <p class="lg-dialog-tip">
+            模板：<b>四川省\成都市</b>（保存后统一为「四川省 · 成都市」）；
+            <strong>只对当前无地点的照片生效</strong>，已有地点的照片会跳过。
+          </p>
+          <input
+            v-model="locationInput"
+            class="lg-loc-input"
+            placeholder="模板：四川省\成都市"
+            maxlength="60"
+            aria-label="批量设置地点"
+            @keydown.enter.prevent="applyLocation"
+          />
+          <div class="lg-dialog-actions">
+            <button class="btn" @click="locationOpen = false">取消</button>
+            <button class="btn btn-primary" :disabled="savingLocation" @click="applyLocation">
+              {{ savingLocation ? "保存中…" : "确定设置" }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
 <style scoped>
 .lg-wrap {
   min-width: 0;
+}
+
+/* FEAT-281：多选连选提示 + 批量设置地点弹窗 */
+.lg-select-tip {
+  font-size: var(--fs-meta, 12px);
+  color: var(--c-fg-2);
+  white-space: nowrap;
+}
+.lg-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.55);
+}
+.lg-dialog {
+  width: min(440px, calc(100vw - 32px));
+  padding: 20px;
+  border-radius: 14px;
+  background: var(--surface-solid, #1b1a1f);
+  color: var(--fg, var(--c-fg));
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+}
+.lg-dialog h4 {
+  margin: 0 0 10px;
+  font-size: 15px;
+}
+.lg-dialog-tip {
+  margin: 0;
+  font-size: 12px;
+  color: var(--c-fg-2);
+  line-height: 1.6;
+}
+.lg-loc-input {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--c-rule);
+  border-radius: 8px;
+  font-size: 13px;
+  background: transparent;
+  color: inherit;
+}
+.lg-loc-input:focus {
+  outline: none;
+  border-color: var(--c-accent);
+}
+.lg-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
 }
 
 .lg-state {
@@ -952,6 +1129,11 @@ body:not(.theme-dark) .lg-seg-btn.on {
 }
 .photo-cell.selectable {
   cursor: pointer;
+  /* FEAT-281：Shift 连选时不要选中文本 / 拖出图片幽灵 */
+  user-select: none;
+}
+.photo-cell.selectable img {
+  -webkit-user-drag: none;
 }
 .photo-cell.checked img {
   opacity: 0.55;
