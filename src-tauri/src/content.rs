@@ -2909,23 +2909,29 @@ pub(super) fn drop_dead_thumb_links(cards: &mut [db::TimelineCard]) -> usize {
 
     /// 手动修改单张照片的地点（FEAT-260：大图查看器地点行内编辑）
     ///
-    /// 写 photo_content_scan.location；空串 = 清除地点。返回清除与否由前端据返回值刷新。
+    /// 写 photo_content_scan.location；空串 = 清除地点。
+    /// 非空时归一化为官方「省 · 市」口径并回写区域代表坐标（让无 GPS 照片也能上地图）。
+    /// 返回归一化后的地点与坐标，前端据此即时刷新面板。
     #[tauri::command]
     pub async fn set_photo_location(
         path: String,
         location: String,
         state: tauri::State<'_, AppState>,
         session: tauri::State<'_, SessionState>,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<db::PhotoLocationUpdate, String> {
         let _t = log_call!("set_photo_location", &format!("path={path}"));
         let user_id = require_user(&session)?;
-        let r = (|| -> Result<Option<String>, String> {
+        let r = (|| -> Result<db::PhotoLocationUpdate, String> {
             let db = state.0.lock().map_err(|e| format!("{:?}", e))?;
             db.set_photo_location(user_id, &path, &location)
                 .map_err(|e| format!("{:?}", e))
         })();
         match &r {
-            Ok(v) => logger::log_call_end_with("set_photo_location", _t, &format!("OK | location={:?}", v)),
+            Ok(v) => logger::log_call_end_with(
+                "set_photo_location",
+                _t,
+                &format!("OK | location={:?} lat={:?} lon={:?}", v.location, v.lat, v.lon),
+            ),
             Err(e) => logger::log_call_end_with("set_photo_location", _t, &format!("ERR | {e}")),
         }
         r

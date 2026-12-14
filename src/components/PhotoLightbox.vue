@@ -593,7 +593,7 @@ function cancelEditPlace() {
   placeEditing.value = false;
 }
 
-/** 保存地点：留空 = 清除；成功后写 metaOverrides 让面板即时刷新 */
+/** 保存地点：留空 = 清除；后端归一化为「省 · 市」并回写区域坐标，成功后写 metaOverrides 让面板即时刷新 */
 async function savePlace(): Promise<void> {
   if (!placeEditing.value) return;
   placeEditing.value = false;
@@ -602,13 +602,26 @@ async function savePlace(): Promise<void> {
   if (val === prev.trim()) return; // 没改就不动库
   const path = photo.value.path;
   try {
-    const saved = await invoke<string | null>("set_photo_location", {
-      path,
-      location: val,
-    });
+    const saved = await invoke<{ location: string | null; lat: number | null; lon: number | null }>(
+      "set_photo_location",
+      { path, location: val },
+    );
     const cur = meta.value;
-    if (cur) metaOverrides.value[path] = { ...cur, location: saved };
-    notify.success(saved ? "地点已保存" : "地点已清除");
+    if (cur) {
+      metaOverrides.value = {
+        ...metaOverrides.value,
+        [path]: { ...cur, location: saved.location, lat: saved.lat, lon: saved.lon },
+      };
+    }
+    const normalized = saved.location ?? "";
+    if (!saved.location) {
+      notify.success("地点已清除");
+    } else if (normalized !== val) {
+      // 输入「四川达州」这类口语写法 → 已统一成「四川省 · 达州市」
+      notify.success("地点已保存", `已统一为：${normalized}`);
+    } else {
+      notify.success("地点已保存");
+    }
   } catch (e) {
     notify.error("保存地点失败", String(e));
   }
@@ -910,9 +923,9 @@ void initForCurrentPhoto();
                 ref="placeInputEl"
                 v-model="placeInput"
                 class="lb-place-input"
-                placeholder="地点（留空清除）"
+                placeholder="省 · 市（如 四川省 · 达州市，留空清除）"
                 maxlength="60"
-                aria-label="编辑地点"
+                aria-label="编辑地点（省 · 市）"
                 @keydown.enter.prevent="savePlace"
                 @keydown.esc.prevent="cancelEditPlace(); placeInputEl?.blur()"
                 @blur="savePlace"

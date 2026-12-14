@@ -17,7 +17,7 @@ pub use category::{CategoryIndexStats, CategoryOverviewRow, CategoryPhotoRow};
 pub use content::{
     AlbumContentRow, CategoryGroupRow, ContentFilters, ContentSearchHit, FieldGroups,
     JunkMetricState, JunkMetricsPatch,
-    LocationGroupRow, PhotoContentRecord, SmartHit, TimelineCard, TimelineIndex,
+    LocationGroupRow, PhotoContentRecord, PhotoLocationUpdate, SmartHit, TimelineCard, TimelineIndex,
     TimelineMonthIndex, SEM_LANE_DESC, SEM_LANE_IMG,
 };
 pub use embedding::EmbeddingVersion;

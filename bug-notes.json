@@ -8330,7 +8330,45 @@
         "素材下标越界的兜底策略要统一：前端留底色、后端回落当前张，会让「几张照片」在不同入口呈现出完全不同的效果；越界时留空比回落更符合用户预期。",
         "`localStorage` 能直接证明「链条里存了什么」：这次读 leveldb 的 `pm-collage-v1` 才确认是「no slice 的普通拼图 + 4 个 srcIndex」。以后再遇到「参数看着对、效果不对」，先读前端实际落盘的文档 JSON。"
       ]
+    },
+    {
+      "id": "BUG-2026-1214-005",
+      "date": "2026-12-14",
+      "status": "resolved",
+      "title": "灯箱手填地点保存后退出再看就没了（再次打开触发 EXIF 补全，upsert 把手填 location 覆盖回 NULL）",
+      "module": "src-tauri/src/db/content.rs（upsert_one 的 location/lat/lon 分支、set_photo_location）、src-tauri/src/content.rs（backfill_photo_exif）、src/components/PhotoLightbox.vue",
+      "symptom": [
+        "在灯箱信息栏点击「未记录地点」填「四川达州」→ 显示已保存；退出灯箱 / 切换照片后再打开同一张，又变回「未记录地点」",
+        "日志里 set_photo_location 明明返回 OK（location=Some(\"四川达州\")），随后 backfill_photo_exif 又跑了一遍（shoot_time= place=），数据库 location 变回 NULL"
+      ],
+      "root_cause": {
+        "summary": "backfill_photo_exif 以 owns.exif=true 走 upsert_one，SQL 里 location=CASE WHEN ?34 THEN excluded.location ... → EXIF 没有 GPS 时 excluded.location 为 NULL，直接把用户手填的 location 写空；而且该照片缺 shoot_time，每次打开/切回都会重新补全 EXIF，所以看起来「保存了但永远留不住」。",
+        "detail": [
+          "现场日志（app.log 2026-12-14 19:30）：19:30:13 set_photo_location OK location=Some(\"四川/达州\")，19:30:18 backfill_photo_exif OK shoot_time= place= → 手填值被覆盖；19:30:30 再次保存 Some(\"四川达州\")，19:30:34 又被 backfill 清掉",
+          "照片无 GPS（lat/lon NULL）→ resolve_location 返回 None → excluded.location=NULL，而 owns.exif=true 走「直接覆盖（含写空）」分支",
+          "旧实现没有「手动填写」标记，数据库层面无法区分手填值与 EXIF 自动反查值"
+        ]
+      },
+      "evidence_log": [
+        "photos.db：老爸/20260210-DSC_7350_出片.jpg 行 location=NULL, lat=NULL, lon=NULL（exif 已入库 shoot_time 也为空）",
+        "%APPDATA%\\com.photomanagementsys.app\\logs\\app.log：set_photo_location OK 之后紧接 backfill_photo_exif（shoot_time= place=）",
+        "PhotoLightbox needsExifBackfill 只要 shoot_time 或 location 缺就走 ensureExif；切照片 watch 与 initForCurrentPhoto 都会触发"
+      ],
+      "solution": {
+        "summary": "新增 location_manual 列标记手填地点；upsert 的 ON CONFLICT 在 location_manual=1 时保留 location/lat/lon；set_photo_location 写归一化「省 · 市」+ 区域代表坐标并置标记，留空清标记。",
+        "steps": [
+          "db/content.rs init_content_schema 幂等 ALTER TABLE photo_content_scan ADD COLUMN location_manual INTEGER",
+          "upsert_one：location / lat / lon 改为 CASE WHEN COALESCE(photo_content_scan.location_manual,0)=1 THEN 旧值 WHEN ?34 THEN excluded.x ELSE COALESCE(excluded.x, 旧值) END",
+          "set_photo_location 非空：geo_index::normalize_place 归一化 + place_center 取区域坐标（覆盖已有 lat/lon）+ location_manual=1；留空：location=NULL + location_manual=0（清 GPS 不清）",
+          "单测 manual_location_persists_and_survives_exif_upsert 锁住：归一化落库 / 聚组有坐标 / EXIF upsert 不覆盖 / 可覆盖改市 / 可清除"
+        ]
+      },
+      "lessons": [
+        "「写进去了但退出就没了」先对齐日志时间线（set_* OK 之后谁又写了这张照片）与数据库当前值，不要先怀疑前端缓存；这次 4ms 的 set 成功和 5 秒后的 backfill 一目了然",
+        "owns.exif=「直接覆盖含写空」只适用于 EXIF 自己产出的字段；用户手填与自动反查共用 location 列时必须引入来源标记（location_manual），否则背景补全必然吃掉用户输入",
+        "手填地点归一化要复用自动反查的同一个 geo_index 口径（省 · 市），否则地点画廊按字符串分组会分成两个组，地图也丢坐标"
+      ]
     }
   ],
-  "updated": "2026-12-14"
+  "updated": "2026-12-14T20:10:00+08:00"
 }

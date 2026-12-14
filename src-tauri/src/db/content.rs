@@ -197,6 +197,17 @@ pub struct ContentSearchHit {
     pub focal_length: Option<String>,
 }
 
+/// 手动修改地点的落库结果（FEAT-260 R5）
+///
+/// 除归一化后的地名外，一并回传坐标：能匹配到行政区时坐标是区域代表点
+/// （让没有 GPS 的照片也能在「地点」地图上落点），前端据此即时刷新地图入口。
+#[derive(Debug, Clone, Serialize)]
+pub struct PhotoLocationUpdate {
+    pub location: Option<String>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+}
+
 /// 单相册内容读表行（FEAT-026）：统一呈现 EXIF / 影调 / AI 全部字段
 #[derive(Debug, Clone, Serialize)]
 pub struct AlbumContentRow {
@@ -545,6 +556,8 @@ impl Database {
         let _ = self.conn.execute_batch("ALTER TABLE photo_content_scan ADD COLUMN eyes_closed_ratio REAL;");
         let _ = self.conn.execute_batch("ALTER TABLE photo_content_scan ADD COLUMN face_blur_avg REAL;");
         let _ = self.conn.execute_batch("ALTER TABLE photo_content_scan ADD COLUMN sharpness REAL;");
+        // FEAT-260 R5：手动地点标记（1 = 用户手填，EXIF/扫描 upsert 不再覆盖）
+        let _ = self.conn.execute_batch("ALTER TABLE photo_content_scan ADD COLUMN location_manual INTEGER;");
         // FEAT-237b：影调类型口径统一（PascalCase → kebab-case，幂等）
         // 必须在任何 tone_type 等值筛选（影调下拉）之前跑完，否则筛选命中 0 行。
         match self.migrate_tone_type_kebab() {
@@ -1468,28 +1481,68 @@ impl Database {
 
     /// FEAT-260：手动修改单张照片的地点（大图查看器行内编辑，写入 photo_content_scan.location）
     ///
-    /// - `location` 去首尾空白后为空 = 清除地点（写 NULL，与「未记录地点」组语义一致）；
+    /// - `location` 去首尾空白后为空 = 清除地点（写 NULL + 清手动标记，与「未记录地点」组语义一致）；
+    /// - 非空时先用 `geo_index::normalize_place` 归一化成官方口径「省 · 市」（识别不了保留原文），
+    ///   并置 `location_manual = 1`：后续 EXIF 补全 / 重扫的 upsert 不再覆盖用户手填值；
+    /// - 能匹配到行政区时把 lat/lon 写为区域代表点（覆盖已有坐标，支持改到另一省市），
+    ///   让地点地图能落点；识别不了则保留原坐标；
     /// - 与 `set_photo_tags` 同一范式：按 `path + user_id` 定位，不影响其它列。
-    /// 返回实际写入的地点（None = 已清除），调用方可据此刷新界面。
     pub fn set_photo_location(
         &self,
         user_id: i64,
         path: &str,
         location: &str,
-    ) -> Result<Option<String>, DbError> {
-        let loc = location.trim();
-        let value: Option<&str> = if loc.is_empty() { None } else { Some(loc) };
+    ) -> Result<PhotoLocationUpdate, DbError> {
+        let raw = location.trim();
+        if raw.is_empty() {
+            let n = self
+                .conn
+                .execute(
+                    "UPDATE photo_content_scan SET location = NULL, location_manual = 0
+                     WHERE path = ?1 AND user_id = ?2",
+                    params![path, user_id],
+                )
+                .map_err(DbError::Sqlite)?;
+            if n == 0 {
+                return Err(DbError::Other(format!("未找到照片的扫描记录: {path}")));
+            }
+            // 清除地点不清 GPS（原坐标仍可用于地图入口）
+            let (lat, lon) = self.photo_coords(path, user_id)?;
+            return Ok(PhotoLocationUpdate { location: None, lat, lon });
+        }
+
+        // 归一化省/市口径（兼容「四川达州」「四川/达州」「成都」等各种写法）
+        let canonical = crate::geo_index::normalize_place(raw).unwrap_or_else(|| raw.to_string());
+        let center = crate::geo_index::place_center(&canonical);
+        let (lat, lon) = match center {
+            Some((lat, lon)) => (Some(lat), Some(lon)),
+            None => self.photo_coords(path, user_id)?,
+        };
         let n = self
             .conn
             .execute(
-                "UPDATE photo_content_scan SET location = ?1 WHERE path = ?2 AND user_id = ?3",
-                params![value, path, user_id],
+                "UPDATE photo_content_scan
+                    SET location = ?1, location_manual = 1, lat = ?2, lon = ?3
+                  WHERE path = ?4 AND user_id = ?5",
+                params![canonical, lat, lon, path, user_id],
             )
             .map_err(DbError::Sqlite)?;
         if n == 0 {
             return Err(DbError::Other(format!("未找到照片的扫描记录: {path}")));
         }
-        Ok(value.map(str::to_string))
+        Ok(PhotoLocationUpdate { location: Some(canonical), lat, lon })
+    }
+
+    /// 读单张照片的 GPS 坐标（仅 path + user_id，按最新行）
+    fn photo_coords(&self, path: &str, user_id: i64) -> Result<(Option<f64>, Option<f64>), DbError> {
+        self.conn
+            .query_row(
+                "SELECT lat, lon FROM photo_content_scan
+                 WHERE path = ?1 AND user_id = ?2 ORDER BY id DESC LIMIT 1",
+                params![path, user_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(DbError::Sqlite)
     }
 
     /// 按路径查单张照片的扫描记录（FEAT-095：信息页「拍摄时间 / 地点」兜底数据源）
@@ -2570,7 +2623,9 @@ fn upsert_one(tx: &Transaction, rec: &PhotoContentRecord) -> Result<(), DbError>
                                ELSE MAX(excluded.person_count, photo_content_scan.person_count) END,
              shoot_time=CASE WHEN ?34 THEN excluded.shoot_time
                              ELSE COALESCE(excluded.shoot_time, photo_content_scan.shoot_time) END,
-             location=CASE WHEN ?34 THEN excluded.location
+             location=CASE WHEN COALESCE(photo_content_scan.location_manual, 0) = 1
+                           THEN photo_content_scan.location
+                           WHEN ?34 THEN excluded.location
                            ELSE COALESCE(excluded.location, photo_content_scan.location) END,
              shutter_speed=CASE WHEN ?34 THEN excluded.shutter_speed
                                 ELSE COALESCE(excluded.shutter_speed, photo_content_scan.shutter_speed) END,
@@ -2580,9 +2635,13 @@ fn upsert_one(tx: &Transaction, rec: &PhotoContentRecord) -> Result<(), DbError>
                            ELSE COALESCE(excluded.aperture, photo_content_scan.aperture) END,
              focal_length=CASE WHEN ?34 THEN excluded.focal_length
                                ELSE COALESCE(excluded.focal_length, photo_content_scan.focal_length) END,
-             lat=CASE WHEN ?34 THEN excluded.lat
+             lat=CASE WHEN COALESCE(photo_content_scan.location_manual, 0) = 1
+                      THEN photo_content_scan.lat
+                      WHEN ?34 THEN excluded.lat
                       ELSE COALESCE(excluded.lat, photo_content_scan.lat) END,
-             lon=CASE WHEN ?34 THEN excluded.lon
+             lon=CASE WHEN COALESCE(photo_content_scan.location_manual, 0) = 1
+                      THEN photo_content_scan.lon
+                      WHEN ?34 THEN excluded.lon
                       ELSE COALESCE(excluded.lon, photo_content_scan.lon) END,
              iso_num=CASE WHEN ?34 THEN excluded.iso_num
                           ELSE COALESCE(excluded.iso_num, photo_content_scan.iso_num) END,
@@ -2944,6 +3003,60 @@ mod tests {
         assert_eq!(cat, None, "声明拥有 → 空结果必须真的写空");
         assert_eq!(label, None, "声明拥有 → 空结果必须真的写空");
         assert_eq!(content, "", "声明拥有 → 空检索串必须真的写空");
+    }
+
+    /// FEAT-260 R5：手动地点落库 + 归一化为「省 · 市」+ 回写区域坐标 + 防 EXIF 补全覆盖
+    ///
+    /// 对应 BUG-2026-1214-005：手填地点后再次打开灯箱 / 切换照片会触发
+    /// `backfill_photo_exif`（`owns.exif = true`）把 `location` 写回 NULL。
+    #[test]
+    fn manual_location_persists_and_survives_exif_upsert() {
+        let db = mem_db();
+        // 无地址、无 GPS、无拍摄时间的照片（复现现场）
+        let mut rec = sample_rec("HASH_L", "D:/a/noloc.jpg");
+        rec.location = None;
+        rec.lat = None;
+        rec.lon = None;
+        rec.shoot_time = None;
+        db.upsert_photo_content(&rec).unwrap();
+
+        // 1) 口语写法「四川达州」→ 归一化为「四川省 · 达州市」，并写代表坐标
+        let upd = db.set_photo_location(1, "D:/a/noloc.jpg", "四川达州").unwrap();
+        assert_eq!(upd.location.as_deref(), Some("四川省 · 达州市"));
+        assert!(upd.lat.is_some() && upd.lon.is_some(), "应回写区域坐标让无 GPS 照片能上地图");
+        let row = db.get_photo_content_by_path("D:/a/noloc.jpg", 1).unwrap().unwrap();
+        assert_eq!(row.location.as_deref(), Some("四川省 · 达州市"));
+        assert!(row.lat.is_some() && row.lon.is_some());
+        // 地点聚合里出现该组且有坐标（地图上可见）
+        let groups = db.list_photo_locations(1).unwrap();
+        let dz = groups
+            .iter()
+            .find(|g| g.location.as_deref() == Some("四川省 · 达州市"))
+            .expect("地点组应存在");
+        assert!(dz.lat.is_some() && dz.lon.is_some(), "聚组应有坐标");
+
+        // 2) EXIF 补全（owns.exif=true 且无 GPS → location/lat/lon 为 None）不得覆盖手填地点
+        let mut exif_rec = sample_rec("HASH_L", "D:/a/noloc.jpg");
+        exif_rec.location = None;
+        exif_rec.lat = None;
+        exif_rec.lon = None;
+        exif_rec.shoot_time = Some("2026-02-10 22:17:24".into());
+        exif_rec.owns = FieldGroups { ai: false, exif: true, tone: false };
+        db.upsert_photo_content(&exif_rec).unwrap();
+        let row = db.get_photo_content_by_path("D:/a/noloc.jpg", 1).unwrap().unwrap();
+        assert_eq!(row.location.as_deref(), Some("四川省 · 达州市"), "EXIF 补全不得抹掉手填地点");
+        assert!(row.lat.is_some() && row.lon.is_some(), "手填地点的坐标也不得被抹掉");
+
+        // 3) 支持覆盖已有地点（改成另一省市，坐标随之更新）
+        let upd2 = db.set_photo_location(1, "D:/a/noloc.jpg", "成都").unwrap();
+        assert_eq!(upd2.location.as_deref(), Some("四川省 · 成都市"));
+        assert_ne!(upd2.lat, upd.lat, "换成另一市后坐标应更新");
+
+        // 4) 留空 = 清除，并解开手动标记
+        let upd3 = db.set_photo_location(1, "D:/a/noloc.jpg", "  ").unwrap();
+        assert_eq!(upd3.location, None);
+        let row = db.get_photo_content_by_path("D:/a/noloc.jpg", 1).unwrap().unwrap();
+        assert_eq!(row.location, None);
     }
 
     #[test]
