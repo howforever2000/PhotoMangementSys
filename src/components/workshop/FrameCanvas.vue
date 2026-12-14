@@ -26,6 +26,7 @@ import {
   type FrameTokenMap,
   type HoleRect,
 } from "../../utils/frameLayout";
+import { isDraggingPhoto, readDraggedPhoto } from "../../utils/photoDrag";
 
 const props = withDefaults(
   defineProps<{
@@ -47,6 +48,8 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: "select", id: string | null): void;
   (e: "patch", id: string, patch: Partial<FrameElement>): void;
+  /** 把托盘第 photoIndex 张拖到了某个图片元素上（FEAT-275 · 拼图/边框拖选） */
+  (e: "photo-drop", elementId: string, photoIndex: number): void;
 }>();
 
 const stage = ref<HTMLElement | null>(null);
@@ -90,12 +93,36 @@ const FONT_STACK: Record<string, string> = {
 };
 
 function boxStyle(el: FrameElement): Record<string, string> {
-  return {
+  const base: Record<string, string> = {
     left: `${el.x * 100}%`,
     top: `${el.y * 100}%`,
     width: `${el.w * 100}%`,
     height: `${el.h * 100}%`,
     opacity: String(el.opacity ?? 1),
+  };
+  // 切图：本格是「画布切片」的窗口，需要裁掉溢出、按圆角裁边（与出图同口径）
+  if (el.slice) {
+    base.overflow = "hidden";
+    base.borderRadius = `${(el.radius ?? 0) * Math.min(canvasW.value, canvasH.value)}px`;
+  }
+  return base;
+}
+
+/**
+ * 切图切片的图片位置（FEAT-278）：整张照片按「画布尺寸 × cover」铺满，
+ * 再按本格在画布中的位置反向平移，于是本格窗口露出的正是它对应的那一块。
+ * 与后端 `split.py`（cover 到画布后按格子矩形裁剪）同一套几何。
+ */
+function sliceImgStyle(el: FrameElement): Record<string, string> {
+  return {
+    position: "absolute",
+    left: `${-el.x * canvasW.value}px`,
+    top: `${-el.y * canvasH.value}px`,
+    width: `${canvasW.value}px`,
+    height: `${canvasH.value}px`,
+    objectFit: "cover",
+    display: "block",
+    pointerEvents: "none",
   };
 }
 
@@ -176,6 +203,8 @@ interface DragState {
 }
 
 const drag = ref<DragState | null>(null);
+/** 拖拽悬停高亮的图片元素（FEAT-275：把托盘照片拖到画布上） */
+const dragOverId = ref<string | null>(null);
 
 function onPointerDown(e: PointerEvent, el: FrameElement, mode: "move" | "resize") {
   if (props.readonly) return;
@@ -243,6 +272,29 @@ function onCanvasClick() {
   if (!props.readonly) emit("select", null);
 }
 
+/* 素材拖选（FEAT-275 · 把托盘里的照片拖到画布上）：
+   只有「图片」元素接收；落点由父组件按 elementId 决定放到哪一格 / 哪个框。 */
+function onElDragOver(e: DragEvent, el: FrameElement) {
+  if (props.readonly || el.type !== "photo" || !isDraggingPhoto(e)) return;
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+  dragOverId.value = el.id;
+}
+
+function onElDragLeave(el: FrameElement) {
+  if (dragOverId.value === el.id) dragOverId.value = null;
+}
+
+function onElDrop(e: DragEvent, el: FrameElement) {
+  dragOverId.value = null;
+  if (props.readonly || el.type !== "photo") return;
+  const idx = readDraggedPhoto(e);
+  if (idx == null) return;
+  e.preventDefault();
+  e.stopPropagation();
+  emit("photo-drop", el.id, idx);
+}
+
 /* 组件卸载时若还在拖（例如切工具），必须摘掉全局监听 */
 watch(
   () => props.readonly,
@@ -276,12 +328,23 @@ defineExpose({ outSize });
         v-for="el in doc.elements"
         :key="el.id"
         class="fr-el"
-        :class="{ on: el.id === selectedId, [el.type]: true }"
+        :class="{ on: el.id === selectedId, [el.type]: true, drop: dragOverId === el.id }"
         :style="boxStyle(el)"
         @pointerdown="onPointerDown($event, el, 'move')"
+        @dragover="onElDragOver($event, el)"
+        @dragleave="onElDragLeave(el)"
+        @drop="onElDrop($event, el)"
       >
         <img
-          v-if="el.type === 'photo' && srcOf(el)"
+          v-if="el.type === 'photo' && el.slice && srcOf(el)"
+          class="fr-el-slice-img"
+          :src="srcOf(el)"
+          :style="sliceImgStyle(el)"
+          alt=""
+          draggable="false"
+        />
+        <img
+          v-else-if="el.type === 'photo' && srcOf(el)"
           class="fr-el-img"
           :src="srcOf(el)"
           :style="photoStyle(el)"
@@ -370,6 +433,11 @@ defineExpose({ outSize });
 .fr-el.on {
   outline: 1.5px solid #4c8dff;
   outline-offset: 1px;
+}
+/* 拖着托盘照片悬停在某个图片元素上：虚线框提示「松手就换成这一张」 */
+.fr-el.drop {
+  outline: 2px dashed var(--c-accent, #4c8dff);
+  outline-offset: -2px;
 }
 
 .fr-el-img,

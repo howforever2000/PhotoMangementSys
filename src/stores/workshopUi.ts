@@ -57,14 +57,17 @@ interface WorkshopUiState {
     merge: boolean;
   } | null;
   /**
-   * 加边框工具「当前版式」的副本（JSON 字符串，空 = 用户还没动过）。
+   * 带版式的工具（加边框 / 拼图）「当前版式」的副本（JSON 字符串，空 = 用户还没动过）。
    *
-   * 为什么放在 store 而不是 FrameTool 内部：「在创意组合中打开」按钮在工坊页头，
+   * 为什么放在 store 而不是工具组件内部：「在创意组合中打开」按钮在工坊页头，
    * 它拿不到子组件里的局部 ref。工具把版式同步到这里，页头只读不写；
-   * 不持久化（真正的持久化是 FrameTool 自己那份 localStorage）。
+   * 不持久化（真正的持久化是各工具自己那份 localStorage）。
+   * `frameDraftTool` 记录这份版式来自哪个工具（FEAT-274）：创意组合里加边框与拼图
+   * 都有版式步，回程同步时要写回对应算子的那一步，不能张冠李戴。
    */
   frameDraft: string;
-  /** 本次进加边框是为了改「链条里那一步」的版式（决定回程是 merge 还是 replace） */
+  frameDraftTool: "frame" | "collage";
+  /** 本次进带版式工具是为了改「链条里那一步」的版式（决定回程是 merge 还是 replace） */
   frameEdit: boolean;
 }
 
@@ -78,6 +81,7 @@ export const useWorkshopUiStore = defineStore("workshopUi", {
       navCollapsed: rails.workshopNav,
       chainHandoff: null,
       frameDraft: "",
+      frameDraftTool: "frame",
       frameEdit: false,
     };
   },
@@ -111,9 +115,10 @@ export const useWorkshopUiStore = defineStore("workshopUi", {
     ): void {
       this.chainHandoff = { op, params, merge };
     },
-    /** 加边框工具同步当前版式副本（页头的「在创意组合中打开」要用） */
-    setFrameDraft(json: string): void {
+    /** 带版式工具同步当前版式副本（页头的「在创意组合中打开」要用）；tool 记录来源工具 */
+    setFrameDraft(json: string, tool: "frame" | "collage" = "frame"): void {
       this.frameDraft = json;
+      this.frameDraftTool = tool;
     },
     /** 标记：这次进加边框是改链条里那一步（回程合并，不重置链条） */
     setFrameEdit(on: boolean): void {

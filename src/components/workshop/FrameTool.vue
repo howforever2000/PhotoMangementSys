@@ -53,7 +53,13 @@ import {
   type FrameTokenMap,
 } from "../../utils/frameLayout";
 
-const props = defineProps<{ paths: string[] }>();
+const props = defineProps<{
+  paths: string[];
+  /** 托盘里选中的素材下标（FEAT-275，默认第 1 张） */
+  activePhoto?: number;
+  /** 每次点选自增，保证「点的还是同一张」也能重新应用一次 */
+  pickTick?: number;
+}>();
 const ui = useWorkshopUiStore();
 
 const STORAGE_KEY = "pm-frame-doc-v1";
@@ -95,8 +101,9 @@ watch(
   () => {
     // 页头「在创意组合中打开」要用当前版式：同步一份副本给 store。
     // 与存盘分开：这份每次改动都要新（否则带走的是 400ms 之前的旧版式）。
+    // 第二参标记来源工具：拼图也走同一格副本，回程要写回各自的算子步。
     try {
-      ui.setFrameDraft(JSON.stringify(doc.value));
+      ui.setFrameDraft(JSON.stringify(doc.value), "frame");
     } catch {
       /* 序列化失败（不应发生）：保留上一次的副本 */
     }
@@ -123,8 +130,38 @@ function patchSelected(p: Partial<FrameElement>) {
   if (selected.value) patch(selected.value.id, p);
 }
 
+/**
+ * 托盘点选（FEAT-275）：点第 k 张素材 → 把「当前选中的图片元素」改用第 k 张，
+ * 没选中图片元素时落到第一个图片元素，画布立即显示该张。
+ * 只是「预览主语」，不改变出片张数（单图版式仍逐张出片）。
+ */
+watch(
+  [() => props.activePhoto, () => props.pickTick],
+  () => {
+    const idx = props.activePhoto;
+    if (typeof idx !== "number" || idx < 0) return;
+    const target =
+      selected.value?.type === "photo"
+        ? selected.value
+        : doc.value.elements.find((e) => e.type === "photo");
+    if (!target) return;
+    if ((target.srcIndex ?? 0) === idx) return;
+    patch(target.id, { srcIndex: idx });
+  },
+);
+
 function onPatch(id: string, p: Partial<FrameElement>) {
   patch(id, p);
+}
+
+/**
+ * 把托盘照片拖到画布某个图片元素上（FEAT-275）：该元素改用这一张，并选中它。
+ * 只是预览取哪张，不改出片张数。
+ */
+function onPhotoDrop(elementId: string, photoIndex: number) {
+  const max = Math.max(0, photoUrls.value.length - 1);
+  patch(elementId, { srcIndex: Math.min(photoIndex, max) });
+  selectedId.value = elementId;
 }
 
 /* ---------------- 素材：URL / EXIF ---------------- */
@@ -319,6 +356,7 @@ async function onCancel() {
           :photo-aspect="photoAspect"
           @select="selectedId = $event"
           @patch="onPatch"
+          @photo-drop="onPhotoDrop"
         />
       </div>
 

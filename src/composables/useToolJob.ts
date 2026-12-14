@@ -15,8 +15,11 @@ import { trace } from "../utils/trace";
 import { toolLabel } from "../utils/toolCatalog";
 
 export interface UseToolJobOptions {
-  /** 工具 id（与 op_catalog.json 一致，也是 Python 作业名） */
-  tool: string;
+  /**
+   * 工具 id（与 op_catalog.json 一致，也是 Python 作业名）。
+   * 传函数时按当前状态动态取（如拼图工具在「拼图 / 切图」两种模式间切换作业名）。
+   */
+  tool: string | (() => string);
   paths: Ref<string[]>;
   /** 提交时附带的参数（由 SchemaForm 或面板自己的控件提供） */
   options: () => Record<string, unknown>;
@@ -27,6 +30,9 @@ export interface UseToolJobOptions {
 export function useToolJob(opts: UseToolJobOptions) {
   const store = useAiStudioStore();
   const notify = useNotify();
+
+  /** 当前作业名（随 `tool` 函数变化） */
+  const toolId = computed(() => (typeof opts.tool === "function" ? opts.tool() : opts.tool));
 
   const outputDir = ref("");
   const outputTouched = ref(false);
@@ -43,7 +49,7 @@ export function useToolJob(opts: UseToolJobOptions) {
     { immediate: true },
   );
 
-  const job = computed(() => store.jobOfTool(opts.tool));
+  const job = computed(() => store.jobOfTool(toolId.value));
   const busy = computed(
     () => !!job.value && (job.value.status === "queued" || job.value.status === "running"),
   );
@@ -51,18 +57,18 @@ export function useToolJob(opts: UseToolJobOptions) {
 
   /** 单步工具提交：收敛入口，AOP 记录工具名（id + 中文名）+ 参数键 + 耗时。 */
   const run = trace(
-    `工坊.单步工具.${opts.tool}`,
+    "工坊.单步工具",
     async function submitToolJob(): Promise<void> {
       if (!outputDir.value) {
         notify.warning("还没有输出目录", "先选择结果要放在哪个文件夹");
         return;
       }
       console.info(
-        `[工坊][工具] ${opts.tool}（${toolLabel(opts.tool)}） n=${opts.paths.value.length} opts=[${Object.keys(opts.options()).join(",")}]`,
+        `[工坊][工具] ${toolId.value}（${toolLabel(toolId.value)}） n=${opts.paths.value.length} opts=[${Object.keys(opts.options()).join(",")}]`,
       );
       try {
         await store.run({
-          tool: opts.tool,
+          tool: toolId.value,
           paths: opts.paths.value,
           prompt: "",
           outputDir: outputDir.value,
@@ -75,7 +81,7 @@ export function useToolJob(opts: UseToolJobOptions) {
   );
 
   async function cancel(): Promise<void> {
-    const id = store.activeJobId(opts.tool);
+    const id = store.activeJobId(toolId.value);
     if (id) await store.cancel(id);
   }
 

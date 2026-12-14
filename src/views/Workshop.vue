@@ -100,9 +100,11 @@ function openInChain() {
   // 取一次就清：无论本次是不是加边框，陈旧标记都不能留下来
   // （否则下一次从别的工具导入会被误判成「改链条那一步」）。
   const frameEdit = ui.takeFrameEdit();
-  const merge = active.value === "frame" && frameEdit;
-  if (active.value === "frame" && ui.frameDraft) {
-    ui.setChainHandoff("frame", { layout: ui.frameDraft }, merge);
+  // 带版式的工具（加边框 / 拼图）：把当前版式一并交出去（merge 回程判定同理）
+  const layoutTool = active.value === "frame" || active.value === "collage" ? active.value : "";
+  const merge = !!layoutTool && frameEdit;
+  if (layoutTool && ui.frameDraft && ui.frameDraftTool === layoutTool) {
+    ui.setChainHandoff(layoutTool, { layout: ui.frameDraft }, merge);
   } else {
     ui.setChainHandoff(chainOpId.value, {}, merge);
   }
@@ -239,6 +241,37 @@ const tray = computed<string[]>({
     ui.tray = v;
   },
 });
+
+/**
+ * 当前选中的素材下标（FEAT-275）：单步工具「点第几张图，就是第几张图出效果」。
+ * 只是「预览主语」，不影响批量出片张数；切工具 / 素材变动时回到第一张。
+ * pickTick 每次点选自增：让工具即便「点的还是当前这张」也能重新应用一次。
+ */
+const activePhoto = ref(0);
+const pickTick = ref(0);
+function pickPhoto(i: number): void {
+  activePhoto.value = i;
+  pickTick.value += 1;
+}
+watch(active, () => {
+  activePhoto.value = 0;
+});
+watch(
+  () => tray.value.length,
+  (n) => {
+    if (activePhoto.value >= n) activePhoto.value = 0;
+  },
+);
+
+/**
+ * 只有「加边框 / 拼图」这两个带画布预览的工具吃「托盘选中的素材」。
+ * 其余工具不下发这两个 prop —— 否则会作为多余属性落到它们的根节点上。
+ */
+const pickProps = computed<{ activePhoto?: number; pickTick?: number }>(() =>
+  active.value === "frame" || active.value === "collage"
+    ? { activePhoto: activePhoto.value, pickTick: pickTick.value }
+    : {},
+);
 /** AI 模型设置弹窗 */
 const settingsOpen = ref(false);
 
@@ -572,10 +605,22 @@ function selectTool(t: CatalogToolDef) {
         </p>
 
         <!-- 素材托盘：所有工具共用一份输入 -->
-        <PhotoTray :paths="tray" @add="addPhotos" @remove="removePhoto" @clear="clearTray" />
+        <PhotoTray
+          :paths="tray"
+          :active-index="activePhoto"
+          @select="pickPhoto"
+          @add="addPhotos"
+          @remove="removePhoto"
+          @clear="clearTray"
+        />
 
         <!-- 由 catalog 分发表驱动，取代 12 分支 v-else-if -->
-        <component :is="activeComponent" v-if="activeComponent" :paths="tray" />
+        <component
+          :is="activeComponent"
+          v-if="activeComponent"
+          :paths="tray"
+          v-bind="pickProps"
+        />
 
         <!-- 规划中：不假装能跑，把"将来会怎么用"写清楚 -->
         <section v-else-if="!activeDef.ready" class="planned">

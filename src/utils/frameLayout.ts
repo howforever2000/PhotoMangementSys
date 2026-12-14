@@ -58,6 +58,12 @@ export interface FrameElement {
   fit?: "contain" | "cover";
   /** 圆角：相对「短边」的比例（0 = 直角，0.5 = 圆） */
   radius?: number;
+  /**
+   * 切图模式（FEAT-278 并入拼图）：为 true 时这一格不画「整张照片」，
+   * 而是把同一张照片按画布铺满后**露出本格对应的切片**——各格拼起来就是原图。
+   * 只影响预览（FrameCanvas）；出片由 `workflows/split.py` 按同一套格子几何裁剪。
+   */
+  slice?: boolean;
   /** 描边宽度：相对画布高度的比例 */
   strokeWidth?: number;
   strokeColor?: string;
@@ -107,10 +113,12 @@ export function parseFrameDoc(raw: string | undefined | null): FrameDoc | null {
  *
  * 为什么不让界面直接显示 JSON：一步的参数区里塞 2KB 的 JSON，用户既看不懂也看不到
  * 「这一步到底会做什么」；摘要回答的是「几张图、几个字、什么比例、多长边」。
+ * `emptyFallback`：版式为空时各算子的兜底不同 —— 加边框落「默认白边」、
+ * 拼图落「默认四宫格」（FEAT-274），由调用方按算子传入。
  */
-export function frameLayoutSummary(raw: string | undefined | null): string {
+export function frameLayoutSummary(raw: string | undefined | null, emptyFallback = "默认白边（底部带拍摄参数）"): string {
   const doc = parseFrameDoc(raw);
-  if (!doc) return "默认白边（底部带拍摄参数）";
+  if (!doc) return emptyFallback;
   const photos = doc.elements.filter((e) => e.type === "photo").length;
   const texts = doc.elements.filter((e) => e.type === "text").length;
   const ratio = doc.ratio === "photo" ? "跟随原图" : doc.ratio;

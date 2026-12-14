@@ -14,20 +14,29 @@
 import { watch } from "vue";
 import { usePhotoSrcMap } from "../../composables/usePhotoSrcMap";
 import { baseName } from "../../utils/pathParts";
+import { setDraggedPhoto } from "../../utils/photoDrag";
 
 const props = withDefaults(
   defineProps<{
     paths: string[];
     /** 清空按钮是否显示（工具运行中时藏在父级更好，这里只做展示） */
     showClear?: boolean;
+    /**
+     * 当前选中的素材下标（FEAT-275）：默认第 1 张。
+     * 单步工具「点第几张图，就是第几张图出效果」靠它把选中项传回父级再下发给工具。
+     * -1 / 越界 = 不特别标选中（不画高亮框）。
+     */
+    activeIndex?: number;
   }>(),
-  { showClear: true },
+  { showClear: true, activeIndex: -1 },
 );
 
 const emit = defineEmits<{
   add: [];
   remove: [path: string];
   clear: [];
+  /** 点选某张素材（index 是它在 paths 里的下标） */
+  select: [index: number];
 }>();
 
 /**
@@ -36,6 +45,14 @@ const emit = defineEmits<{
  * 与工作台共用 `usePhotoSrcMap`（增量写入 + 按当前素材剪枝）。
  */
 const { srcMap, ensureSrc, prune } = usePhotoSrcMap();
+
+/**
+ * 拖起这张素材（FEAT-275 · 拼图/加边框「把素材拖下来」）。
+ * 只写自定义 MIME 的下标，落点在画布那边决定放进哪一格 / 哪个框。
+ */
+function onDragStart(e: DragEvent, index: number): void {
+  setDraggedPhoto(e, index);
+}
 
 watch(
   () => props.paths,
@@ -69,11 +86,30 @@ watch(
     </div>
 
     <div v-else class="tray-strip">
-      <figure v-for="p in paths" :key="p" class="tray-item" :title="p">
-        <img v-if="srcMap[p]" :src="srcMap[p]" :alt="baseName(p)" loading="lazy" />
+      <figure
+        v-for="(p, i) in paths"
+        :key="p"
+        class="tray-item"
+        :class="{ on: i === activeIndex }"
+        :title="`${p}\n点击选中 · 或直接拖到画布上使用`"
+        role="button"
+        tabindex="0"
+        draggable="true"
+        :aria-pressed="i === activeIndex"
+        @click="emit('select', i)"
+        @dragstart="onDragStart($event, i)"
+        @keydown.enter.prevent="emit('select', i)"
+        @keydown.space.prevent="emit('select', i)"
+      >
+        <img v-if="srcMap[p]" :src="srcMap[p]" :alt="baseName(p)" loading="lazy" draggable="false" />
         <span v-else class="tray-thumb-fallback" aria-hidden="true" />
         <figcaption>{{ baseName(p) }}</figcaption>
-        <button class="tray-x" type="button" title="从素材里移除" @click="emit('remove', p)">
+        <button
+          class="tray-x"
+          type="button"
+          title="从素材里移除"
+          @click.stop="emit('remove', p)"
+        >
           ✕
         </button>
       </figure>
@@ -180,6 +216,23 @@ watch(
   flex: 0 0 auto;
   width: 72px;
   margin: 0;
+  cursor: pointer;
+}
+
+/* 选中态（FEAT-275）：单步工具里点第几张，就是第几张出效果，得让人一眼看出选中的是哪张 */
+.tray-item.on img,
+.tray-item.on .tray-thumb-fallback {
+  box-shadow: inset 0 0 0 2px var(--c-accent), 0 0 0 1px var(--c-accent);
+}
+.tray-item:focus-visible {
+  outline: none;
+}
+.tray-item:focus-visible img,
+.tray-item:focus-visible .tray-thumb-fallback {
+  box-shadow: inset 0 0 0 2px var(--c-accent);
+}
+.tray-item.on figcaption {
+  color: var(--fg-1, var(--fg-2));
 }
 
 .tray-item img,
