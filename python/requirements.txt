@@ -18,3 +18,9 @@ opencv-python>=4.8
 # 语义搜索：tokenizer.json 加载 + CLIP 双塔拆图（一次性，无 heavy 依赖）
 tokenizers>=0.19
 onnx>=1.15
+
+# GPU(WGSL) 滤镜加速（ai_studio/gpu）：无可用适配器时自动回退 CPU，不影响功能
+wgpu==0.33.0
+cffi>=1.15
+pycparser
+rendercanvas>=2.7

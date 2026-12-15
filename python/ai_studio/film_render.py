@@ -28,6 +28,21 @@ def film_array(rgb: np.ndarray, recipe: dict, stats: dict, look: float = 1.0,
     两者在真实照片上均值误差 <0.8 级、观感无差别（见 lab/adaptive_film/lut_ab）。
     """
     render = film_engine.render if exact else film_engine.render_lut
+
+    # GPU 通路：整链（解码 → 白平衡 → 光晕 → 胶片 LUT → 颗粒 → L2 后调 → 强度混合
+    # → 黑白场 → L2 颗粒 → 暗角）一趟算完；不可用/太小/失败时返回 None → 走原 CPU。
+    # `exact=True` 是对照基准，不走 GPU。
+    if not exact:
+        from .gpu import film_apply
+
+        gpu_out = film_apply.render_film_array(
+            rgb, recipe, stats, look=look, strength=strength, anchor=anchor,
+            grain=grain, vignette=vignette, grade=grade,
+            grade_strength=grade_strength, seed=seed, halation=halation,
+        )
+        if gpu_out is not None:
+            return gpu_out
+
     out, _ = render(rgb, recipe, stats, seed=seed, look=look, halation=halation)
 
     if grade:

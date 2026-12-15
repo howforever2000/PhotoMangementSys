@@ -11492,7 +11492,64 @@
       ],
       "created_at": "2026-12-14T22:10:00+08:00",
       "updated_at": "2026-12-14T22:10:00+08:00"
+    },
+    {
+      "id": "FEAT-282",
+      "name": "滤镜 WGSL(GPU) 加速：胶片整链 / 3D LUT 查表 / 局部层次",
+      "module": "python/ai_studio/gpu/（device/engine/shaders/lut_apply/film_apply/clarity_apply）· film_engine.py（halation_glow / exposure_for_luma / skin_mask_small / adapted_params / film_lut_grid / grade_lut_grid / _grade_float）· film_render.py · clarity.py · lutcube.py · server.py(/health gpu_filter) · python/bench/bench_gpu_filters.py · python/tests/test_gpu_filters.py · requirements*.txt · ai-studio.spec",
+      "status": "done",
+      "purpose": "给创意工坊滤镜加速：用 WGSL(wgpu-py) 把全分辨率逐像素/邻域链搬到 GPU。范围：创意工坊全部可 GPU 化的全图阶段；ONNX/云端/Pillow 编解码画布/统计留 CPU 原样。",
+      "implementation": {
+        "device_layer": "gpu/device.py：懒探测单例设备（只收 Vulkan/D3D12/Metal，拒软件适配器）、申请高 limits、冒烟 compute 自检、COMPUTE_LOCK 串行（只包 upload→dispatch→readback）、buffer 池（640MB 上限）、rgba16float 3D LUT 纹理缓存、异常即本进程永久降级；AI_STUDIO_GPU_FILTER=auto|0|1；/health 加 gpu_filter 状态。",
+        "lut": "gpu/lut_apply.py：硬件三线性直采 33³ 纹理（不再建 97³ 稠密表/不抖动），接入 lutcube.apply_cube → auto_grade / local_vibrance / pointfusion / color_transfer 自动继承。",
+        "film": "gpu/film_apply.py + shaders：CPU 只算 1/4 图与标量（analyze 外层、exposure_for_luma 用 1/4 亮度、halation_glow 1/4 FFT、skin_mask_small 1/4、film_lut_grid 两张 33³、grade_lut_grid、同 seed 半分辨率颗粒场（LRU 缓存）），GPU 一趟主链：解码(256 表)→白平衡→+光晕(up4_smooth 整数同款插值)→胶片 LUT(肤色双表按蒙版混合)→配方颗粒→L2 后调 LUT→量化→强度混合→黑白场 256 表→L2 颗粒(shader hash)→暗角→打包；接入 film_render.film_array（exact=True 不走 GPU）。",
+        "clarity": "gpu/clarity_apply.py + shaders：GPU 两趟（4×4 下采样 / 全分辨率合成 up4 同款插值+暗部兜底+高光收口），CPU 只做 1/4 图的 _detail_band 与 _skin_mask_from。",
+        "parity": "tests/test_gpu_filters.py 17 例：LUT vs 教科书三线性 mean≤0.2/max≤2；LUT vs CPU 生产路径 p99≤3/max≤6；胶片 vs render(exact) 不劣于 CPU render_lut（实测更近）+ 7 组选项/后调/光晕/暗角/黑白场；L2 颗粒统计等价；clarity mean≤0.05；env=0 全返回 None 且 CPU 逐字节不变；失败永久降级后 reset 可恢复。无 GPU 自动 skip。"
+      },
+      "highlights": [
+        "实测（Intel Arc A750/Vulkan，合成 24MP 单线程 CPU→GPU）：胶片 5654→635ms(8.9x)，胶片+后调 12854→633ms(20.3x)，clarity 3297→451ms(7.3x)，auto_grade 694→447ms(1.6x)；1280 档胶片 259→31ms、+后调 544→29ms。",
+        "端到端 preview（recipe=film 4 步）：1280 热 768→192ms(4.0x)；6000×4000 原图 14667→2515ms(5.8x)。剩余瓶颈是 analyze(745ms@24MP)/解码/JPEG 编码。",
+        "精度更优：GPU 走 33³ 硬件三线性，比现役 CPU 97³ 抖动最近邻更接近 render(exact)（mean 0.22~0.61 vs 0.71~1.16）。",
+        "不搬 97³ 稠密表：省掉 0.2~0.9s/张建表 + 11MB 表；32/64 位中间量不落 CPU。",
+        "留 CPU（默认原样）：ONNX 人脸链、云端算子、Pillow 解码/缩放/JPEG、frame/collage、analyze 统计；skin_smooth/skin_tone/face_relight/face_reshape 为 ROI 裁剪执行，收益有限，留下一批。"
+      ],
+      "tests": [
+        "python -m unittest discover -s tests：464 tests，459 pass，5 errors 全是 .venv-ai 缺 cv2/pytest 的既有环境问题（test_dxgi_device_pick/test_junk_face/test_ov_runtime_discovery/test_person_store_user_scope/test_pipeline_face_leg）。",
+        "AI_STUDIO_GPU_FILTER=0 下 test_gpu_filters 17 例全部 skip。",
+        "unittest tests.test_gpu_filters（GPU on）：17/17 pass，3.8s。"
+      ],
+      "keywords": [
+        "GPU",
+        "WGSL",
+        "wgpu",
+        "滤镜加速",
+        "胶片",
+        "clarity",
+        "LUT",
+        "AI_STUDIO_GPU_FILTER",
+        "gpu_filter",
+        "parity",
+        "降级"
+      ],
+      "related_files": [
+        "python/ai_studio/gpu/device.py",
+        "python/ai_studio/gpu/engine.py",
+        "python/ai_studio/gpu/shaders.py",
+        "python/ai_studio/gpu/lut_apply.py",
+        "python/ai_studio/gpu/film_apply.py",
+        "python/ai_studio/gpu/clarity_apply.py",
+        "python/ai_studio/film_engine.py",
+        "python/ai_studio/film_render.py",
+        "python/ai_studio/clarity.py",
+        "python/ai_studio/lutcube.py",
+        "python/ai_studio/server.py",
+        "python/bench/bench_gpu_filters.py",
+        "python/tests/test_gpu_filters.py",
+        "python/ai-studio.spec"
+      ],
+      "created_at": "2026-12-15T21:00:00+08:00",
+      "updated_at": "2026-12-15T21:00:00+08:00"
     }
   ],
-  "updated": "2026-12-14T22:10:00+08:00"
+  "updated": "2026-12-15T21:00:00+08:00"
 }

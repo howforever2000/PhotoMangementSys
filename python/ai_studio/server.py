@@ -37,7 +37,16 @@ except Exception:  # 缓存清理失败不能拖垮服务启动
 
 @app.get("/health")
 def health() -> dict:
-    return {"ok": True, "api_version": config.API_VERSION, "service": config.SERVICE_NAME}
+    # gpu_filter：不主动探测（避免无卡机器上卡健康检查），只回报已知状态；
+    # 首次滤镜调用会填充 device/backend/fallbacks 等字段。
+    from .gpu import device as gpu_device
+
+    return {
+        "ok": True,
+        "api_version": config.API_VERSION,
+        "service": config.SERVICE_NAME,
+        "gpu_filter": gpu_device.status(),
+    }
 
 
 @app.post("/shutdown")

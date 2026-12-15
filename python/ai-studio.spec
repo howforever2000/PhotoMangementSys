@@ -29,6 +29,15 @@
 import json
 import os
 
+# GPU(WGSL) 滤镜加速：wgpu 包把 wgpu_native-release.dll 放在 wgpu/resources 下，
+# 由 cffi 在运行时按包路径加载 —— PyInstaller 静态分析抓不到，必须 collect_all。
+# 收集失败（构建环境没装 wgpu）也不炸构建：代码里 gpu/device.py 会自动回退 CPU。
+try:
+    from PyInstaller.utils.hooks import collect_all
+    _WGPU_DATAS, _WGPU_BINARIES, _WGPU_HIDDEN = collect_all('wgpu')
+except Exception:  # noqa: BLE001
+    _WGPU_DATAS, _WGPU_BINARIES, _WGPU_HIDDEN = [], [], []
+
 # PyInstaller 执行 spec 时注入 SPECPATH（spec 文件所在目录）；用它定位清单，
 # 不依赖 os.getcwd()（build_ai_exe.ps1 可能与 spec 不在同一工作目录下启动）。
 _SPEC_DIR = globals().get('SPECPATH') or os.path.dirname(os.path.abspath(__file__))
@@ -52,7 +61,7 @@ _CATALOG_MODULES = _catalog_modules()
 a = Analysis(
     ['ai_studio_entry.py'],
     pathex=['.'],
-    binaries=[],
+    binaries=[] + list(_WGPU_BINARIES),
     datas=[
         # 只剩 NOTICE.txt（第三方 LUT 归属声明）；.cube 已移除但声明必须继续随包
         ('ai_studio/luts', 'ai_studio/luts'),
@@ -67,7 +76,7 @@ a = Analysis(
         ('ai_studio/frame_presets.json', 'ai_studio'),
         # OCR 的 CTC 字典（FEAT-171）：config._bundled_file 读取，漏了 → 文字提取报「字典缺失」
         ('ai_studio/ppocr_keys_v1.txt', 'ai_studio'),
-    ],
+    ] + list(_WGPU_DATAS),
     hiddenimports=[
         # uvicorn 的动态导入子模块（缺了会在运行时以字符串名 import 失败）
         'uvicorn', 'uvicorn.logging', 'uvicorn.loops.auto', 'uvicorn.loops.asyncio',
@@ -77,7 +86,13 @@ a = Analysis(
         'onnxruntime', 'onnxruntime.capi', 'onnxruntime.capi._pybind_state',
         # 表单解析依赖（import 名为 multipart，包名 python-multipart）
         'multipart',
-    ] + _CATALOG_MODULES + [
+        # GPU(WGSL) 滤镜加速：gpu 子模块是在函数内惰性 import 的，静态分析抓不到，
+        # 必须显式列；cffi/_cffi_backend 是 wgpu 加载原生 DLL 的运行时依赖。
+        'ai_studio.gpu', 'ai_studio.gpu.device', 'ai_studio.gpu.engine',
+        'ai_studio.gpu.shaders', 'ai_studio.gpu.lut_apply',
+        'ai_studio.gpu.film_apply', 'ai_studio.gpu.clarity_apply',
+        'cffi', '_cffi_backend', 'pycparser', 'rendercanvas',
+    ] + list(_WGPU_HIDDEN) + _CATALOG_MODULES + [
         # 清单之外、由 import 链引入但静态分析会漏的纯算法 / 支撑模块
         'ai_studio', 'ai_studio.catalog', 'ai_studio.recipecatalog',
         'ai_studio.critic', 'ai_studio.steptrace', 'ai_studio.logutil',

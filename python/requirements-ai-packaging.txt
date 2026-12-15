@@ -22,4 +22,12 @@ requests>=2.31
 Pillow>=10.0
 numpy>=1.26
 onnxruntime-directml==1.24.4
+# GPU(WGSL) 滤镜加速：wgpu-py 是 wgpu-native 的 Python 绑定（仅用 compute，不依赖 GUI canvas）。
+# wgpu 0.33 是 py3-none-win_amd64 wheel（自带 wgpu_native-release.dll ~8.7MB），
+# 依赖 cffi（加载 DLL）+ pycparser + rendercanvas（wgpu 包元数据要求，import 期会校验）。
+# 无可用适配器/驱动不支持时 gpu/device.py 自动回退 CPU，不影响功能。
+wgpu==0.33.0
+cffi>=1.15
+pycparser
+rendercanvas>=2.7
 pyinstaller>=6.0

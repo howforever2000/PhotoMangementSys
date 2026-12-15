@@ -131,6 +131,14 @@ def apply_cube(img_u8: np.ndarray, path_or_lut, strength: float = 1.0) -> np.nda
         lut, n = path_or_lut
         key = ("h", _lut_digest(lut), n)
     strength = float(max(0.0, min(1.0, strength)))
+    # GPU 通路：硬件三线性直接采 33³（不再建 97³ 稠密表）；不可用/太小/失败返回
+    # None → 走下面的原 CPU 路径（逐字节不变）。
+    if getattr(img_u8, "ndim", 0) == 3 and img_u8.shape[2] >= 3:
+        from .gpu import lut_apply
+
+        gpu_out = lut_apply.apply_lut_u8(img_u8, lut, n, strength, key=str(key))
+        if gpu_out is not None:
+            return gpu_out
     return _apply_nearest(img_u8, lut, n, strength, key)
 
 

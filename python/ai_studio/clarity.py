@@ -85,6 +85,15 @@ def apply_clarity(img_u8: np.ndarray, strength: float = 0.5,
     if s <= 1e-3:
         return img_u8
 
+    # GPU 通路：全分辨率两趟（下采样 / 合成）在 GPU，细节带与肤色掩码在 1/4 图
+    # （CPU 小图段）。不可用/失败返回 None → 走下面的原 numpy 实现。
+    if getattr(img_u8, "ndim", 0) == 3 and img_u8.shape[2] >= 3:
+        from .gpu import clarity_apply
+
+        gpu_out = clarity_apply.apply_clarity_u8(img_u8, s, protect_skin)
+        if gpu_out is not None:
+            return gpu_out
+
     rgb = img_u8.astype(np.float32) / 255.0
     h, w = rgb.shape[:2]
     lum = rgb @ LUMA

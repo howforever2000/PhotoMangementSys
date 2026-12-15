@@ -293,7 +293,13 @@ def exposure_for(lin: np.ndarray, f: dict, ev_bias: float = 0.0,
     用 0.5 左右 —— 滤镜的职责是给「颜色与反差的风味」，不是替用户重新曝光，
     归一太狠会把明亮的日光片整体压暗 7%（实测），那不叫自然。
     """
-    y_lin = luma_of(lin)
+    return exposure_for_luma(luma_of(lin), f, ev_bias, norm)
+
+
+def exposure_for_luma(y_lin: np.ndarray, f: dict, ev_bias: float = 0.0,
+                      norm: float = 0.80) -> Tuple[float, dict]:
+    """自动曝光归一的「亮度数组」口径（GPU 路径用 1/4 图亮度统计，省一次全分辨率
+    遍历；`exposure_for` 就是它的 `luma_of(lin)` 包装，口径完全一致）。"""
     p50 = float(np.percentile(y_lin, 50))
     p995 = float(np.percentile(y_lin, 99.5))
     target_mid = TARGET_MID - 0.014 * f["w_sunset"] - 0.010 * f["w_backlit"]
@@ -498,41 +504,47 @@ def add_halation(lin: np.ndarray, strength: float, mode: str = "glow",
 
     # 亮度与阈值都在 1/4 图上算：光晕是纯低频量，全分辨率算 percentile 在 12MP 上是
     # 100ms 级开销，换不到任何视觉差异（光晕层峰值差 <0.5%）。
-    short = min(h, w) // 4
     y_s = _down4(luma_of(lin))
+    glow, tint = halation_glow(y_s, h, w, strength, mode, scale, warmth)
+    if glow is None:
+        return lin
+    glow_up = _up4_smooth(glow, h, w)
+    return lin + glow_up[..., None] * tint
+
+
+def halation_glow(y_s: np.ndarray, h: int, w: int, strength: float,
+                  mode: str = "glow", scale: float = 1.0,
+                  warmth: float = 1.0):
+    """1/4 图亮度 → (1/4 图光晕场 float32, 色偏 tint)；没有光晕时返回 (None, None)。
+
+    拆出来给 GPU 路径共用：全分辨率的 `_up4_smooth` 放大那一趟交给 shader（4×4 个
+    全分辨率像素的最近邻重复 + 1-2-1 平滑在 GPU 上是零成本），CPU 只算 1/4 图的 FFT。
+    口径与 `add_halation` 逐字一致（原实现就是「down4 → 这段 → up4_smooth → 加 tint」）。
+    """
+    if strength <= 1e-4 or scale <= 1e-4:
+        return None, None
+    if min(h, w) < 8:
+        return None, None
+    short = min(h, w) // 4
     src = _halation_source(y_s, mode)
     if float(src.max()) <= 1e-6:
-        return lin             # 画面里没有高光 → 一点都不动（暗部零污染）
-
+        return None, None      # 画面里没有高光 → 一点都不动（暗部零污染）
     # λ_s 下限取 1.5px（在 1/4 图上）而不是 1px：小图里 0.008×短边 会掉到 1px 以下，
     # 那就是亚像素级的核 —— 近场核比像素还小等价于没卷积，光晕边界会留下硬边。
-    # 下限取 1.5 而不是 2.0：2.0 会在「全图长边 853px」（2400万图缩到预览 1280 后的
-    # 短边）就把 1.7 夹成 2.0，造成**预览与出片光晕半径不一致**；1.5 只在短边 <750px
-    # 时才生效，落在真图片尺寸之下。
     lam_s = max(1.5, _HAL_LAMBDA_S * short)
     lam_h = max(1.5 * lam_s, _HAL_LAMBDA_H * short)
     glow = _fft_glow(src, lam_s, lam_h)
-
-    # 只保留「亮处的光漏到暗处」那部分：卷积核和恒为 1，纯色场卷积后等于自己，
-    # 所以 `glow - src` 在**任何平坦区域恒为 0** —— 纯色图 / 欠曝图 / 高调白底图
-    # 自动不受影响，不需要用百分位去猜「有没有高光」（那会在「白墙 + 几件深色家具」
-    # 这类真照片上误判成平坦，见 ab_halation_render 的教训）。
-    # `max(..., 0)` 不取负：光晕只加不减，否则亮区内部（glow < src）会出现暗边。
+    # 只保留「亮处的光漏到暗处」那部分：`glow - src` 在平坦区域恒为 0。
     glow = np.maximum(glow - src, 0.0)
-
-    # 峰值归一：把 strength 定义成「光晕峰值增量」，于是同一套配方在不同照片上亮度
-    # 一致（与 exp_norm / TARGET_MID 同一个产品目标）。代价是不再体现「亮部面积越大
-    # 光晕总量越多」的物理性 —— 对滤镜来说跨场景稳定优先。
+    # 峰值归一：把 strength 定义成「光晕峰值增量」，跨场景亮度一致。
     peak = float(glow.max())
     if peak <= max(_HAL_MIN_PEAK, 0.02 * float(src.max())):
-        return lin             # 没有可起晕的高光（或只剩浮点噪声）
+        return None, None
     glow *= (strength * scale * _HAL_GAIN) / peak
-
-    glow = _up4_smooth(glow, h, w)
     # 色偏随画面彩度收敛：w=0 时是中性白光晕（[1,1,1]），w=1 时是暖红。
-    w = float(np.clip(warmth, 0.0, 1.0))
-    tint = np.array([1.0, 1.0 - 0.58 * w, 1.0 - 0.80 * w], dtype=np.float32)
-    return lin + glow[..., None] * tint
+    ww = float(np.clip(warmth, 0.0, 1.0))
+    tint = np.array([1.0, 1.0 - 0.58 * ww, 1.0 - 0.80 * ww], dtype=np.float32)
+    return glow.astype(np.float32), tint
 
 
 def add_grain(y: np.ndarray, amount: float, seed: int) -> np.ndarray:
@@ -832,6 +844,15 @@ def adapt_params(recipe: dict, f: dict, palette: dict | None = None) -> dict:
     return p
 
 
+def skin_mask_small(lin_s: np.ndarray, p: dict, exp_scale: float) -> np.ndarray:
+    """1/4 图线性光（已 clip 到 [0,1]）→ 1/4 图肤色蒙版（未放大）。
+
+    `render_lut` 与 GPU 路径共用：曲线查表 → YCbCr 阈值 + 0.5px 高斯羽化。
+    """
+    y_s = curve_apply(lin_s, exp_scale, curve_tables(p))
+    return _skin_mask_from(y_s, blur=0.5)
+
+
 def _skin_mask_from(y: np.ndarray, blur: float = 2.0) -> np.ndarray:
     """显示域判定肤色 → 羽化。只在 w_skin>0 时才走到这里。
 
@@ -862,6 +883,10 @@ _FILM_LUT_N = 33
 _FILM_DENSE_N = 97
 _FILM_LUT_CACHE: "OrderedDict[tuple, np.ndarray]" = OrderedDict()
 _FILM_LUT_CACHE_MAX = 16
+_FILM_GRID_CACHE: "OrderedDict[tuple, np.ndarray]" = OrderedDict()
+_FILM_GRID_CACHE_MAX = 8
+_GRADE_GRID_CACHE: "OrderedDict[tuple, np.ndarray]" = OrderedDict()
+_GRADE_GRID_CACHE_MAX = 8
 # 查表按**像素数**分块：8MP 全图一次 gather 要开 96MB 临时数组，直接掉到内存带宽上；
 # 每块控制在 ~10MB 以内才能让稠密表（10.9MB）留在 L3 里。
 _FILM_CHUNK_PIXELS = 320_000
@@ -936,6 +961,24 @@ def _bake_film_lut(p: dict, exp_scale: float, mask_level: float) -> np.ndarray:
     inner = np.float32(mask_level) if mask_level > 0 else None
     out = _pointwise_chain(lin, p, exp_scale, curve_tables(p), inner)
     return np.ascontiguousarray(out, dtype=np.float32)
+
+
+def film_lut_grid(p: dict, exp_scale: float, mask_level: float) -> np.ndarray:
+    """33³ 胶片 LUT **原表**（float32 display [0,1]，轴序 [r][g][b]）。
+
+    给 GPU 3D 纹理用：硬件三线性直接采 33³，不需要 `_densify` 到 97³。
+    与 `film_lut` 共用同一个 `_bake_film_lut` 上游（单一数学口径）。
+    """
+    key = (_lut_key(p, exp_scale), float(mask_level))
+    hit = _FILM_GRID_CACHE.get(key)
+    if hit is not None:
+        _FILM_GRID_CACHE.move_to_end(key)
+        return hit
+    grid = _bake_film_lut(p, exp_scale, mask_level)
+    _FILM_GRID_CACHE[key] = grid
+    while len(_FILM_GRID_CACHE) > _FILM_GRID_CACHE_MAX:
+        _FILM_GRID_CACHE.popitem(last=False)
+    return grid
 
 
 def _densify(lut: np.ndarray, n: int, d: int) -> np.ndarray:
@@ -1117,6 +1160,53 @@ def _palette_lut(pal, offset: float) -> np.ndarray:
     return out
 
 
+def adapted_params(recipe: dict, stats: dict, look: float = 1.0) -> dict:
+    """stats → 适配好的参数 p（含 look 放大与默认键）。
+
+    `render` / `render_lut` / GPU 路径三处共用：以前 render 与 render_lut 各抄一份
+    look 放大，再给 GPU 抄第三份就一定会漂移。
+    """
+    p = adapt_params(recipe, stats["features"], stats.get("palette"))
+    lk = float(look)
+    if abs(lk - 1.0) > 1e-3:
+        # 注意是在**已按场景收敛过的 p** 上放大，不是 recipe 原始值 ——
+        # 否则 look != 1.0 时会把 adapt_params 的 color_look 收敛整个抵消掉。
+        p["shadow_tint"] = tuple(v * (1.0 + (lk - 1.0) * 2.2) for v in p["shadow_tint"])
+        p["high_tint"] = tuple(v * (1.0 + (lk - 1.0) * 2.2) for v in p["high_tint"])
+        p["hue_strength"] = float(p["hue_strength"] * (1.0 + (lk - 1.0) * 0.8))
+        p["chroma"] = [(h, 1.0 + (v - 1.0) * (1.0 + (lk - 1.0) * 0.9)) for h, v in p["chroma"]]
+        p["s_curve"] = float(np.clip(p["s_curve"] * (1.0 + (lk - 1.0) * 0.14), 1.0, 1.6))
+        ts = p.get("tone_shading")
+        if ts:
+            fk = 1.0 + (lk - 1.0) * 0.8
+            p["tone_shading"] = {nm: (v[0] * fk, v[1] * fk) for nm, v in ts.items()}
+    p.setdefault("skin_protect", 0.0)
+    p.setdefault("s_curve", 1.0)
+    return p
+
+
+def grade_lut_grid(preset_id: str, preset: dict, strength: float = 1.0) -> np.ndarray:
+    """L2 后调（`apply_grade`）的 33³ LUT 原表（display 域均匀网格，轴序 [r][g][b]）。
+
+    `apply_grade` 是纯逐点函数（分色调 + Lab 降饱和 + 对比 + 抬黑 + 柔光收口），
+    在 24MP 上跑一次要 ~7s —— 烘成 33³ 表只要几十 ms，GPU 查一次就是一趟点运算。
+    """
+    key = (str(preset_id), round(float(strength), 4))
+    hit = _GRADE_GRID_CACHE.get(key)
+    if hit is not None:
+        _GRADE_GRID_CACHE.move_to_end(key)
+        return hit
+    u = np.linspace(0.0, 1.0, _FILM_LUT_N, dtype=np.float32)
+    r, g, b = np.meshgrid(u, u, u, indexing="ij")
+    x = np.stack([r, g, b], axis=-1).astype(np.float32)
+    out = np.clip(_grade_float(x, preset, float(np.clip(strength, 0.0, 1.4))), 0.0, 1.0)
+    grid = np.ascontiguousarray(out, dtype=np.float32)
+    _GRADE_GRID_CACHE[key] = grid
+    while len(_GRADE_GRID_CACHE) > _GRADE_GRID_CACHE_MAX:
+        _GRADE_GRID_CACHE.popitem(last=False)
+    return grid
+
+
 def _param_meta(p: dict) -> dict:
     """render/render_lut 回传的参数快照（JSON 安全）：去掉私有键、元组转列表。"""
     out: dict = {}
@@ -1169,24 +1259,7 @@ def render(rgb: np.ndarray, recipe: dict, stats: dict, seed: int = 0,
     wb_strength = stats["wb_strength"]
 
     lin = decode_u8(rgb)
-    p = adapt_params(recipe, f, stats.get("palette"))
-
-    lk = float(look)
-    if abs(lk - 1.0) > 1e-3:
-        # 注意是在**已按场景收敛过的 p** 上放大，不是 recipe 原始值 ——
-        # 否则 look != 1.0 时会把 adapt_params 的 color_look 收敛整个抵消掉。
-        p["shadow_tint"] = tuple(v * (1.0 + (lk - 1.0) * 2.2) for v in p["shadow_tint"])
-        p["high_tint"] = tuple(v * (1.0 + (lk - 1.0) * 2.2) for v in p["high_tint"])
-        p["hue_strength"] = float(p["hue_strength"] * (1.0 + (lk - 1.0) * 0.8))
-        p["chroma"] = [(h, 1.0 + (v - 1.0) * (1.0 + (lk - 1.0) * 0.9)) for h, v in p["chroma"]]
-        p["s_curve"] = float(np.clip(p["s_curve"] * (1.0 + (lk - 1.0) * 0.14), 1.0, 1.6))
-        ts = p.get("tone_shading")
-        if ts:
-            fk = 1.0 + (lk - 1.0) * 0.8
-            p["tone_shading"] = {nm: (v[0] * fk, v[1] * fk) for nm, v in ts.items()}
-
-    p.setdefault("skin_protect", 0.0)
-    p.setdefault("s_curve", 1.0)
+    p = adapted_params(recipe, stats, look)
 
     g = 1.0 + (gains - 1.0) * wb_strength
     lin = np.clip(lin * g.astype(np.float32), 0.0, None)
@@ -1247,22 +1320,7 @@ def render_lut(rgb: np.ndarray, recipe: dict, stats: dict, seed: int = 0,
     wb_strength = stats["wb_strength"]
 
     lin = decode_u8(rgb)
-    p = adapt_params(recipe, f, stats.get("palette"))
-
-    lk = float(look)
-    if abs(lk - 1.0) > 1e-3:
-        p["shadow_tint"] = tuple(v * (1.0 + (lk - 1.0) * 2.2) for v in p["shadow_tint"])
-        p["high_tint"] = tuple(v * (1.0 + (lk - 1.0) * 2.2) for v in p["high_tint"])
-        p["hue_strength"] = float(p["hue_strength"] * (1.0 + (lk - 1.0) * 0.8))
-        p["chroma"] = [(h, 1.0 + (v - 1.0) * (1.0 + (lk - 1.0) * 0.9)) for h, v in p["chroma"]]
-        p["s_curve"] = float(np.clip(p["s_curve"] * (1.0 + (lk - 1.0) * 0.14), 1.0, 1.6))
-        ts = p.get("tone_shading")
-        if ts:
-            fk = 1.0 + (lk - 1.0) * 0.8
-            p["tone_shading"] = {nm: (v[0] * fk, v[1] * fk) for nm, v in ts.items()}
-
-    p.setdefault("skin_protect", 0.0)
-    p.setdefault("s_curve", 1.0)
+    p = adapted_params(recipe, stats, look)
 
     g = 1.0 + (gains - 1.0) * wb_strength
     lin = np.clip(lin * g.astype(np.float32), 0.0, None)
@@ -1280,9 +1338,7 @@ def render_lut(rgb: np.ndarray, recipe: dict, stats: dict, seed: int = 0,
     if sp > 0:
         # 蒙版在 1/4 图上算：它本来就是 YCbCr 阈值 + 2px 高斯羽化的低频量，
         # 4× 降采样后羽化半径要同比缩到 0.5 才等价。全分辨率算这段是 400ms。
-        lin_s = _down4(np.clip(lin, 0.0, 1.0))
-        y_s = curve_apply(lin_s, exp_scale, curve_tables(p))
-        m_s = _skin_mask_from(y_s, blur=0.5)
+        m_s = skin_mask_small(_down4(np.clip(lin, 0.0, 1.0)), p, exp_scale)
         mask = np.clip(_up4_smooth(m_s, h, w), 0.0, 1.0)
         hot = mask > 0.02
         if hot.any():
@@ -1306,6 +1362,16 @@ def apply_grade(rgb: np.ndarray, preset: dict, strength: float = 1.0) -> np.ndar
     if s <= 1e-3:
         return rgb
     x = rgb.astype(np.float32) / 255.0
+    x = _grade_float(x, preset, s)
+    return np.clip(x * 255.0 + 0.5, 0, 255).astype(np.uint8)
+
+
+def _grade_float(x: np.ndarray, preset: dict, s: float) -> np.ndarray:
+    """`apply_grade` 的浮点核心（display [0,1] 入、出）。
+
+    拆出来给 `grade_lut_grid` 烘 33³ 表用 —— 同一份公式，CPU 逐像素与 GPU 查表
+    共用一个上游（与 `curve_tables` / `_bake_film_lut` 同一纪律）。
+    """
     l = luma_of(x)
     for zone, w in (("shadow", (1.0 - l) ** 2), ("mid", 4.0 * l * (1.0 - l)), ("high", l ** 2)):
         x = x + np.array(preset[zone], np.float32) * (w[..., None] * s)
@@ -1322,4 +1388,4 @@ def apply_grade(rgb: np.ndarray, preset: dict, strength: float = 1.0) -> np.ndar
     x = np.clip(0.5 + (x - 0.5) * k, 0.0, None)
     x = compress_gamut(np.clip(x, 0.0, 1.2))
     x = soft_limit(x)
-    return np.clip(x * 255.0 + 0.5, 0, 255).astype(np.uint8)
+    return x
