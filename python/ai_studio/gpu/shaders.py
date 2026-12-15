@@ -37,6 +37,595 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 """
 
+# ---------------------------------------------------------------- 通用单通道盒式模糊
+# 给 clarity 的 1/4 图细节带、祛痘/磨皮、relight.low_pass 共用。
+# 一行（或一列）一个线程，沿行/列做滑窗求和：
+#   mode 0（edge）  : 边缘复制填充（= film_engine._box / blemish.blur_f；窗口宽恒为 2r+1）
+#   mode 1（shrink）: 边缘收缩窗口（= relight._box1d_last；分母是实际窗口长度）
+WGSL_BOX = """
+struct BlurP { w: u32, h: u32, r: u32, mode: u32 };
+@group(0) @binding(0) var<uniform> B: BlurP;
+@group(0) @binding(1) var<storage, read> b_src: array<f32>;
+@group(0) @binding(2) var<storage, read_write> b_dst: array<f32>;
+
+@compute @workgroup_size(64, 1, 1)
+fn rows(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= B.h) { return; }
+  let n = i32(B.w);
+  let r = i32(B.r);
+  let base = gid.x * B.w;
+  var s = 0.0;
+  var cnt = 1.0;
+  if (B.mode == 0u) {
+    for (var k: i32 = -r; k <= r; k = k + 1) {
+      s = s + b_src[base + u32(clamp(k, 0, n - 1))];
+    }
+    cnt = f32(2 * r + 1);
+  } else {
+    // shrink 口径 = relight._box1d_last 的**现有**行为：右端上界是 min(i+r+1, n-1)
+    // （比标准窗口多含一个元素），分母是 min(i+r+1, n) - max(i-r, 0)。
+    // 宁可先逐位对齐现有 CPU 行为，不在“加速”里静默改人脸打光的观感。
+    let hi0 = min(r + 1, n - 1);
+    for (var k: i32 = 0; k <= hi0; k = k + 1) {
+      s = s + b_src[base + u32(k)];
+    }
+    cnt = f32(min(r + 1, n));
+  }
+  b_dst[base] = s / cnt;
+  for (var i: i32 = 1; i < n; i = i + 1) {
+    // 每 32 像素重算一次窗口和：滑窗加减在 f32 上跑上千像素会累积漂移。
+    if (i % 32 == 0) {
+      s = 0.0;
+      if (B.mode == 0u) {
+        for (var k: i32 = -r; k <= r; k = k + 1) {
+          s = s + b_src[base + u32(clamp(i + k, 0, n - 1))];
+        }
+      } else {
+        let lo = max(0, i - r);
+        let hi = min(i + r + 1, n - 1);
+        for (var k: i32 = lo; k <= hi; k = k + 1) {
+          s = s + b_src[base + u32(k)];
+        }
+      }
+    } else if (B.mode == 0u) {
+      let rem = clamp(i - 1 - r, 0, n - 1);
+      let add = clamp(i + r, 0, n - 1);
+      s = s - b_src[base + u32(rem)] + b_src[base + u32(add)];
+    } else {
+      if (i - 1 - r >= 0) { s = s - b_src[base + u32(i - 1 - r)]; }
+      if (i + r + 1 <= n - 1) { s = s + b_src[base + u32(i + r + 1)]; }
+    }
+    if (B.mode != 0u) { cnt = f32(min(i + r + 1, n) - max(0, i - r)); }
+    b_dst[base + u32(i)] = s / cnt;
+  }
+}
+
+@compute @workgroup_size(64, 1, 1)
+fn cols(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= B.w) { return; }
+  let n = i32(B.h);
+  let r = i32(B.r);
+  let x = gid.x;
+  let stride = B.w;
+  var s = 0.0;
+  var cnt = 1.0;
+  if (B.mode == 0u) {
+    for (var k: i32 = -r; k <= r; k = k + 1) {
+      s = s + b_src[u32(clamp(k, 0, n - 1)) * stride + x];
+    }
+    cnt = f32(2 * r + 1);
+  } else {
+    let hi0 = min(r + 1, n - 1);
+    for (var k: i32 = 0; k <= hi0; k = k + 1) {
+      s = s + b_src[u32(k) * stride + x];
+    }
+    cnt = f32(min(r + 1, n));
+  }
+  b_dst[x] = s / cnt;
+  for (var i: i32 = 1; i < n; i = i + 1) {
+    if (i % 32 == 0) {
+      s = 0.0;
+      if (B.mode == 0u) {
+        for (var k: i32 = -r; k <= r; k = k + 1) {
+          s = s + b_src[u32(clamp(i + k, 0, n - 1)) * stride + x];
+        }
+      } else {
+        let lo = max(0, i - r);
+        let hi = min(i + r + 1, n - 1);
+        for (var k: i32 = lo; k <= hi; k = k + 1) {
+          s = s + b_src[u32(k) * stride + x];
+        }
+      }
+    } else if (B.mode == 0u) {
+      let rem = clamp(i - 1 - r, 0, n - 1);
+      let add = clamp(i + r, 0, n - 1);
+      s = s - b_src[u32(rem) * stride + x] + b_src[u32(add) * stride + x];
+    } else {
+      if (i - 1 - r >= 0) { s = s - b_src[u32(i - 1 - r) * stride + x]; }
+      if (i + r + 1 <= n - 1) { s = s + b_src[u32(i + r + 1) * stride + x]; }
+    }
+    if (B.mode != 0u) { cnt = f32(min(i + r + 1, n) - max(0, i - r)); }
+    b_dst[u32(i) * stride + x] = s / cnt;
+  }
+}
+"""
+
+# clarity：1/4 图 rgb → 亮度 ls（点运算，1 线程/像素）
+WGSL_CLARITY_LS = """
+const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
+struct LsP { w: u32, h: u32 };
+@group(0) @binding(0) var<uniform> L: LsP;
+@group(0) @binding(1) var<storage, read> l_small: array<f32>;
+@group(0) @binding(2) var<storage, read_write> l_ls: array<f32>;
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= L.w || gid.y >= L.h) { return; }
+  let j = gid.y * L.w + gid.x;
+  let c = vec3<f32>(l_small[j * 4u], l_small[j * 4u + 1u], l_small[j * 4u + 2u]);
+  l_ls[j] = dot(c, LUMA);
+}
+"""
+
+# clarity：band = 0.45*ls + 0.55*base - mid（对应 clarity._detail_band）
+WGSL_BAND_MIX = """
+struct BmP { n: u32, pad0: u32, pad1: u32, pad2: u32 };
+@group(0) @binding(0) var<uniform> M: BmP;
+@group(0) @binding(1) var<storage, read> m_ls: array<f32>;
+@group(0) @binding(2) var<storage, read> m_base: array<f32>;
+@group(0) @binding(3) var<storage, read> m_mid: array<f32>;
+@group(0) @binding(4) var<storage, read_write> m_band: array<f32>;
+
+@compute @workgroup_size(64, 1, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= M.n) { return; }
+  let i = gid.x;
+  m_band[i] = 0.45 * m_ls[i] + 0.55 * m_base[i] - m_mid[i];
+}
+"""
+
+# ---------------------------------------------------------------- 四通道盒式模糊
+# 给 skin_apply 用：Lab / RGB 按 vec4 交错存（每像素 4 个 f32），三个通道一趟模糊完，
+# dispatch 数比单通道×3 少三分之二。只支持 mode 0（边缘复制）。
+WGSL_BOX4 = """
+struct BlurP { w: u32, h: u32, r: u32, pad: u32 };
+@group(0) @binding(0) var<uniform> B: BlurP;
+@group(0) @binding(1) var<storage, read> b_src: array<f32>;
+@group(0) @binding(2) var<storage, read_write> b_dst: array<f32>;
+
+@compute @workgroup_size(64, 1, 1)
+fn rows(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= B.h) { return; }
+  let n = i32(B.w);
+  let r = i32(B.r);
+  let rowbase = gid.x * B.w;
+  var s = vec4<f32>(0.0);
+  for (var k: i32 = -r; k <= r; k = k + 1) {
+    let off = (rowbase + u32(clamp(k, 0, n - 1))) * 4u;
+    s = s + vec4<f32>(b_src[off], b_src[off + 1u], b_src[off + 2u], b_src[off + 3u]);
+  }
+  let cnt = f32(2 * r + 1);
+  var ob = rowbase * 4u;
+  b_dst[ob] = s.x / cnt; b_dst[ob + 1u] = s.y / cnt;
+  b_dst[ob + 2u] = s.z / cnt; b_dst[ob + 3u] = s.w / cnt;
+  for (var i: i32 = 1; i < n; i = i + 1) {
+    let ro = (rowbase + u32(clamp(i - 1 - r, 0, n - 1))) * 4u;
+    let ao = (rowbase + u32(clamp(i + r, 0, n - 1))) * 4u;
+    s = s - vec4<f32>(b_src[ro], b_src[ro + 1u], b_src[ro + 2u], b_src[ro + 3u])
+          + vec4<f32>(b_src[ao], b_src[ao + 1u], b_src[ao + 2u], b_src[ao + 3u]);
+    ob = (rowbase + u32(i)) * 4u;
+    b_dst[ob] = s.x / cnt; b_dst[ob + 1u] = s.y / cnt;
+    b_dst[ob + 2u] = s.z / cnt; b_dst[ob + 3u] = s.w / cnt;
+  }
+}
+
+@compute @workgroup_size(64, 1, 1)
+fn cols(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= B.w) { return; }
+  let n = i32(B.h);
+  let r = i32(B.r);
+  let x = gid.x * 4u;
+  let stride = B.w * 4u;
+  var s = vec4<f32>(0.0);
+  for (var k: i32 = -r; k <= r; k = k + 1) {
+    let off = u32(clamp(k, 0, n - 1)) * stride + x;
+    s = s + vec4<f32>(b_src[off], b_src[off + 1u], b_src[off + 2u], b_src[off + 3u]);
+  }
+  let cnt = f32(2 * r + 1);
+  b_dst[x] = s.x / cnt; b_dst[x + 1u] = s.y / cnt;
+  b_dst[x + 2u] = s.z / cnt; b_dst[x + 3u] = s.w / cnt;
+  for (var i: i32 = 1; i < n; i = i + 1) {
+    let ro = u32(clamp(i - 1 - r, 0, n - 1)) * stride + x;
+    let ao = u32(clamp(i + r, 0, n - 1)) * stride + x;
+    s = s - vec4<f32>(b_src[ro], b_src[ro + 1u], b_src[ro + 2u], b_src[ro + 3u])
+          + vec4<f32>(b_src[ao], b_src[ao + 1u], b_src[ao + 2u], b_src[ao + 3u]);
+    let ob = u32(i) * stride + x;
+    b_dst[ob] = s.x / cnt; b_dst[ob + 1u] = s.y / cnt;
+    b_dst[ob + 2u] = s.z / cnt; b_dst[ob + 3u] = s.w / cnt;
+  }
+}
+"""
+
+# ---------------------------------------------------------------- 点运算 / Lab 辅助
+# 与 colortransfer.rgb_to_lab / lab_to_rgb 逐式对齐（矩阵/白点/分段函数同值）。
+LAB_WGSL_FUNCS = """
+const D3 = 0.008856451679035631;
+
+fn srgb_dec1(x: f32) -> f32 {
+  return select(pow((x + 0.055) / 1.055, 2.4), x / 12.92, x <= 0.04045);
+}
+
+fn srgb_enc1(x: f32) -> f32 {
+  let c = clamp(x, 0.0, 1.0);
+  return select(1.055 * pow(c, 0.4166666666666667) - 0.055, c * 12.92, c <= 0.0031308);
+}
+
+fn cbrt1(t: f32) -> f32 {
+  if (t <= 0.0) { return 0.0; }
+  return pow(t, 0.3333333333333333);
+}
+
+// u8 RGB → CIELAB（L,a,b）
+fn rgb_u8_to_lab(r8: f32, g8: f32, b8: f32) -> vec3<f32> {
+  let lin = vec3<f32>(srgb_dec1(r8 / 255.0), srgb_dec1(g8 / 255.0), srgb_dec1(b8 / 255.0));
+  let X = (0.4124564 * lin.r + 0.3575761 * lin.g + 0.1804375 * lin.b) / 0.95047;
+  let Y = 0.2126729 * lin.r + 0.7151522 * lin.g + 0.0721750 * lin.b;
+  let Z = (0.0193339 * lin.r + 0.1191920 * lin.g + 0.9503041 * lin.b) / 1.08883;
+  let fx = select(X / (3.0 * 0.20689655172413793 * 0.20689655172413793) + 0.13793103448275862,
+                  cbrt1(X), X > D3);
+  let fy = select(Y / (3.0 * 0.20689655172413793 * 0.20689655172413793) + 0.13793103448275862,
+                  cbrt1(Y), Y > D3);
+  let fz = select(Z / (3.0 * 0.20689655172413793 * 0.20689655172413793) + 0.13793103448275862,
+                  cbrt1(Z), Z > D3);
+  return vec3<f32>(116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz));
+}
+
+fn finv1(t: f32) -> f32 {
+  return select(3.0 * 0.20689655172413793 * 0.20689655172413793 * (t - 0.13793103448275862),
+                t * t * t, t > 0.20689655172413793);
+}
+
+// CIELAB → sRGB 浮点（0..1，未量化；调用方自行 *255+0.5 取整）
+fn lab_to_srgb(lab: vec3<f32>) -> vec3<f32> {
+  let fy = (lab.x + 16.0) / 116.0;
+  let fx = fy + lab.y / 500.0;
+  let fz = fy - lab.z / 200.0;
+  let X = finv1(fx) * 0.95047;
+  let Y = finv1(fy);
+  let Z = finv1(fz) * 1.08883;
+  let lr = 3.240454912185669 * X - 1.5371389389038086 * Y - 0.4985315799713135 * Z;
+  let lg = -0.969266414642334 * X + 1.8760108947753906 * Y + 0.041556086391210556 * Z;
+  let lb = 0.055643416941165924 * X - 0.20402584969997406 * Y + 1.057225227355957 * Z;
+  return vec3<f32>(srgb_enc1(lr), srgb_enc1(lg), srgb_enc1(lb));
+}
+"""
+
+WGSL_LAB_SPLIT = LAB_WGSL_FUNCS + """
+struct Sz { w: u32, h: u32, pad0: u32, pad1: u32 };
+@group(0) @binding(0) var<uniform> Z: Sz;
+@group(0) @binding(1) var<storage, read> s_src: array<u32>;
+@group(0) @binding(2) var<storage, read_write> s_lab: array<f32>;
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= Z.w || gid.y >= Z.h) { return; }
+  let i = gid.y * Z.w + gid.x;
+  let px = s_src[i];
+  let lab = rgb_u8_to_lab(f32(px & 255u), f32((px >> 8u) & 255u), f32((px >> 16u) & 255u));
+  let o = i * 4u;
+  s_lab[o] = lab.x; s_lab[o + 1u] = lab.y; s_lab[o + 2u] = lab.z; s_lab[o + 3u] = 0.0;
+}
+"""
+
+WGSL_RGB_SPLIT = """
+struct Sz { w: u32, h: u32, pad0: u32, pad1: u32 };
+@group(0) @binding(0) var<uniform> Z: Sz;
+@group(0) @binding(1) var<storage, read> r_src: array<u32>;
+@group(0) @binding(2) var<storage, read_write> r_dst: array<f32>;
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= Z.w || gid.y >= Z.h) { return; }
+  let i = gid.y * Z.w + gid.x;
+  let px = r_src[i];
+  let o = i * 4u;
+  r_dst[o] = f32(px & 255u);
+  r_dst[o + 1u] = f32((px >> 8u) & 255u);
+  r_dst[o + 2u] = f32((px >> 16u) & 255u);
+  r_dst[o + 3u] = 0.0;
+}
+"""
+
+# 祛痘：残差 = Lab - 局部均值（只算 L/a 两路）
+WGSL_BLEMISH_RESID = """
+struct Np { n: u32, pad0: u32, pad1: u32, pad2: u32 };
+@group(0) @binding(0) var<uniform> N: Np;
+@group(0) @binding(1) var<storage, read> r_lab: array<f32>;
+@group(0) @binding(2) var<storage, read> r_loc: array<f32>;
+@group(0) @binding(3) var<storage, read_write> r_res: array<f32>;
+
+@compute @workgroup_size(64, 1, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= N.n) { return; }
+  let o = gid.x * 4u;
+  r_res[o] = r_lab[o] - r_loc[o];
+  r_res[o + 1u] = r_lab[o + 1u] - r_loc[o + 1u];
+  r_res[o + 2u] = 0.0;
+  r_res[o + 3u] = 0.0;
+}
+"""
+
+# 祛痘：判据 → smoothstep 通过量 → 乘掩码
+WGSL_BLEMISH_SCORE = """
+struct Np { n: u32, pad0: u32, pad1: u32, pad2: u32 };
+@group(0) @binding(0) var<uniform> N: Np;
+@group(0) @binding(1) var<storage, read> c_coh: array<f32>;
+@group(0) @binding(2) var<storage, read> c_mask: array<f32>;
+@group(0) @binding(3) var<storage, read_write> c_alpha: array<f32>;
+
+@compute @workgroup_size(64, 1, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= N.n) { return; }
+  let i = gid.x;
+  let coh_l = c_coh[i * 4u];
+  let coh_a = c_coh[i * 4u + 1u];
+  let red = clamp(coh_a / 3.0, 0.0, 1.0);
+  let dark = clamp(-coh_l / 4.5, 0.0, 1.0);
+  let bright = clamp(coh_l / 7.0, 0.0, 1.0);
+  let score = clamp(max(red, max(dark, bright)), 0.0, 1.0);
+  let sm = score * score * (3.0 - 2.0 * score);
+  c_alpha[i] = sm * clamp(c_mask[i], 0.0, 1.0);
+}
+"""
+
+# 祛痘：alpha = blur(mask*score) * mask * amt；edge = blur(mask) * mask
+WGSL_BLEMISH_FINISH = """
+struct Fp { n: u32, pad0: u32, pad1: u32, pad2: u32, amt: f32, pad3: f32, pad4: f32, pad5: f32 };
+@group(0) @binding(0) var<uniform> F: Fp;
+@group(0) @binding(1) var<storage, read> f_alpha_blur: array<f32>;
+@group(0) @binding(2) var<storage, read> f_mask_blur: array<f32>;
+@group(0) @binding(3) var<storage, read> f_mask: array<f32>;
+@group(0) @binding(4) var<storage, read_write> f_alpha: array<f32>;
+@group(0) @binding(5) var<storage, read_write> f_edge: array<f32>;
+
+@compute @workgroup_size(64, 1, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= F.n) { return; }
+  let i = gid.x;
+  let m = clamp(f_mask[i], 0.0, 1.0);
+  f_alpha[i] = f_alpha_blur[i] * m * F.amt;
+  f_edge[i] = f_mask_blur[i] * m;
+}
+"""
+
+# 祛痘：Lab 回归 → Lab→sRGB（u8 量化）→ 按 edge 贴回原图
+WGSL_BLEMISH_APPLY = LAB_WGSL_FUNCS + """
+struct Apl { w: u32, h: u32, pad0: u32, pad1: u32 };
+@group(0) @binding(0) var<uniform> P: Apl;
+@group(0) @binding(1) var<storage, read> a_src: array<u32>;
+@group(0) @binding(2) var<storage, read> a_lab: array<f32>;
+@group(0) @binding(3) var<storage, read> a_loc: array<f32>;
+@group(0) @binding(4) var<storage, read> a_alpha: array<f32>;
+@group(0) @binding(5) var<storage, read> a_edge: array<f32>;
+@group(0) @binding(6) var<storage, read_write> a_dst: array<u32>;
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= P.w || gid.y >= P.h) { return; }
+  let i = gid.y * P.w + gid.x;
+  let o = i * 4u;
+  let alpha = a_alpha[i];
+  let edge = clamp(a_edge[i], 0.0, 1.0);
+  let l2 = a_lab[o] + (a_loc[o] - a_lab[o]) * alpha;
+  let a2 = a_lab[o + 1u] + (a_loc[o + 1u] - a_lab[o + 1u]) * alpha * 1.1;
+  let b2 = a_lab[o + 2u] + (a_loc[o + 2u] - a_lab[o + 2u]) * alpha;
+  let srgb = lab_to_srgb(vec3<f32>(l2, a2, b2));
+  let fixed = floor(clamp(srgb, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0 + 0.5);
+  let px = a_src[i];
+  let src = vec3<f32>(f32(px & 255u), f32((px >> 8u) & 255u), f32((px >> 16u) & 255u));
+  let out = floor(clamp(src * (1.0 - edge) + fixed * edge + 0.5, vec3<f32>(0.0), vec3<f32>(255.0)));
+  let q = vec3<u32>(out);
+  a_dst[i] = q.x | (q.y << 8u) | (q.z << 16u) | (255u << 24u);
+}
+"""
+
+# 磨皮：high = src - low；smoothed = low + high * (keep + (1-keep)*(1-s))
+WGSL_SKIN_BASE = """
+struct Sp { n: u32, pad0: u32, pad1: u32, pad2: u32,
+            keep_eff: f32, pad3: f32, pad4: f32, pad5: f32 };
+@group(0) @binding(0) var<uniform> S: Sp;
+@group(0) @binding(1) var<storage, read> s_src: array<f32>;
+@group(0) @binding(2) var<storage, read> s_low: array<f32>;
+@group(0) @binding(3) var<storage, read_write> s_high: array<f32>;
+@group(0) @binding(4) var<storage, read_write> s_smooth: array<f32>;
+
+@compute @workgroup_size(64, 1, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= S.n) { return; }
+  let o = gid.x * 4u;
+  for (var c: u32 = 0u; c < 3u; c = c + 1u) {
+    let src = s_src[o + c];
+    let low = s_low[o + c];
+    let high = src - low;
+    s_high[o + c] = high;
+    s_smooth[o + c] = low + high * S.keep_eff;
+  }
+  s_high[o + 3u] = 0.0;
+  s_smooth[o + 3u] = 0.0;
+}
+"""
+
+# 磨皮：smoothed += (high - blur(high)) * (keep*0.20)（毛孔级高频回注）
+WGSL_SKIN_FINE = """
+struct Sp { n: u32, pad0: u32, pad1: u32, pad2: u32,
+            coef: f32, pad3: f32, pad4: f32, pad5: f32 };
+@group(0) @binding(0) var<uniform> S: Sp;
+@group(0) @binding(1) var<storage, read> s_high: array<f32>;
+@group(0) @binding(2) var<storage, read> s_high_blur: array<f32>;
+@group(0) @binding(3) var<storage, read_write> s_smooth: array<f32>;
+
+@compute @workgroup_size(64, 1, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= S.n) { return; }
+  let o = gid.x * 4u;
+  for (var c: u32 = 0u; c < 3u; c = c + 1u) {
+    let fine = s_high[o + c] - s_high_blur[o + c];
+    s_smooth[o + c] = s_smooth[o + c] + fine * S.coef;
+  }
+}
+"""
+
+# 磨皮：按 alpha*scale 把 smoothed 贴回原图
+WGSL_SKIN_OUT = """
+struct Sp { w: u32, h: u32, pad0: u32, pad1: u32,
+            scale: f32, pad2: f32, pad3: f32, pad4: f32 };
+@group(0) @binding(0) var<uniform> S: Sp;
+@group(0) @binding(1) var<storage, read> o_src: array<u32>;
+@group(0) @binding(2) var<storage, read> o_smooth: array<f32>;
+@group(0) @binding(3) var<storage, read> o_alpha: array<f32>;
+@group(0) @binding(4) var<storage, read_write> o_dst: array<u32>;
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= S.w || gid.y >= S.h) { return; }
+  let i = gid.y * S.w + gid.x;
+  let alpha = o_alpha[i] * S.scale;
+  let px = o_src[i];
+  let src = vec3<f32>(f32(px & 255u), f32((px >> 8u) & 255u), f32((px >> 16u) & 255u));
+  let s = vec3<f32>(o_smooth[i * 4u], o_smooth[i * 4u + 1u], o_smooth[i * 4u + 2u]);
+  let out = floor(clamp(src * (1.0 - alpha) + s * alpha + 0.5, vec3<f32>(0.0), vec3<f32>(255.0)));
+  let q = vec3<u32>(out);
+  o_dst[i] = q.x | (q.y << 8u) | (q.z << 16u) | (255u << 24u);
+}
+"""
+
+# ---------------------------------------------------------------- 液化重采样（facewarp._remap）
+WGSL_REMAP = """
+struct RP { w: u32, h: u32, pad0: u32, pad1: u32 };
+@group(0) @binding(0) var<uniform> R: RP;
+@group(0) @binding(1) var<storage, read> r_src: array<u32>;
+@group(0) @binding(2) var<storage, read> r_dx: array<f32>;
+@group(0) @binding(3) var<storage, read> r_dy: array<f32>;
+@group(0) @binding(4) var<storage, read_write> r_dst: array<u32>;
+
+fn px_at(x: i32, y: i32, w: u32) -> vec3<f32> {
+  let p = r_src[u32(y) * w + u32(x)];
+  return vec3<f32>(f32(p & 255u), f32((p >> 8u) & 255u), f32((p >> 16u) & 255u));
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= R.w || gid.y >= R.h) { return; }
+  let i = gid.y * R.w + gid.x;
+  let sx = clamp(f32(gid.x) + r_dx[i], 0.0, f32(R.w) - 1.001);
+  let sy = clamp(f32(gid.y) + r_dy[i], 0.0, f32(R.h) - 1.001);
+  let ix = i32(floor(sx));
+  let iy = i32(floor(sy));
+  let fx = sx - f32(ix);
+  let fy = sy - f32(iy);
+  let c00 = px_at(ix, iy, R.w);
+  let c10 = px_at(ix + 1, iy, R.w);
+  let c01 = px_at(ix, iy + 1, R.w);
+  let c11 = px_at(ix + 1, iy + 1, R.w);
+  let v = c00 * (1.0 - fx) * (1.0 - fy) + c10 * fx * (1.0 - fy)
+        + c01 * (1.0 - fx) * fy + c11 * fx * fy;
+  let q = vec3<u32>(floor(clamp(v + 0.5, vec3<f32>(0.0), vec3<f32>(255.0))));
+  r_dst[i] = q.x | (q.y << 8u) | (q.z << 16u) | (255u << 24u);
+}
+"""
+
+# ---------------------------------------------------------------- 肤色校正（skintone.correct_region）
+WGSL_SKINTONE_APPLY = LAB_WGSL_FUNCS + """
+struct StP {
+  w: u32, h: u32, pad0: u32, pad1: u32,
+  dh: f32, dax: f32, day: f32, da: f32,
+  t_w: f32, brighten: f32, cheek_on: f32, pad2: f32,
+  c_low: f32, l_safe: f32, l_full: f32, l_dark_safe: f32,
+  l_dark_full: f32, w_gain: f32, w_shadow: f32, w_chroma_ratio: f32,
+  gamut_eps: f32, pad3: f32, pad4: f32, pad5: f32,
+};
+@group(0) @binding(0) var<uniform> P: StP;
+@group(0) @binding(1) var<storage, read> t_src: array<u32>;
+@group(0) @binding(2) var<storage, read> t_lab: array<f32>;
+@group(0) @binding(3) var<storage, read> t_alpha: array<f32>;
+@group(0) @binding(4) var<storage, read> t_cheek: array<f32>;
+@group(0) @binding(5) var<storage, read_write> t_dst: array<u32>;
+
+fn finv_st(t: f32) -> f32 {
+  return select(3.0 * 0.20689655172413793 * 0.20689655172413793 * (t - 0.13793103448275862),
+                t * t * t, t > 0.20689655172413793);
+}
+
+fn in_gamut(l: f32, a: f32, b: f32, eps: f32) -> bool {
+  let fy = (l + 16.0) / 116.0;
+  let fx = fy + a / 500.0;
+  let fz = fy - b / 200.0;
+  let X = finv_st(fx) * 0.95047;
+  let Y = finv_st(fy);
+  let Z = finv_st(fz) * 1.08883;
+  let r = 3.240454912185669 * X - 1.5371389389038086 * Y - 0.4985315799713135 * Z;
+  let g = -0.969266414642334 * X + 1.8760108947753906 * Y + 0.041556086391210556 * Z;
+  let bl = 0.055643416941165924 * X - 0.20402584969997406 * Y + 1.057225227355957 * Z;
+  let lo = -eps;
+  let hi = 1.0 + eps;
+  return r >= lo && r <= hi && g >= lo && g <= hi && bl >= lo && bl <= hi;
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= P.w || gid.y >= P.h) { return; }
+  let i = gid.y * P.w + gid.x;
+  let o = i * 4u;
+  let L = t_lab[o];
+  let a = t_lab[o + 1u];
+  let b = t_lab[o + 2u];
+  let C = sqrt(a * a + b * b);
+  let confident = C >= P.c_low;
+  let h2 = degrees(atan2(b, a)) + select(0.0, P.dh, confident);
+  let hr = h2 * 0.017453292519943295;
+  var rot_a = C * cos(hr);
+  var rot_b = C * sin(hr);
+  if (P.t_w > 1e-3) {
+    let keep = select(1.0, 1.0 - P.t_w * P.w_chroma_ratio, confident);
+    rot_a = rot_a * keep;
+    rot_b = rot_b * keep;
+  }
+  var a2 = rot_a + select(0.0, P.dax, confident);
+  var b2 = rot_b + select(0.0, P.day, confident);
+  if (P.cheek_on > 0.5) {
+    a2 = a2 + P.da * t_cheek[i];
+  }
+  var L2 = L;
+  if (P.brighten > 1e-3) {
+    let w = clamp((P.l_safe - L) / max(P.l_safe - P.l_full, 1.0), 0.0, 1.0);
+    let shadow_w = clamp(1.0 - L / P.l_full, 0.0, 1.0);
+    let boost = P.brighten * P.t_w * P.w_shadow * shadow_w;
+    L2 = clamp(L + P.brighten * P.w_gain * w + boost, 0.0, 100.0);
+  } else if (P.brighten < -1e-3) {
+    let w = clamp((L - P.l_dark_safe) / max(P.l_dark_full - P.l_dark_safe, 1.0), 0.0, 1.0);
+    L2 = clamp(L + P.brighten * w, 0.0, 100.0);
+  }
+  var sc = 1.0;
+  if (!in_gamut(L2, a2, b2, P.gamut_eps)) {
+    var lo = 0.0;
+    var hi = 1.0;
+    for (var k: i32 = 0; k < 8; k = k + 1) {
+      let mid = (lo + hi) * 0.5;
+      if (in_gamut(L2, a2 * mid, b2 * mid, P.gamut_eps)) { lo = mid; } else { hi = mid; }
+    }
+    sc = lo;
+  }
+  let srgb = lab_to_srgb(vec3<f32>(L2, a2 * sc, b2 * sc));
+  let fixed = floor(clamp(srgb, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0 + 0.5);
+  let px = t_src[i];
+  let src = vec3<f32>(f32(px & 255u), f32((px >> 8u) & 255u), f32((px >> 16u) & 255u));
+  let alpha = t_alpha[i];
+  let out = floor(clamp(src * (1.0 - alpha) + fixed * alpha + 0.5, vec3<f32>(0.0), vec3<f32>(255.0)));
+  let q = vec3<u32>(out);
+  t_dst[i] = q.x | (q.y << 8u) | (q.z << 16u) | (255u << 24u);
+}
+"""
+
 # ---------------------------------------------------------------- 胶片：prep（1/4 图）
 # 从全分辨率 u8 读，输出：
 #   lins[4*j] = _down4(clip(lin,0,1))        （肤色蒙版输入，lin 为白平衡后线性光）

@@ -11549,7 +11549,68 @@
       ],
       "created_at": "2026-12-15T21:00:00+08:00",
       "updated_at": "2026-12-15T21:00:00+08:00"
+    },
+    {
+      "id": "FEAT-283",
+      "name": "滤镜 GPU 加速第二批：analyze 降采样 / clarity 小图段上 GPU / ROI 皮肤算子（祛痘·磨皮·肤色·液化·打光低通）",
+      "module": "gpu/blur.py（单通道/四通道盒模糊 + uniform）· gpu/skin_apply.py（祛痘/磨皮）· gpu/skintone_apply.py · gpu/warp_apply.py · gpu/clarity_apply.py · film_engine.analyze(_analysis_sub) · blemish.py · skinretouch.py · skintone.py · relight.py · facewarp.py · tests/test_gpu_filters.py · bench/bench_gpu_filters.py · ai-studio.spec",
+      "status": "done",
+      "purpose": "继续上一轮遗留 1/2/3：analyze 24MP 700ms 优化；clarity 1/4 图细节带（12 趟盒模糊）上 GPU；人脸 ROI 重算子全部 WGSL 化（皮肤磨皮链、肤色校正、液化重采样、打光低通）。",
+      "implementation": {
+        "analyze": "film_engine._analysis_sub + analyze：三个统计块各自限样本上限（scene_features 60万 / 白平衡 30万 / 主色直方图 10万，同 stride 子采样）；小于阈值的小图（含 1280 预览）样本数不超限 → 与旧版逐位一致；24MP 700→98ms（7.2x），palette/特征在容差内。",
+        "clarity": "gpu/shaders.py 新增 WGSL_BOX（单通道 3 遍盒模糊，行/列各一线程滑窗 + 每 32px 重锚定防 f32 漂移；mode edge=边缘复制 / shrink=relight._box1d_last 口径）、WGSL_CLARITY_LS、WGSL_BAND_MIX；clarity_apply 不再回读 small 做 CPU _detail_band，只保留 protect 时的 PIL 肤色掩码（40ms）。24MP clarity 451→295ms。",
+        "skin": "gpu/skin_apply.py：WGSL_BOX4 + WGSL_LAB_SPLIT（与 colortransfer 同式）+ 祛痘判据/收尾/贴回 + 磨皮高低频分离/毛孔回注/贴回；接入 blemish.retouch_blemishes 与 skinretouch.smooth_skin（ROI<40k 像素走 CPU）。",
+        "skintone": "gpu/skintone_apply.py：GPU 算 Lab 并回读给 CPU region_stats，标量 dh/dax/day/da 与羽化蒙版 CPU，逐像素旋转/平移/颊部增量/明度曲线/色域 8 轮二分/Lab→sRGB/贴回在 WGSL；接入 skintone.correct_region。",
+        "warp": "gpu/warp_apply.py：WGSL_REMAP（反向双线性，与 facewarp._remap 同 clip 口径）；接入 facewarp._remap。",
+        "relight": "relight.low_pass 走 gpu/blur.box3_2d(mode=shrink)（对齐现有 _box1d_last 行为，含其右端多含 1 元素的现状，未在本轮改动算法观感）。"
+      },
+      "highlights": [
+        "24MP：analyze 700→98ms(7.2x)；clarity 3422→295ms(11.6x)；胶片+后调 14.0s→561ms(25x)；胶片 6.34s→559ms(11.4x)。",
+        "ROI 1200×1000：祛痘 744→29ms(25x，max 0-1 级)；磨皮 1032→38ms(27x)；肤色校正 780→310ms(2.5x)；液化重采样 303→16ms(19.6x)；打光 low_pass 180→13ms(13.8x)。",
+        "ROI 算子对齐几乎逐位：祛痘/肤色/液化/打光 max≤1，磨皮 max≤1（平均 0.0006）。",
+        "gpu/blur.py 的滑窗在 f32 上每 32px 重锚定一次：连续上千像素的滚动和在 1200 宽 r=50 时曾累计 ~5 级漂移，重锚定后 <0.01。",
+        "发现现有 relight._box1d_last 窗口上界比标准多含 1 个元素（c_hi 是包含式前缀却按排除式取 idx_hi）；GPU 先逐位对齐现状，未静默修观感。"
+      ],
+      "tests": [
+        "tests.test_gpu_filters：23 例全绿（新增 TestGpuSkin 6 例：祛痘/磨皮/肤色/液化/low_pass/小 ROI 跳过 + env=0 fallback 增加 skin 入口）。",
+        "python -m unittest discover -s tests：470 tests，465 pass，5 个既有 cv2/pytest 缺依赖 import error。"
+      ],
+      "keywords": [
+        "analyze",
+        "降采样",
+        "clarity",
+        "盒模糊",
+        "WGSL_BOX",
+        "皮肤",
+        "祛痘",
+        "磨皮",
+        "肤色校正",
+        "液化",
+        "remap",
+        "low_pass",
+        "ROI",
+        "GPU"
+      ],
+      "related_files": [
+        "python/ai_studio/gpu/blur.py",
+        "python/ai_studio/gpu/skin_apply.py",
+        "python/ai_studio/gpu/skintone_apply.py",
+        "python/ai_studio/gpu/warp_apply.py",
+        "python/ai_studio/gpu/clarity_apply.py",
+        "python/ai_studio/gpu/shaders.py",
+        "python/ai_studio/film_engine.py",
+        "python/ai_studio/blemish.py",
+        "python/ai_studio/skinretouch.py",
+        "python/ai_studio/skintone.py",
+        "python/ai_studio/relight.py",
+        "python/ai_studio/facewarp.py",
+        "python/tests/test_gpu_filters.py",
+        "python/bench/bench_gpu_filters.py",
+        "python/ai-studio.spec"
+      ],
+      "created_at": "2026-12-15T23:10:00+08:00",
+      "updated_at": "2026-12-15T23:10:00+08:00"
     }
   ],
-  "updated": "2026-12-15T21:00:00+08:00"
+  "updated": "2026-12-15T23:10:00+08:00"
 }

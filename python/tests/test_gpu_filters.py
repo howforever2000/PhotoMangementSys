@@ -25,12 +25,15 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from ai_studio import clarity, film_engine, film_render, film_styles, lutcube  # noqa: E402
-from ai_studio import autograde  # noqa: E402
+from ai_studio import autograde, blemish, facewarp, relight, skinretouch, skintone  # noqa: E402
 from ai_studio.gpu import (  # noqa: E402
     clarity_apply,
     device,
     film_apply,
     lut_apply,
+    skin_apply,
+    skintone_apply,
+    warp_apply,
 )
 
 _MODE_ENV = device.MODE_ENV
@@ -234,6 +237,106 @@ class TestGpuClarity(unittest.TestCase):
             self.assertIsNone(clarity_apply.apply_clarity_u8(img, 0.4))
 
 
+def _face_roi(h: int = 320, w: int = 400):
+    """合成脸部 ROI：肤色底 + 噪点 + 几块痘印斑 + 椭圆掩码（>=40k 像素，走 GPU 门槛）。"""
+    rng = np.random.default_rng(7)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    base = np.stack([
+        0.80 + 0.05 * np.sin(xx / 60.0),
+        0.62 + 0.04 * np.sin(yy / 50.0),
+        0.52 + 0.03 * np.cos(xx / 40.0),
+    ], -1) + rng.normal(0, 0.02, (h, w, 3))
+    for cy, cx, r in ((90, 130, 8), (170, 230, 6), (220, 110, 10)):
+        wgt = np.exp(-((yy - cy) ** 2 + (xx - cx) ** 2) / (2 * r * r))
+        base[..., 0] += 0.16 * wgt
+        base[..., 1] += 0.03 * wgt
+        base[..., 2] += 0.03 * wgt
+    img = np.clip(base * 255.0 + 0.5, 0, 255).astype(np.uint8)
+    mask = ((((yy - h / 2) / (h * 0.4)) ** 2 + ((xx - w / 2) / (w * 0.42)) ** 2) < 1.0)
+    return img, mask.astype(np.float32)
+
+
+@unittest.skipUnless(_gpu_ok(), "无可用 GPU 计算适配器（或已显式关闭）")
+class TestGpuSkin(unittest.TestCase):
+    """ROI 皮肤算子：祛痘 / 磨皮 / relight.low_pass。
+
+    对齐口径：祛痘/磨皮几乎逐位一致（实测 max≤1）；Pillow 高斯→盒式近似只在
+    掩码羽化上带来 ≤1 级差；low_pass 的 shrink 窗口与 `_box1d_last` 同式（f32 误差）。
+    """
+
+    def setUp(self):
+        self.img, self.mask = _face_roi()
+
+    def test_blemish_parity(self):
+        with _GpuEnv("0"):
+            cpu = blemish.retouch_blemishes(self.img, self.mask, 0.42, radius=18.0)
+        with _GpuEnv("auto"):
+            got = skin_apply.retouch_blemishes_u8(self.img, self.mask, 0.42, 18.0)
+        self.assertIsNotNone(got)
+        d = diff(cpu, got)
+        self.assertLessEqual(d["mean"], 0.05)
+        self.assertLessEqual(d["max"], 3)
+
+    def test_smooth_skin_parity(self):
+        with _GpuEnv("0"):
+            cpu = skinretouch.smooth_skin(self.img, self.mask, 0.45, radius=6.0,
+                                          keep_texture=0.55, blemish_radius=12.0)
+        with _GpuEnv("auto"):
+            got = skin_apply.smooth_skin_u8(self.img, self.mask, 0.45, 6.0, 0.55,
+                                            blemish_radius=12.0)
+        self.assertIsNotNone(got)
+        d = diff(cpu, got)
+        self.assertLessEqual(d["mean"], 0.15)
+        self.assertLessEqual(d["p99"], 2.0)
+        self.assertLessEqual(d["max"], 6)
+
+    def test_relight_low_pass(self):
+        arr = (self.img[..., 0].astype(np.float32)) * self.mask
+        with _GpuEnv("0"):
+            cpu = relight.low_pass(arr, 20.0)
+        with _GpuEnv("auto"):
+            got = relight.low_pass(arr, 20.0)
+        self.assertLess(float(np.abs(cpu - got).max()), 0.05)
+
+    def test_skin_tone_parity(self):
+        h, w = self.img.shape[:2]
+        yy, xx = np.mgrid[0:h, 0:w]
+        cheek = ((((yy - 150) / 40.0) ** 2 + ((xx - 120) / 60.0) ** 2) < 1.0) | \
+                ((((yy - 150) / 40.0) ** 2 + ((xx - 280) / 60.0) ** 2) < 1.0)
+        cheek = cheek.astype(np.float32)
+        p = skintone.SkinParams(brighten=2.0, blush=2.5, hue_shift=2.0, chroma=3.0)
+        anchor = skintone.SkinAnchor(hue=250.0, chroma=22.0, cheek_a=12.0)
+        with _GpuEnv("0"):
+            cpu = skintone.correct_region(self.img, self.mask, cheek, anchor, p)
+        with _GpuEnv("auto"):
+            got = skintone_apply.correct_region_u8(self.img, self.mask, cheek, anchor, p)
+        self.assertIsNotNone(got)
+        d = diff(cpu, got)
+        self.assertLessEqual(d["mean"], 0.05)
+        self.assertLessEqual(d["max"], 3)
+
+    def test_warp_remap_parity(self):
+        h, w = self.img.shape[:2]
+        rng = np.random.default_rng(3)
+        dx = (rng.random((h, w)).astype(np.float32) - 0.5) * 12.0
+        dy = (rng.random((h, w)).astype(np.float32) - 0.5) * 12.0
+        roi = self.img.astype(np.float32)
+        with _GpuEnv("0"):
+            cpu = facewarp._remap(roi, dx, dy)
+        with _GpuEnv("auto"):
+            got = warp_apply.remap_u8(roi, dx, dy)
+        self.assertIsNotNone(got)
+        d = diff(cpu, got)
+        self.assertLessEqual(d["mean"], 0.01)
+        self.assertLessEqual(d["max"], 2)
+
+    def test_small_roi_skips_gpu(self):
+        img, mask = _face_roi(100, 120)
+        self.assertIsNone(skin_apply.retouch_blemishes_u8(img, mask, 0.4, 10.0))
+        self.assertIsNone(skin_apply.smooth_skin_u8(img, mask, 0.4, 3.0, 0.5,
+                                                    blemish_radius=8.0))
+
+
 @unittest.skipUnless(_gpu_ok(), "无可用 GPU 计算适配器（或已显式关闭）")
 class TestGpuFallback(unittest.TestCase):
     def tearDown(self):
@@ -249,6 +352,8 @@ class TestGpuFallback(unittest.TestCase):
             self.assertIsNone(lut_apply.apply_lut_u8(img, lut, n, 1.0, key="t-off"))
             self.assertIsNone(film_apply.render_film_array(img, recipe, stats))
             self.assertIsNone(clarity_apply.apply_clarity_u8(img, 0.4))
+            face, mask = _face_roi()
+            self.assertIsNone(skin_apply.retouch_blemishes_u8(face, mask, 0.4, 10.0))
 
     def test_env_off_is_bit_identical_to_cpu_path(self):
         img = synth(640, 480)

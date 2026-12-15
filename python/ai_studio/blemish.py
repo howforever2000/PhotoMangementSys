@@ -140,6 +140,14 @@ def retouch_blemishes(
     coh_r = max(1.0, r * _COHERENCE_SCALE)
     feather_r = max(1.0, r * _FEATHER_SCALE)
 
+    # GPU 通路（8 趟 3×盒模糊 + Lab 往返，ROI 大时是磨皮链的大头）；
+    # 不可用/太小时返回 None → 走下面的原 CPU 实现（逐字节不变）。
+    from .gpu import skin_apply
+
+    gpu_out = skin_apply.retouch_blemishes_u8(src, m, amt, r)
+    if gpu_out is not None:
+        return gpu_out
+
     lab = colortransfer.rgb_to_lab(src).astype(np.float32)
     light, a_ch, b_ch = lab[..., 0], lab[..., 1], lab[..., 2]
 

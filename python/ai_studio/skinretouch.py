@@ -66,6 +66,15 @@ def smooth_skin(
     if blemish_amount is not None:
         amt = blemish_amount
     br = float(blemish_radius) if blemish_radius and float(blemish_radius) > 0 else r * 4.0
+
+    # GPU 通路：脏痘 → 高低频分离 → 毛孔回注 → 羽化贴回全链在 GPU（ROI 大时 CPU
+    # 约 1s/张脸）；不可用/太小时返回 None → 走下面的原 numpy/PIL 实现。
+    from .gpu import skin_apply
+
+    gpu_out = skin_apply.smooth_skin_u8(rgb_u8, mask, s, r, keep_texture, amt, br)
+    if gpu_out is not None:
+        return gpu_out
+
     base = blemish.retouch_blemishes(rgb_u8, mask, amt, radius=br)
 
     src = base.astype(np.float32)

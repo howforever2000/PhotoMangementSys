@@ -276,6 +276,13 @@ def _displacement(
 
 def _remap(roi: np.ndarray, dx: np.ndarray, dy: np.ndarray) -> np.ndarray:
     """按位移场做反向双线性采样（目标像素去源图取色）。"""
+    # GPU 通路：位移场已在 CPU 算好，重采样在 GPU（24MP 脸框 1000×1200 约 314ms → 几 ms）；
+    # 不可用/太小时返回 None → 走下面的原 numpy 实现。
+    from .gpu import warp_apply
+
+    gpu_out = warp_apply.remap_u8(roi, dx, dy)
+    if gpu_out is not None:
+        return gpu_out
     height, width = roi.shape[:2]
     yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
     sx = np.clip(xx + dx, 0.0, width - 1.001)

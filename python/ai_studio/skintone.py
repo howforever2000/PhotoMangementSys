@@ -450,6 +450,14 @@ def correct_region(
     if not m.any():
         return rgb_u8
 
+    # GPU 通路：Lab 旋转/平移/颊部增量/明度曲线/色域二分收收/贴回（ROI 上 CPU 约 570ms）；
+    # 统计与标量仍在 CPU（region_stats）。不可用/失败返回 None → 走下面的原 CPU 实现。
+    from .gpu import skintone_apply
+
+    gpu_out = skintone_apply.correct_region_u8(rgb_u8, skin_mask, cheek_mask, anchor, p)
+    if gpu_out is not None:
+        return gpu_out
+
     cur = region_stats(lab, skin_mask, cheek_mask)
     if cur is None:
         return rgb_u8

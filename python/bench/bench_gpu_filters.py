@@ -32,6 +32,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
 from ai_studio import clarity, film_engine, film_render, film_styles, ops_local  # noqa: E402
+from ai_studio import blemish, facewarp, relight, skinretouch, skintone  # noqa: E402
 from ai_studio.gpu import device  # noqa: E402
 
 _MODE = device.MODE_ENV
@@ -103,6 +104,59 @@ def run_size(label: str, rgb: np.ndarray, rounds: int) -> None:
     _set_mode("auto")
 
 
+def run_roi_section(rounds: int) -> None:
+    """人脸 ROI 皮肤算子（1200×1000 合成脸）：疾痘 / 磨皮 / 肤色 / 液化重采样 / 打光低通。"""
+    h, w = 1000, 1200
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    rng = np.random.default_rng(7)
+    base = np.stack([
+        0.80 + 0.05 * np.sin(xx / 90.0),
+        0.62 + 0.04 * np.sin(yy / 70.0),
+        0.52 + 0.03 * np.cos(xx / 50.0),
+    ], -1) + rng.normal(0, 0.02, (h, w, 3))
+    for cy, cx, r in ((300, 400, 12), (520, 700, 9), (700, 350, 15)):
+        wgt = np.exp(-((yy - cy) ** 2 + (xx - cx) ** 2) / (2 * r * r))
+        base[..., 0] += 0.16 * wgt
+        base[..., 1] += 0.03 * wgt
+        base[..., 2] += 0.03 * wgt
+    face = np.clip(base * 255.0 + 0.5, 0, 255).astype(np.uint8)
+    del base, yy, xx
+    mask = np.zeros((h, w), np.float32)
+    mask[200:800, 250:950] = 0.9
+    cheek = np.zeros((h, w), np.float32)
+    cheek[420:620, 300:500] = 1.0
+    cheek[420:620, 700:900] = 1.0
+    dx = (rng.random((h, w)).astype(np.float32) - 0.5) * 20.0
+    dy = (rng.random((h, w)).astype(np.float32) - 0.5) * 20.0
+    p = skintone.SkinParams(brighten=2.0, blush=2.5, hue_shift=2.0, chroma=3.0)
+    anchor = skintone.SkinAnchor(hue=250.0, chroma=22.0, cheek_a=12.0)
+    face_f = face.astype(np.float32)
+    skin_luma = face_f[..., 0] * 0.9
+    cases = [
+        ("疾痘 retouch_blemishes", lambda: blemish.retouch_blemishes(face, mask, 0.42, 28.0)),
+        ("磨皮 smooth_skin", lambda: skinretouch.smooth_skin(
+            face, mask, 0.45, 6.0, 0.55, blemish_radius=18.0)),
+        ("肤色 correct_region", lambda: skintone.correct_region(face, mask, cheek, anchor, p)),
+        ("液化 _remap", lambda: facewarp._remap(face_f, dx, dy)),
+        ("打光 low_pass", lambda: relight.low_pass(skin_luma, 83.0)),
+    ]
+    print(f"\n=== ROI 皮肤算子  1200x1000（24MP 真脸框同量级）===")
+    print(f"{'算子':<24}{'CPU(ms)':>10}{'GPU(ms)':>10}{'加速':>8}   对齐")
+    for name, fn in cases:
+        _set_mode("0")
+        cpu_ms, cpu_out = _bench(fn, 1)
+        _set_mode("auto")
+        gpu_ms, gpu_out = _bench(fn, rounds)
+        a, b = np.asarray(cpu_out), np.asarray(gpu_out)
+        if a.dtype == np.uint8:
+            par = _diff(a, b)
+        else:
+            d = np.abs(a - b)
+            par = f"max {d.max():.4f}"
+        print(f"{name:<24}{cpu_ms:>10.1f}{gpu_ms:>10.1f}{cpu_ms / max(gpu_ms, 1e-6):>7.1f}x   {par}")
+    _set_mode("auto")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--image", default="", help="真图路径；缺省用合成图")
@@ -149,6 +203,7 @@ def main() -> int:
                 rgb = np.asarray(im, np.uint8)
                 label = sz
         run_size(label, rgb, args.rounds)
+    run_roi_section(args.rounds)
     print("\n[gpu] 结束状态:", device.status())
     return 0
 

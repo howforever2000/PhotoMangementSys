@@ -15,6 +15,7 @@ import numpy as np
 
 from .. import clarity as clarity_mod
 from .. import film_engine as fe
+from . import blur as gpu_blur
 from . import device, engine, shaders
 
 _MIN_PIXELS = 160_000
@@ -56,9 +57,11 @@ def _run(dev, rgb: np.ndarray, s: float, protect: bool) -> np.ndarray:
     src = engine.upload(dev, engine.pack_rgba(rgb))
     small = dev.acquire(small_bytes, wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC)
     band_buf = mask_buf = dummy = None
+    ls_buf = None
+    blur_temps: list = []
     extra = []
     try:
-        # ---- 第 1 趟：1/4 图 ----
+        # ---- 第 1 趟：全分辨率 u8 → 1/4 图 rgb ----
         pipe_down = dev.pipeline("clarity_down", shaders.WGSL_CLARITY_DOWN)
         uni_d = engine.upload(
             dev, struct.pack("<4I", w, h, w4, h4),
@@ -74,19 +77,60 @@ def _run(dev, rgb: np.ndarray, s: float, protect: bool) -> np.ndarray:
             ],
             engine.dispatch_grid(w4, h4),
         )
-        small_np = np.frombuffer(
-            engine.read_bytes(dev, small, small_bytes), dtype=np.float32
-        ).reshape(h4, w4, 4)[..., :3].copy()
 
-        # ---- CPU 小图段：细节带 + 肤色掩码（都是 1/4 图低频量）----
-        ls = small_np @ fe.LUMA
-        band = clarity_mod._detail_band(ls)
-        band_buf = engine.storage_f32(dev, band.astype(np.float32))
+        # ---- 第 2 步（GPU）：1/4 图亮度 → 两个尺度盒模糊 → 细节带 ----
+        # CPU 旧路径在 1/4 图上做 12 趟 cumsum 盒模糊（24MP 时 ~156ms），这里全在 GPU。
+        nsmall = w4 * h4
+        ls_buf = dev.acquire(nsmall * 4, wgpu.BufferUsage.STORAGE)
+        pipe_ls = dev.pipeline("clarity_ls", shaders.WGSL_CLARITY_LS)
+        uni_ls = engine.upload(
+            dev, struct.pack("<2I", w4, h4),
+            wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST,
+        )
+        extra.append(uni_ls)
+        engine.run_pass(
+            dev, pipe_ls,
+            [
+                {"binding": 0, "resource": {"buffer": uni_ls}},
+                {"binding": 1, "resource": {"buffer": small, "offset": 0, "size": small_bytes}},
+                {"binding": 2, "resource": {"buffer": ls_buf, "offset": 0, "size": nsmall * 4}},
+            ],
+            engine.dispatch_grid(w4, h4),
+        )
+        # 半径与 clarity._detail_band 同口径（基于 1/4 图短边，blur 内 r=round(sigma*0.9)）
+        short4 = float(min(h4, w4))
+        r_base = max(1, int(round(max(1.0, clarity_mod._SIGMA_FINE * short4) * 0.9)))
+        r_mid = max(1, int(round(max(3.0, clarity_mod._SIGMA_MID * short4) * 0.9)))
+        base_buf, t1 = gpu_blur.box_blur_field(dev, ls_buf, w4, h4, r_base, 3, "edge")
+        mid_buf, t2 = gpu_blur.box_blur_field(dev, ls_buf, w4, h4, r_mid, 3, "edge")
+        blur_temps.extend(t1)
+        blur_temps.extend(t2)
+        band_buf = dev.acquire(nsmall * 4, wgpu.BufferUsage.STORAGE)
+        pipe_band = dev.pipeline("clarity_band", shaders.WGSL_BAND_MIX)
+        uni_bm = engine.upload(
+            dev, struct.pack("<4I", nsmall, 0, 0, 0),
+            wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST,
+        )
+        extra.append(uni_bm)
+        engine.run_pass(
+            dev, pipe_band,
+            [
+                {"binding": 0, "resource": {"buffer": uni_bm}},
+                {"binding": 1, "resource": {"buffer": ls_buf, "offset": 0, "size": nsmall * 4}},
+                {"binding": 2, "resource": {"buffer": base_buf, "offset": 0, "size": nsmall * 4}},
+                {"binding": 3, "resource": {"buffer": mid_buf, "offset": 0, "size": nsmall * 4}},
+                {"binding": 4, "resource": {"buffer": band_buf, "offset": 0, "size": nsmall * 4}},
+            ],
+            ((nsmall + 63) // 64, 1),
+        )
+
+        # ---- CPU 小图段：肤色掩码（PIL GaussianBlur 口径，保持与旧路径一致）----
         if protect:
+            small_np = np.frombuffer(
+                engine.read_bytes(dev, small, small_bytes), dtype=np.float32
+            ).reshape(h4, w4, 4)[..., :3].copy()
             mask = fe._skin_mask_from(small_np)
             mask_buf = engine.storage_f32(dev, mask.astype(np.float32))
-        else:
-            mask_buf = None
 
         # ---- 第 2 趟：全分辨率合成 ----
         dummy = dev.acquire(1024, wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_DST)
@@ -124,6 +168,6 @@ def _run(dev, rgb: np.ndarray, s: float, protect: bool) -> np.ndarray:
         raw = engine.read_bytes(dev, dst, nbytes)
         return engine.unpack_rgb(raw, h, w)
     finally:
-        for b in (src, small, band_buf, mask_buf, *extra):
+        for b in (src, small, ls_buf, band_buf, mask_buf, *blur_temps, *extra):
             if b is not None:
                 dev.release(b)

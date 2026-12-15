@@ -62,6 +62,13 @@ def low_pass(arr: np.ndarray, sigma: float) -> np.ndarray:
         return arr
     r = max(1, int(sigma * 0.6))
     out = arr.astype(np.float32)
+    # GPU 通路（边缘收缩窗口、 3 遍盒式，与下面 numpy 同口径）；太小时返回 None。
+    if out.ndim == 2:
+        from .gpu import blur as gpu_blur
+
+        gpu_out = gpu_blur.box3_2d(out, r, mode="shrink")
+        if gpu_out is not None:
+            return gpu_out
     for _ in range(3):
         out = _box1d_last(_box1d_last(out, r).swapaxes(-1, -2), r).swapaxes(-1, -2)
     return out

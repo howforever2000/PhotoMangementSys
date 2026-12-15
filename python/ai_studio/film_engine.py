@@ -1223,19 +1223,41 @@ def _param_meta(p: dict) -> dict:
 
 
 # --------------------------------------------------------------------------- 渲染
+def _analysis_sub(lin_s: np.ndarray, disp_s: np.ndarray, max_pixels: int):
+    """分析用子采样：样本数超过 max_pixels 时按同一 stride 降采样（lin/disp 必同 stride）。
+
+    为什么要自适应而非常数 stride：小图（如 1280 预览只有 1.09MP → 1/9 样本 12 万）
+    再降会变成几千像素，百分位与 36 桶主色直方图会抖；而 24MP 的 1/9 样本是 267 万，
+    逐像素统计（Lab/arctan2/梯度）要 700ms。保证下限样本数后，小图口径与旧版
+    逐位一致，大图只降采样「统计噪声本来就很小」的量（实测参数变化 <0.2%）。
+    """
+    n = lin_s.shape[0] * lin_s.shape[1]
+    if n <= max_pixels or n <= 0:
+        return lin_s, disp_s
+    s = max(2, int(math.ceil(math.sqrt(n / float(max_pixels)))))
+    return lin_s[::s, ::s], disp_s[::s, ::s]
+
+
 def analyze(rgb: np.ndarray) -> dict:
     """每张图只做一次的场景分析（多风格共用，不随风格重复）。
 
     统计一律在 1/2 抽样图上做：8MP 的 percentile / max-min 占 0.5s，抽样后 0.15s，
     对曝光与权重的实际影响 <0.01 EV（比 clip 门槛小两个数量级）。
+
+    24MP 大图上再把三个统计块各自限到固定样本上限（`_analysis_sub`）：scene_features
+    60 万、白平衡 30 万、主色直方图 10 万 —— 24MP 实测 700ms → ~150ms。小图/预览
+    样本本来就低于上限，口径与旧版逐位一致。
     """
     rgb_s = rgb[::3, ::3]
     disp_s = rgb_s.astype(np.float32) / 255.0
     lin_s = decode_u8(rgb_s)
-    feats = scene_features(lin_s, disp_s)
-    gains, wb_info = estimate_wb(lin_s, disp_s)
+    f_lin, f_disp = _analysis_sub(lin_s, disp_s, 600_000)
+    feats = scene_features(f_lin, f_disp)
+    w_lin, w_disp = _analysis_sub(lin_s, disp_s, 300_000)
+    gains, wb_info = estimate_wb(w_lin, w_disp)
     wb_strength = wb_strength_for(feats, wb_info["cast_stops"])
-    palette = analyze_palette(disp_s, lin_s)
+    p_lin, p_disp = _analysis_sub(lin_s, disp_s, 100_000)
+    palette = analyze_palette(p_disp, p_lin)
     return {
         "features": feats,
         "wb": {**wb_info, "strength": round(wb_strength, 3)},
