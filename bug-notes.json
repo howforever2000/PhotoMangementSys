@@ -8368,7 +8368,27 @@
         "owns.exif=「直接覆盖含写空」只适用于 EXIF 自己产出的字段；用户手填与自动反查共用 location 列时必须引入来源标记（location_manual），否则背景补全必然吃掉用户输入",
         "手填地点归一化要复用自动反查的同一个 geo_index 口径（省 · 市），否则地点画廊按字符串分组会分成两个组，地图也丢坐标"
       ]
+    },
+    {
+      "id": "BUG-2026-1215-001",
+      "date": "2026-12-15",
+      "status": "fixed",
+      "severity": "high",
+      "title": "GPU 滤镜加速上线后实际仍走 CPU：运行期解释器缺 wgpu + 打包 exe 未重建 + requirements 中文注释破坏 pip install",
+      "symptom": "批量导出 31 张 3min38s：胶片 17.5s/张、局部层次 6.5s/张、自适应调色 1.5s/张；前端 1280 预览 ~1.4s/张——与未加速前的 CPU 耗时一致。",
+      "root_cause": "ai_studio_service.log 实测 [gpu] 探测失败，回退 CPU 路径：ModuleNotFoundError: No module named 'wgpu'。开发模式由 Tauri resolve_python_interpreter() 启动 python/.venv-vcr 的 python -m ai_studio.server，而 wgpu 只装进了 .venv-ai；打包版 python/dist/ai-server.exe 是 12-14 构建（早于 GPU 提交），不含 gpu 包与 wgpu。另外给 requirements*.txt 追加中文注释后，Windows pip(GBK 解码) 报 UnicodeDecodeError，pip install -r python/requirements.txt 直接失败（正是 requirements-ai-packaging.txt 头注警告的 BUG-2026-0920-001）。",
+      "fix": "1) requirements.txt / requirements-ai-packaging.txt 全文件转纯 ASCII；2) 给 .venv-vcr 安装 wgpu/cffi/pycparser/rendercanvas；3) 重建 python/dist/ai-server.exe（58.5→65.1MB，spec 已 collect_all(wgpu)+显式 hiddenimports）；4) 验证冻结 exe standalone：/health gpu_filter.available=true、日志 [gpu] 启用 GPU 计算：Intel Arc A750/Vulkan、预览 1280 冷 1905ms 热 203ms、fallbacks=0。",
+      "related_files": [
+        "python/requirements.txt",
+        "python/requirements-ai-packaging.txt",
+        "python/ai-studio.spec",
+        "python/dist/ai-server.exe",
+        "python/ai_studio/gpu/device.py"
+      ],
+      "log_hint": "ai_studio_service.log: [gpu] 探测失败，回退 CPU 路径：ModuleNotFoundError: No module named wgpu",
+      "created_at": "2026-12-15T23:58:00+08:00",
+      "fixed_at": "2026-12-16T00:30:00+08:00"
     }
   ],
-  "updated": "2026-12-14T20:10:00+08:00"
+  "updated": "2026-12-16T00:30:00+08:00"
 }
