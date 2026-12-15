@@ -151,6 +151,15 @@ def midband_ratio(img_u8: np.ndarray) -> float:
     return float(np.abs(_detail_band(ls)).mean() / max(float(ls.mean()), _AUTO_LUM_FLOOR))
 
 
+def auto_strength_from_ratio(base: float, ratio: float) -> float:
+    """已知本图 `midband_ratio` 时算实际强度（`auto_strength` 与 GPU 会话共用）。"""
+    b = float(np.clip(base, 0.0, 1.0))
+    if b <= 1e-3:
+        return 0.0
+    factor = float(np.clip(np.sqrt(_AUTO_REF / max(ratio, 1e-6)), _AUTO_CUT, _AUTO_BOOST))
+    return float(np.clip(b * factor, 0.0, 1.0))
+
+
 def auto_strength(img_u8: np.ndarray, base: float) -> tuple[float, float]:
     """把基准强度按本图统计折算成实际强度，返回 `(实际强度, 本图 ratio)`。
 
@@ -162,8 +171,7 @@ def auto_strength(img_u8: np.ndarray, base: float) -> tuple[float, float]:
     if b <= 1e-3:
         return 0.0, 0.0
     ratio = midband_ratio(img_u8)
-    factor = float(np.clip(np.sqrt(_AUTO_REF / max(ratio, 1e-6)), _AUTO_CUT, _AUTO_BOOST))
-    return float(np.clip(b * factor, 0.0, 1.0)), ratio
+    return auto_strength_from_ratio(base, ratio), ratio
 
 
 __all__ = ["apply_clarity", "auto_strength", "midband_ratio"]

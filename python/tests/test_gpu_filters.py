@@ -25,16 +25,18 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from ai_studio import clarity, film_engine, film_render, film_styles, lutcube  # noqa: E402
-from ai_studio import autograde, blemish, facewarp, relight, skinretouch, skintone  # noqa: E402
+from ai_studio import autograde, blemish, facewarp, pipeline, relight, skinretouch, skintone  # noqa: E402
 from ai_studio.gpu import (  # noqa: E402
     clarity_apply,
     device,
     film_apply,
     lut_apply,
+    session as gpu_session,
     skin_apply,
     skintone_apply,
     warp_apply,
 )
+from PIL import Image  # noqa: E402
 
 _MODE_ENV = device.MODE_ENV
 
@@ -335,6 +337,66 @@ class TestGpuSkin(unittest.TestCase):
         self.assertIsNone(skin_apply.retouch_blemishes_u8(img, mask, 0.4, 10.0))
         self.assertIsNone(skin_apply.smooth_skin_u8(img, mask, 0.4, 3.0, 0.5,
                                                     blemish_radius=8.0))
+
+
+@unittest.skipUnless(_gpu_ok(), "无可用 GPU 计算适配器（或已显式关闭）")
+class TestGpuSession(unittest.TestCase):
+    """计划级 GPU 驻留会话（gpu/session.py）：与单算子 GPU 链逐字节一致 + 事件不变。"""
+
+    def _plan(self):
+        return {"steps": [
+            {"op": "auto_grade", "params": {"style": "natural", "strength": 1.0, "clarity": 0.1}},
+            {"op": "local_film", "params": {"lut": "portra400", "strength": 0.8, "grain": 0.05}},
+            {"op": "local_clarity", "params": {"clarity": 0.35}},
+            {"op": "local_vibrance", "params": {"saturation": 0.05, "vibrance": 0.1}},
+        ]}
+
+    def test_bit_identical_to_single_gpu_chain(self):
+        img = Image.fromarray(synth(640, 480))
+        with _GpuEnv("auto"):
+            single = pipeline.execute_plan(
+                img, self._plan(), None, log_tag=None, use_gpu_session=False)
+            sess = pipeline.execute_plan(
+                img, self._plan(), None, log_tag=None, use_gpu_session=True)
+        self.assertTrue(np.array_equal(np.asarray(single), np.asarray(sess)),
+                        "驻留会话与逐步 GPU 结果不一致")
+
+    def test_events_and_step_timings(self):
+        img = Image.fromarray(synth(640, 480))
+        evs = []
+        with _GpuEnv("auto"):
+            pipeline.execute_plan(img, self._plan(), None, on_step=evs.append, log_tag=None)
+        self.assertTrue(gpu_session.eligible(img, self._plan()["steps"]))
+        done = [e["op"] for e in evs if e["status"] == "done"]
+        self.assertEqual(done, ["auto_grade", "local_film", "local_clarity", "local_vibrance"])
+        self.assertTrue(all(e["status"] in ("running", "done") for e in evs))
+
+    def test_session_matches_cpu_within_tolerance(self):
+        img = Image.fromarray(synth(640, 480))
+        with _GpuEnv("0"):
+            cpu = pipeline.execute_plan(img, self._plan(), None, log_tag=None)
+        with _GpuEnv("auto"):
+            sess = pipeline.execute_plan(img, self._plan(), None, log_tag=None)
+        d = diff(np.asarray(cpu), np.asarray(sess))
+        self.assertLessEqual(d["mean"], 2.5)
+        self.assertLessEqual(d["max"], 30)
+
+    def test_vibrance_zero_noop_still_sessions(self):
+        img = Image.fromarray(synth(640, 480))
+        plan = {"steps": [
+            {"op": "auto_grade", "params": {"style": "natural", "strength": 1.0, "clarity": 0.0}},
+            {"op": "local_clarity", "params": {"clarity": 0.3}},
+            {"op": "local_vibrance", "params": {"vibrance": 0.0}},
+        ]}
+        with _GpuEnv("auto"):
+            a = pipeline.execute_plan(img, plan, None, log_tag=None, use_gpu_session=False)
+            b = pipeline.execute_plan(img, plan, None, log_tag=None, use_gpu_session=True)
+        self.assertTrue(np.array_equal(np.asarray(a), np.asarray(b)))
+
+    def test_small_image_not_eligible(self):
+        img = Image.fromarray(synth(640, 480)[:200, :200])
+        with _GpuEnv("auto"):
+            self.assertFalse(gpu_session.eligible(img, self._plan()["steps"]))
 
 
 @unittest.skipUnless(_gpu_ok(), "无可用 GPU 计算适配器（或已显式关闭）")

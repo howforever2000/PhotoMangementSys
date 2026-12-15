@@ -70,6 +70,31 @@ def film_array(rgb: np.ndarray, recipe: dict, stats: dict, look: float = 1.0,
     return out
 
 
+def resolve_params(opts: dict) -> dict:
+    """把 opts 字典解析成 `film_array` 的实参（不碰像素）。
+
+    `apply` 与 GPU 驻留会话（gpu/session.py）共用，避免两处各自解析参数而漂移。
+    """
+    style_id = str(opts.get("style") or opts.get("lut") or "provia_base")
+    _, recipe = film_styles.resolve(style_id, str(opts.get("engine") or "auto"))
+    look = float(opts.get("look", 1.0) or 1.0)
+    strength = float(opts.get("strength", 1.0) if opts.get("strength") is not None else 1.0)
+    anchor = float(opts.get("anchor", 0.0) or 0.0)
+    grain = float(opts.get("grain", 0.0) or 0.0)
+    vignette = float(opts.get("vignette", 0.0) or 0.0)
+    grade = str(opts.get("grade") or "")
+    grade_strength = float(opts.get("grade_strength", 1.0) or 1.0)
+    # 光晕倍数：1.0 = 配方原值。不能用 `or 1.0` 兑底 —— 用户把滑杆拉到 0 是合法意图
+    # （「不要光晕」），`or` 会把 0 当成空值拉回 1.0。
+    hv = opts.get("halation", 1.0)
+    halation = 1.0 if hv is None or hv == "" else float(hv)
+    return {
+        "style": style_id, "recipe": recipe, "look": look, "strength": strength,
+        "anchor": anchor, "grain": grain, "vignette": vignette,
+        "grade": grade, "grade_strength": grade_strength, "halation": halation,
+    }
+
+
 def apply(rgb: np.ndarray, opts: dict, seed: int = 0,
           stats: dict | None = None) -> Tuple[np.ndarray, dict]:
     """按 opts 执行一次胶片模拟，返回 (RGB, meta)。
@@ -85,19 +110,17 @@ def apply(rgb: np.ndarray, opts: dict, seed: int = 0,
     注：`engine` 仍从 opts 里读，只是为了不把老计划（写着 engine=lut）当非法输入；
     实际只有参数化引擎，resolve() 会忽略这个值。
     """
-    style_id = str(opts.get("style") or opts.get("lut") or "provia_base")
-    _, recipe = film_styles.resolve(style_id, str(opts.get("engine") or "auto"))
-    look = float(opts.get("look", 1.0) or 1.0)
-    strength = float(opts.get("strength", 1.0) if opts.get("strength") is not None else 1.0)
-    anchor = float(opts.get("anchor", 0.0) or 0.0)
-    grain = float(opts.get("grain", 0.0) or 0.0)
-    vignette = float(opts.get("vignette", 0.0) or 0.0)
-    grade = str(opts.get("grade") or "")
-    grade_strength = float(opts.get("grade_strength", 1.0) or 1.0)
-    # 光晕倍数：1.0 = 配方原值。不能用 `or 1.0` 兑底 —— 用户把滑杆拉到 0 是合法意图
-    # （「不要光晕」），`or` 会把 0 当成空值拉回 1.0。
-    hv = opts.get("halation", 1.0)
-    halation = 1.0 if hv is None or hv == "" else float(hv)
+    rp = resolve_params(opts)
+    style_id = rp["style"]
+    recipe = rp["recipe"]
+    look = rp["look"]
+    strength = rp["strength"]
+    anchor = rp["anchor"]
+    grain = rp["grain"]
+    vignette = rp["vignette"]
+    grade = rp["grade"]
+    grade_strength = rp["grade_strength"]
+    halation = rp["halation"]
 
     if stats is None:
         stats = film_engine.analyze(rgb)

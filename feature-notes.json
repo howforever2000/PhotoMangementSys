@@ -11702,7 +11702,56 @@
       ],
       "created_at": "2026-12-16T00:50:00+08:00",
       "updated_at": "2026-12-16T00:50:00+08:00"
+    },
+    {
+      "id": "FEAT-286",
+      "name": "计划级 GPU 驻留会话：连续 GPU 算子共用驻留缓冲，整串只上传/读回一次",
+      "module": "python/ai_studio/gpu/session.py（新）· gpu/sample.py（步进抽样 kernel）· gpu/shaders.py（WGSL_EXTRACT_SAMPLE）· gpu/lut_apply.py / clarity_apply.py / film_apply.py（全部拆出 *_buf 驻留缓冲内核）· film_engine.analyze_sample · autograde._analyze_small/sample_stride · clarity.auto_strength_from_ratio · film_render.resolve_params · ops.film_opts · pipeline.execute_plan（会话分支 + _exec_one 抽取，fuse_point_ops/use_gpu_session 开关）· tests/test_gpu_filters.py（TestGpuSession 5 例）",
+      "status": "done",
+      "purpose": "60s→35~45s 估算的落地：导出计划前 4 步（自适应调色/胶片/局部层次/自然饱和度）各做一次 24MP 全图上传+读回（~770MB/张），改成一次上传→驻留缓冲 ping-pong 跑完→读回一次；CPU 侧只允许碰小样（ε 统计用步进抽样）。",
+      "implementation": {
+        "session": "gpu/session.py：eligible() 轻量预检（连续≥2步且都在 auto_grade/local_film/local_clarity/local_vibrance、≥160k 像素、vibrance 非零时需≥250k 走 LUT 路径）；run() 在一个 compute_guard（显存闸）里开两块 STORAGE|COPY_DST|COPY_SRC 全图缓冲 A/B，上传一次后各步写另一块并交换；每步仍按原算子口径：auto_grade 先算 midband_ratio_buf→auto_strength_from_ratio→clarity buf，再用 extract_sample(stride)+autograde._analyze_small 建 LUT 查表；film 用 stride=3 抽样喂 film_engine.analyze_sample，再 render_film_buf；clarity/vibrance 同理；noop 步（参数 0）直接记 0ms。",
+        "cpu_parity": "三个核心算子（lut_apply/clarity_apply/film_apply）拆成「单算子上传→*_buf→读回」与「会话内 *_buf」两个入口，数值逐位一致：实测驻留会话输出与逐步 GPU 链逐字节相同（diff mean 0 max 0）；与 CPU 单步链的差异仍是既有 GPU 近似量级（4 步累计 mean 1.57/p99 5/max 13 @1280 合成图）。",
+        "pipeline": "execute_plan 新增 use_gpu_session 开关；在 pointfusion 之后接管连续 GPU 算子串，事件顺序不变（先全部 running、完成后按步发 done + 每步真实 ms），失败/不适用自动回退逐条 _exec_one（保留单步失败回滚语义）。"
+      },
+      "highlights": [
+        "8 张 6000×4000 真照片、5 步导出计划、P=6：11.8s(1.48s/张) → 5.3s(0.66s/张)，再快 2.2×；对 CPU 88.2s 为 16.6×；按此外推 40 张约 27~30s（原始 CPU 218s、上轮 GPU 85s）",
+        "每张图整链全图往返从 8 次（4 步×上传+读回）降到 2 次；noop 步（如 vibrance=0）不占 GPU 往返",
+        "实测 slots=3/6、workers=4/6 墙钟均为 ~5.3~5.4s → 瓶颈已从 CPU 准备转为 GPU 全图 pass 本身；film 的 1/4 图 CPU 准备（光晕 FFT 170ms、肤色蒙版 85ms）已被并行隐藏，不在批处理关键路径上（本轮未改它，避免 FFT/蒙版的近似改动 film 观感）",
+        "下一步若继续：把 auto_grade 的 clarity 合成与 grade LUT、clarity 合成与 vibrance LUT 各融合成 1 个全图 pass（5 个全图 pass → 3 个），预计再省 ~0.12~0.15s/张"
+      ],
+      "tests": [
+        "tests.test_gpu_filters 29 例全绿（新增 TestGpuSession 5 例：与逐步 GPU 链逐字节一致 / 事件与时长 / 与 CPU 链容差 / vibrance=0 仍走会话 / 小图不接管）",
+        "全套 python unittest 481 tests：476 pass，5 个既有 cv2/pytest 缺依赖 import error；前端未改"
+      ],
+      "keywords": [
+        "GPU 会话",
+        "驻留缓冲",
+        "session",
+        "计划级",
+        "上传一次",
+        "extract_sample",
+        "pipeline",
+        "导出加速"
+      ],
+      "related_files": [
+        "python/ai_studio/gpu/session.py",
+        "python/ai_studio/gpu/sample.py",
+        "python/ai_studio/gpu/shaders.py",
+        "python/ai_studio/gpu/lut_apply.py",
+        "python/ai_studio/gpu/clarity_apply.py",
+        "python/ai_studio/gpu/film_apply.py",
+        "python/ai_studio/film_engine.py",
+        "python/ai_studio/autograde.py",
+        "python/ai_studio/clarity.py",
+        "python/ai_studio/film_render.py",
+        "python/ai_studio/ops.py",
+        "python/ai_studio/pipeline.py",
+        "python/tests/test_gpu_filters.py"
+      ],
+      "created_at": "2026-12-16T01:20:00+08:00",
+      "updated_at": "2026-12-16T01:20:00+08:00"
     }
   ],
-  "updated": "2026-12-16T00:50:00+08:00"
+  "updated": "2026-12-16T01:20:00+08:00"
 }

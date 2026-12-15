@@ -123,6 +123,7 @@ def execute_plan(
     ctx: RunContext | None = None,
     log_tag: str | None = "",
     fuse_point_ops: bool = True,
+    use_gpu_session: bool = True,
 ) -> Image.Image:
     """按计划逐步执行；每步前检查取消、每步发一次结构化事件。返回终图。
 
@@ -168,6 +169,35 @@ def execute_plan(
         if log_tag is not None:
             log(f"step {idx}/{total} {prefix}op={op}（{label}）{tail}")
 
+    def _exec_one(cur_img, st):
+        """执行单步（不含事件/日志）；返回 (新图, status, ms, issues)。"""
+        op = st.get("op")
+        fn = ops.resolve(op)
+        if fn is None:
+            return cur_img, "skipped", 0, ["算子实现缺失"]
+        t0 = time.perf_counter()
+        before = cur_img
+        try:
+            out = fn(cur_img, st.get("params") or {}, providers, context)
+            status = "done"
+            issues: List[str] = []
+            # 只对云端步做结构验收：本机算子已在实现层保证几何恒等（查表 / 局部 ROI），
+            # 再跑一遍检测白白多花几百毫秒。
+            if op not in ops.LOCAL_OPS:
+                check = critic.structure_compare(before, out)
+                if not check["ok"]:
+                    out = before
+                    status = "failed"
+                    issues = ["结构被改动，已回退该步：" + "；".join(check["issues"])]
+            cur_img = out
+        except Exception as e:  # noqa: BLE001 —— 单步失败不拖垮整条链，降级为原样通过
+            cur_img = before
+            status = "failed"
+            issues = [str(e)]
+        return cur_img, status, int((time.perf_counter() - t0) * 1000), issues
+
+    from .gpu import session as gpu_session
+
     i = 0
     while i < total:
         # ---- 连续纯点算子融合（B1）：把最长的可合成点算子串合成一次查表 ----
@@ -203,6 +233,43 @@ def execute_plan(
             i = j
             continue
 
+        # ---- GPU 驻留会话：连续 2 步以上 GPU 可承接的算子合并成一次上传/读回 ----
+        if use_gpu_session and steps[i].get("op") in gpu_session.SESSION_OPS:
+            j2 = i
+            while j2 < total and steps[j2].get("op") in gpu_session.SESSION_OPS:
+                j2 += 1
+            run_steps = steps[i:j2]
+            if len(run_steps) >= 2 and gpu_session.eligible(cur, run_steps):
+                check_cancel(cancel)
+                labels = [(catalog.op_spec(s["op"]) or {}).get("label", s["op"])
+                          for s in run_steps]
+                for k, s in enumerate(run_steps):
+                    _emit(i + k + 1, s["op"], labels[k], "running", 0)
+                try:
+                    out_np, per_ms = gpu_session.run(cur, run_steps, providers, context)
+                except Exception:  # noqa: BLE001 —— 会话异常回退逐条
+                    out_np, per_ms = None, None
+                if out_np is not None and per_ms is not None:
+                    cur = Image.fromarray(out_np)
+                    for k, s in enumerate(run_steps):
+                        ms = int(per_ms[k]) if k < len(per_ms) else 0
+                        _emit(i + k + 1, s["op"], labels[k], "done", ms)
+                        if log_tag is not None:
+                            log(f"step {i + k + 1}/{total} {prefix}op={s['op']}（{labels[k]}）"
+                                f" done | {ms}ms（GPU 会话）")
+                    i = j2
+                    continue
+                # 会话不可用/失败：逐条回退执行（running 已发，这里直接补终态）
+                for k, s in enumerate(run_steps):
+                    cur, status, ms, issues = _exec_one(cur, s)
+                    _emit(i + k + 1, s["op"], labels[k], status, ms, issues)
+                    if log_tag is not None:
+                        tail = f" | {'；'.join(issues)}" if issues else ""
+                        log(f"step {i + k + 1}/{total} {prefix}op={s['op']}（{labels[k]}）"
+                            f" {status} | {ms}ms{tail}")
+                i = j2
+                continue
+
         # ---- 单步（原逻辑）----
         st = steps[i]
         check_cancel(cancel)
@@ -216,26 +283,8 @@ def execute_plan(
                 log(f"step {idx}/{total} {prefix}op={op}（{label}） skipped | 算子实现缺失")
             i += 1
             continue
-        t0 = time.perf_counter()
         _emit(idx, op, label, "running", 0)
-        before = cur
-        try:
-            cur = fn(cur, st.get("params") or {}, providers, context)
-            status = "done"
-            issues: List[str] = []
-            # 只对云端步做结构验收：本机算子已在实现层保证几何恒等（查表 / 局部 ROI），
-            # 再跑一遍检测白白多花几百毫秒。
-            if op not in ops.LOCAL_OPS:
-                check = critic.structure_compare(before, cur)
-                if not check["ok"]:
-                    cur = before
-                    status = "failed"
-                    issues = ["结构被改动，已回退该步：" + "；".join(check["issues"])]
-        except Exception as e:  # noqa: BLE001 —— 单步失败不拖垮整条链，降级为原样通过
-            cur = before
-            status = "failed"
-            issues = [str(e)]
-        ms = int((time.perf_counter() - t0) * 1000)
+        cur, status, ms, issues = _exec_one(cur, st)
         _emit(idx, op, label, status, ms, issues)
         if log_tag is not None:
             tail = f" | {'；'.join(issues)}" if issues else ""

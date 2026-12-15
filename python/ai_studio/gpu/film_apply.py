@@ -11,8 +11,9 @@
     → 胶片 3D LUT 采样（肤色双表按蒙版混合）→ 配方颗粒 → L2 后调 LUT
     → 量化 → 强度混合 → 黑白场还原 → L2 颗粒 → 暗角 → 打包 u8
 
-为什么不是「每个算子各调一次 GPU」：24MP 一张图 96MB，一次往返就是这个量级；
-拆开调 N 次会把收益吃光。整链一趟是这套方案的核心纪律。
+两个入口（与 lut_apply/clarity_apply 同构）：
+  - `render_film_array`：单算子调用（自己上传/读回一次）；
+  - `render_film_buf`：GPU 会话内部用 —— 读驻留 `src_buf`、写 `dst_buf`，零往返。
 """
 from __future__ import annotations
 
@@ -97,10 +98,13 @@ def render_film_array(
         return None
 
 
-def _run(dev, rgb, recipe, stats, *, look, strength, anchor, grain, vignette,
-         grade, preset, gs, seed, halation):
+def render_film_buf(dev, src_buf, h: int, w: int, recipe: dict, stats: dict,
+                    dst_buf, hold: list, *, look: float = 1.0, strength: float = 1.0,
+                    anchor: float = 0.0, grain: float = 0.0, vignette: float = 0.0,
+                    grade: str = "", preset=None, gs: float = 0.0, seed: int = 0,
+                    halation: float = 1.0) -> None:
+    """GPU 会话内部：读驻留 `src_buf`、写 `dst_buf`（不读回）。"""
     wgpu = dev.wgpu
-    h, w = rgb.shape[:2]
     h4, w4 = h // 4, w // 4
     n_px = h * w
     nbytes = n_px * 4
@@ -110,195 +114,212 @@ def _run(dev, rgb, recipe, stats, *, look, strength, anchor, grain, vignette,
     g = 1.0 + (gains - 1.0) * np.float32(stats["wb_strength"])
     wb_r, wb_g, wb_b = (float(g[0]), float(g[1]), float(g[2]))
 
-    # ---- 上传原图（唯一一次全分辨率上传）--------------------
-    src = engine.upload(dev, engine.pack_rgba(rgb))
     dec = engine.upload(dev, np.ascontiguousarray(fe._DEC8, dtype=np.float32).tobytes())
+    hold.append(dec)
     lins_buf = dev.acquire(w4 * h4 * 16, wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC)
     ys_buf = dev.acquire(w4 * h4 * 4, wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC)
+    hold.extend([lins_buf, ys_buf])
     glow_buf = None
     mask_buf = None
     grain_buf = None
     bw_buf = None
-    extra = []
-    try:
-        # ---- 第 1 趟：1/4 图（线性光 + 亮度），给曝光/光晕/蒙版用 ----
-        pipe_prep = dev.pipeline("film_prep", shaders.WGSL_FILM_PREP)
-        uni = _uniform(dev, struct.pack("<4I4f", w, h, w4, h4, wb_r, wb_g, wb_b, 0.0))
-        extra.append(uni)
-        engine.run_pass(
-            dev, pipe_prep,
-            [
-                {"binding": 0, "resource": {"buffer": uni}},
-                {"binding": 1, "resource": {"buffer": src, "offset": 0, "size": nbytes}},
-                {"binding": 2, "resource": {"buffer": dec, "offset": 0, "size": 1024}},
-                {"binding": 3, "resource": {"buffer": lins_buf, "offset": 0, "size": w4 * h4 * 16}},
-                {"binding": 4, "resource": {"buffer": ys_buf, "offset": 0, "size": w4 * h4 * 4}},
-            ],
-            engine.dispatch_grid(w4, h4),
-        )
-        y_s = np.frombuffer(engine.read_bytes(dev, ys_buf, w4 * h4 * 4), dtype=np.float32)
-        y_s = y_s.reshape(h4, w4).copy()
 
-        # ---- CPU 小图段：曝光 / 光晕 FFT / 蒙版输入 ----
-        exp_scale, _ = fe.exposure_for_luma(
-            y_s, stats["features"], float(p.get("ev_bias", 0.0)), float(p.get("exp_norm", 0.80))
-        )
-        glow_small, tint = fe.halation_glow(
-            y_s, h, w, float(p["halation"]), str(p.get("halation_mode") or "glow"),
-            halation, float(p.get("halation_warmth", 1.0)),
-        )
+    # ---- 第 1 趟：1/4 图（线性光 + 亮度），给曝光/光晕/蒙版用 ----
+    pipe_prep = dev.pipeline("film_prep", shaders.WGSL_FILM_PREP)
+    uni = _uniform(dev, struct.pack("<4I4f", w, h, w4, h4, wb_r, wb_g, wb_b, 0.0))
+    hold.append(uni)
+    engine.run_pass(
+        dev, pipe_prep,
+        [
+            {"binding": 0, "resource": {"buffer": uni}},
+            {"binding": 1, "resource": {"buffer": src_buf, "offset": 0, "size": nbytes}},
+            {"binding": 2, "resource": {"buffer": dec, "offset": 0, "size": 1024}},
+            {"binding": 3, "resource": {"buffer": lins_buf, "offset": 0, "size": w4 * h4 * 16}},
+            {"binding": 4, "resource": {"buffer": ys_buf, "offset": 0, "size": w4 * h4 * 4}},
+        ],
+        engine.dispatch_grid(w4, h4),
+    )
+    y_s = np.frombuffer(engine.read_bytes(dev, ys_buf, w4 * h4 * 4), dtype=np.float32)
+    y_s = y_s.reshape(h4, w4).copy()
+
+    # ---- CPU 小图段：曝光 / 光晕 FFT ----
+    exp_scale, _ = fe.exposure_for_luma(
+        y_s, stats["features"], float(p.get("ev_bias", 0.0)), float(p.get("exp_norm", 0.80))
+    )
+    glow_small, tint = fe.halation_glow(
+        y_s, h, w, float(p["halation"]), str(p.get("halation_mode") or "glow"),
+        halation, float(p.get("halation_warmth", 1.0)),
+    )
+    if glow_small is not None:
+        glow_buf = engine.storage_f32(dev, glow_small)
+        hold.append(glow_buf)
+
+    sp = float(p.get("skin_protect", 0.0))
+    if sp > 0:
         if glow_small is not None:
-            glow_buf = engine.storage_f32(dev, glow_small)
-
-        sp = float(p.get("skin_protect", 0.0))
-        mask_buf = None
-        if sp > 0:
-            if glow_small is not None:
-                # 第 1b 趟：把光晕加到线性光上再 4×4 块平均（与 _down4(clip(lin)) 对齐）
-                pipe_glow = dev.pipeline("film_prep_glow", shaders.WGSL_FILM_PREP_GLOW)
-                lins2 = dev.acquire(
-                    w4 * h4 * 16, wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC
-                )
-                extra.append(lins2)
-                uni_g = _uniform(
-                    dev,
-                    struct.pack("<4I4f4f", w, h, w4, h4, wb_r, wb_g, wb_b, 0.0,
-                                float(tint[0]), float(tint[1]), float(tint[2]), 0.0),
-                )
-                extra.append(uni_g)
-                engine.run_pass(
-                    dev, pipe_glow,
-                    [
-                        {"binding": 0, "resource": {"buffer": uni_g}},
-                        {"binding": 1, "resource": {"buffer": src, "offset": 0, "size": nbytes}},
-                        {"binding": 2, "resource": {"buffer": dec, "offset": 0, "size": 1024}},
-                        {"binding": 3, "resource": {
-                            "buffer": glow_buf, "offset": 0, "size": w4 * h4 * 4}},
-                        {"binding": 4, "resource": {
-                            "buffer": lins2, "offset": 0, "size": w4 * h4 * 16}},
-                    ],
-                    engine.dispatch_grid(w4, h4),
-                )
-                lin_s = np.frombuffer(
-                    engine.read_bytes(dev, lins2, w4 * h4 * 16), dtype=np.float32
-                ).reshape(h4, w4, 4)[..., :3].copy()
-            else:
-                lin_s = np.frombuffer(
-                    engine.read_bytes(dev, lins_buf, w4 * h4 * 16), dtype=np.float32
-                ).reshape(h4, w4, 4)[..., :3].copy()
-            m_s = fe.skin_mask_small(lin_s, p, exp_scale)
-            mask_buf = engine.storage_f32(dev, np.ascontiguousarray(m_s, dtype=np.float32))
-
-        # ---- LUT 纹理：胶片（蒙版 0/1）+ L2 后调 ----
-        grid_a = fe.film_lut_grid(p, exp_scale, 0.0)
-        key_a = "film:" + repr((fe._lut_key(p, exp_scale), 0.0))
-        tex_a = dev.lut_texture(key_a, np.transpose(grid_a, (2, 1, 0, 3)))
-        if mask_buf is not None:
-            grid_b = fe.film_lut_grid(p, exp_scale, 1.0)
-            key_b = "film:" + repr((fe._lut_key(p, exp_scale), 1.0))
-            tex_b = dev.lut_texture(key_b, np.transpose(grid_b, (2, 1, 0, 3)))
+            # 第 1b 趟：把光晕加到线性光上再 4×4 块平均（与 _down4(clip(lin)) 对齐）
+            pipe_glow = dev.pipeline("film_prep_glow", shaders.WGSL_FILM_PREP_GLOW)
+            lins2 = dev.acquire(
+                w4 * h4 * 16, wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC
+            )
+            hold.append(lins2)
+            uni_g = _uniform(
+                dev,
+                struct.pack("<4I4f4f", w, h, w4, h4, wb_r, wb_g, wb_b, 0.0,
+                            float(tint[0]), float(tint[1]), float(tint[2]), 0.0),
+            )
+            hold.append(uni_g)
+            engine.run_pass(
+                dev, pipe_glow,
+                [
+                    {"binding": 0, "resource": {"buffer": uni_g}},
+                    {"binding": 1, "resource": {"buffer": src_buf, "offset": 0, "size": nbytes}},
+                    {"binding": 2, "resource": {"buffer": dec, "offset": 0, "size": 1024}},
+                    {"binding": 3, "resource": {
+                        "buffer": glow_buf, "offset": 0, "size": w4 * h4 * 4}},
+                    {"binding": 4, "resource": {
+                        "buffer": lins2, "offset": 0, "size": w4 * h4 * 16}},
+                ],
+                engine.dispatch_grid(w4, h4),
+            )
+            lin_s = np.frombuffer(
+                engine.read_bytes(dev, lins2, w4 * h4 * 16), dtype=np.float32
+            ).reshape(h4, w4, 4)[..., :3].copy()
         else:
-            tex_b = tex_a
+            lin_s = np.frombuffer(
+                engine.read_bytes(dev, lins_buf, w4 * h4 * 16), dtype=np.float32
+            ).reshape(h4, w4, 4)[..., :3].copy()
+        m_s = fe.skin_mask_small(lin_s, p, exp_scale)
+        mask_buf = engine.storage_f32(dev, np.ascontiguousarray(m_s, dtype=np.float32))
+        hold.append(mask_buf)
 
-        use_grade = bool(grade) and gs > 1e-3
-        if use_grade:
-            grid_g = fe.grade_lut_grid(grade, preset, gs)
-            tex_g = dev.lut_texture(f"grade:{grade}:{gs:.4f}",
-                                    np.transpose(grid_g, (2, 1, 0, 3)))
-        else:
-            tex_g = tex_a
+    # ---- LUT 纹理：胶片（蒙版 0/1）+ L2 后调 ----
+    grid_a = fe.film_lut_grid(p, exp_scale, 0.0)
+    key_a = "film:" + repr((fe._lut_key(p, exp_scale), 0.0))
+    tex_a = dev.lut_texture(key_a, np.transpose(grid_a, (2, 1, 0, 3)))
+    if mask_buf is not None:
+        grid_b = fe.film_lut_grid(p, exp_scale, 1.0)
+        key_b = "film:" + repr((fe._lut_key(p, exp_scale), 1.0))
+        tex_b = dev.lut_texture(key_b, np.transpose(grid_b, (2, 1, 0, 3)))
+    else:
+        tex_b = tex_a
 
-        # ---- 配方颗粒：半分辨率场（CPU 同款 RNG，保证与 CPU 同 seed 同噪声）----
-        grain_amt = float(p["grain"])
-        gh = gw = 1
-        if grain_amt > 1e-4:
-            gh, gw = max(1, h // 2), max(1, w // 2)
-            grain_buf = engine.storage_f32(dev, _grain_field(seed, gh, gw))
-        else:
-            grain_amt = 0.0
+    use_grade = bool(grade) and gs > 1e-3
+    if use_grade:
+        grid_g = fe.grade_lut_grid(grade, preset, gs)
+        tex_g = dev.lut_texture(f"grade:{grade}:{gs:.4f}",
+                                np.transpose(grid_g, (2, 1, 0, 3)))
+    else:
+        tex_g = tex_a
 
-        # ---- 黑白场还原 256 表 / L2 颗粒 / 暗角 ----
-        anchor_on = bool(anchor > 0.0)
-        if anchor_on:
-            bw = lutcube._bw_table(anchor).astype(np.uint32)
-            bw_buf = engine.storage_u32(dev, bw)
-        l2_grain = float(np.clip(grain, 0.0, 1.0)) if grain > 0.0 else 0.0
-        if vignette <= 0.0:
-            vignette = float(recipe.get("vignette", 0.0) or 0.0) * strength
-        vig = float(np.clip(vignette, 0.0, 1.0))
-        if vig <= 0.0:
-            vig = 0.0
+    # ---- 配方颗粒：半分辨率场（CPU 同款 RNG，保证与 CPU 同 seed 同噪声）----
+    grain_amt = float(p["grain"])
+    gh = gw = 1
+    if grain_amt > 1e-4:
+        gh, gw = max(1, h // 2), max(1, w // 2)
+        grain_buf = engine.storage_f32(dev, _grain_field(seed, gh, gw))
+        hold.append(grain_buf)
+    else:
+        grain_amt = 0.0
 
-        flags = 0
-        if mask_buf is not None:
-            flags |= 1
-        if glow_buf is not None:
-            flags |= 2
-        if grain_buf is not None:
-            flags |= 4
-        if use_grade:
-            flags |= 8
-        if anchor_on:
-            flags |= 16
-        if l2_grain > 0.0:
-            flags |= 32
-        if vig > 0.0:
-            flags |= 64
+    # ---- 黑白场还原 256 表 / L2 颗粒 / 暗角 ----
+    anchor_on = bool(anchor > 0.0)
+    if anchor_on:
+        bw = lutcube._bw_table(anchor).astype(np.uint32)
+        bw_buf = engine.storage_u32(dev, bw)
+        hold.append(bw_buf)
+    l2_grain = float(np.clip(grain, 0.0, 1.0)) if grain > 0.0 else 0.0
+    if vignette <= 0.0:
+        vignette = float(recipe.get("vignette", 0.0) or 0.0) * strength
+    vig = float(np.clip(vignette, 0.0, 1.0))
+    if vig <= 0.0:
+        vig = 0.0
 
-        # 未启用的 storage 绑定用 1KB 哑缓冲占位（WGSL 里按 flag 分支不会读到）
-        dummy = dev.acquire(1024, wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_DST)
-        extra.append(dummy)
-        engine.write_buffer(dev, dummy, 0, b"\x00" * 1024)
-        glow_res = glow_buf if glow_buf is not None else dummy
-        glow_size = w4 * h4 * 4 if glow_buf is not None else 1024
-        mask_res = mask_buf if mask_buf is not None else dummy
-        mask_size = w4 * h4 * 4 if mask_buf is not None else 1024
-        grain_res = grain_buf if grain_buf is not None else dummy
-        grain_size = gh * gw * 4 if grain_buf is not None else 1024
-        bw_res = bw_buf if bw_buf is not None else dummy
-        bw_size = 1024
+    flags = 0
+    if mask_buf is not None:
+        flags |= 1
+    if glow_buf is not None:
+        flags |= 2
+    if grain_buf is not None:
+        flags |= 4
+    if use_grade:
+        flags |= 8
+    if anchor_on:
+        flags |= 16
+    if l2_grain > 0.0:
+        flags |= 32
+    if vig > 0.0:
+        flags |= 64
 
-        pipe = dev.pipeline("film_apply", shaders.WGSL_FILM_APPLY)
-        tx = (float(tint[0]), float(tint[1]), float(tint[2])) if tint is not None else (1.0, 1.0, 1.0)
-        uni_a = _uniform(
-            dev,
-            struct.pack(
-                "<4I4f4f4f4I4I",
-                w, h, fe._FILM_LUT_N, flags,
-                strength, grain_amt, vig, l2_grain,
-                wb_r, wb_g, wb_b, 0.0,
-                tx[0], tx[1], tx[2], 0.0,
-                w4, h4, gw, gh,
-                seed & 0xFFFFFFFF, 0, 0, 0,
-            ),
+    dummy = dev.acquire(1024, wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_DST)
+    hold.append(dummy)
+    engine.write_buffer(dev, dummy, 0, b"\x00" * 1024)
+    glow_res = glow_buf if glow_buf is not None else dummy
+    glow_size = w4 * h4 * 4 if glow_buf is not None else 1024
+    mask_res = mask_buf if mask_buf is not None else dummy
+    mask_size = w4 * h4 * 4 if mask_buf is not None else 1024
+    grain_res = grain_buf if grain_buf is not None else dummy
+    grain_size = gh * gw * 4 if grain_buf is not None else 1024
+    bw_res = bw_buf if bw_buf is not None else dummy
+    bw_size = 1024
+
+    pipe = dev.pipeline("film_apply", shaders.WGSL_FILM_APPLY)
+    tx = (float(tint[0]), float(tint[1]), float(tint[2])) if tint is not None else (1.0, 1.0, 1.0)
+    uni_a = _uniform(
+        dev,
+        struct.pack(
+            "<4I4f4f4f4I4I",
+            w, h, fe._FILM_LUT_N, flags,
+            strength, grain_amt, vig, l2_grain,
+            wb_r, wb_g, wb_b, 0.0,
+            tx[0], tx[1], tx[2], 0.0,
+            w4, h4, gw, gh,
+            seed & 0xFFFFFFFF, 0, 0, 0,
+        ),
+    )
+    hold.append(uni_a)
+    engine.run_pass(
+        dev, pipe,
+        [
+            {"binding": 0, "resource": {"buffer": uni_a}},
+            {"binding": 1, "resource": {"buffer": src_buf, "offset": 0, "size": nbytes}},
+            {"binding": 2, "resource": {"buffer": dst_buf, "offset": 0, "size": nbytes}},
+            {"binding": 3, "resource": tex_a["view"]},
+            {"binding": 4, "resource": dev.sampler()},
+            {"binding": 5, "resource": tex_b["view"]},
+            {"binding": 6, "resource": tex_g["view"]},
+            {"binding": 7, "resource": {"buffer": dec, "offset": 0, "size": 1024}},
+            {"binding": 8, "resource": {"buffer": glow_res, "offset": 0, "size": glow_size}},
+            {"binding": 9, "resource": {"buffer": mask_res, "offset": 0, "size": mask_size}},
+            {"binding": 10, "resource": {"buffer": grain_res, "offset": 0, "size": grain_size}},
+            {"binding": 11, "resource": {"buffer": bw_res, "offset": 0, "size": bw_size}},
+        ],
+        engine.dispatch_grid(w, h),
+    )
+
+
+def _run(dev, rgb, recipe, stats, *, look, strength, anchor, grain, vignette,
+         grade, preset, gs, seed, halation):
+    wgpu = dev.wgpu
+    h, w = rgb.shape[:2]
+    nbytes = h * w * 4
+    hold: list = []
+    try:
+        src_buf = engine.upload(dev, engine.pack_rgba(rgb))
+        hold.append(src_buf)
+        dst_buf = dev.acquire(nbytes, wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC)
+        hold.append(dst_buf)
+        render_film_buf(
+            dev, src_buf, h, w, recipe, stats, dst_buf, hold,
+            look=look, strength=strength, anchor=anchor, grain=grain,
+            vignette=vignette, grade=grade, preset=preset, gs=gs, seed=seed,
+            halation=halation,
         )
-        extra.append(uni_a)
-        dst = engine.pixel_buffer(dev, n_px, wgpu.BufferUsage.COPY_SRC)
-        extra.append(dst)
-        engine.run_pass(
-            dev, pipe,
-            [
-                {"binding": 0, "resource": {"buffer": uni_a}},
-                {"binding": 1, "resource": {"buffer": src, "offset": 0, "size": nbytes}},
-                {"binding": 2, "resource": {"buffer": dst, "offset": 0, "size": nbytes}},
-                {"binding": 3, "resource": tex_a["view"]},
-                {"binding": 4, "resource": dev.sampler()},
-                {"binding": 5, "resource": tex_b["view"]},
-                {"binding": 6, "resource": tex_g["view"]},
-                {"binding": 7, "resource": {"buffer": dec, "offset": 0, "size": 1024}},
-                {"binding": 8, "resource": {"buffer": glow_res, "offset": 0, "size": glow_size}},
-                {"binding": 9, "resource": {"buffer": mask_res, "offset": 0, "size": mask_size}},
-                {"binding": 10, "resource": {"buffer": grain_res, "offset": 0, "size": grain_size}},
-                {"binding": 11, "resource": {"buffer": bw_res, "offset": 0, "size": bw_size}},
-            ],
-            engine.dispatch_grid(w, h),
-        )
-        raw = engine.read_bytes(dev, dst, nbytes)
-        return engine.unpack_rgb(raw, h, w)
+        raw = engine.read_bytes(dev, dst_buf, nbytes)
     finally:
-        for b in (src, dec, lins_buf, ys_buf, glow_buf, mask_buf, grain_buf, bw_buf, *extra):
-            if b is not None:
-                dev.release(b)
+        for b in hold:
+            dev.release(b)
+    return engine.unpack_rgb(raw, h, w)
 
 
 def _uniform(dev, payload: bytes):

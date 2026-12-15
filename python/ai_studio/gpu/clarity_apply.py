@@ -7,9 +7,9 @@
   GPU 第 3 趟：全分辨率合成（delta 按 `_up4_smooth` 同款整数插值放大、暗部/高光/
               肤色权重、亮度比例回乘、暗部兜底、高光收口、打包）
 
-`midband_ratio`（`clarity.auto_strength` 的自适应强度依据）复用同一套第 1~2 步，
-只回读 `ls` / `band` 两张 1/4 图算 `|band|.mean() / max(ls.mean(), 0.35)`，避免在
-CPU 上做全图 float 转换 + 12 趟盒模糊（24MP 约 200ms）。
+两个入口（与 lut_apply 同构）：
+  - `apply_clarity_u8` / `midband_ratio_u8`：单算子调用（自己上传/读回一次）；
+  - `apply_clarity_buf` / `midband_ratio_buf`：GPU 会话内部用 —— 直接在驻留缓冲上跑。
 """
 from __future__ import annotations
 
@@ -72,18 +72,91 @@ def midband_ratio_u8(img_u8: np.ndarray) -> float | None:
         return None
 
 
-def _small_ls_band(dev, w: int, h: int, wgpu, small, small_bytes: int,
-                   extra: list, blur_temps: list):
+def apply_clarity_buf(dev, src_buf, h: int, w: int, s: float, protect: bool,
+                      dst_buf, hold: list) -> None:
+    """GPU 会话内部：把驻留 `src_buf` 做局部层次写入 `dst_buf`（不读回整图）。"""
+    wgpu = dev.wgpu
+    h4, w4 = h // 4, w // 4
+    nbytes = h * w * 4
+    small_bytes = w4 * h4 * 16
+    small = dev.acquire(small_bytes, wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC)
+    hold.append(small)
+    _down4_pass(dev, w, h, wgpu, src_buf, nbytes, small, small_bytes, hold)
+    ls_buf, band_buf, nsmall = _small_ls_band(
+        dev, w, h, wgpu, small, small_bytes, hold
+    )
+
+    if protect:
+        small_np = np.frombuffer(
+            engine.read_bytes(dev, small, small_bytes), dtype=np.float32
+        ).reshape(h4, w4, 4)[..., :3].copy()
+        mask = fe._skin_mask_from(small_np)
+        mask_res = engine.storage_f32(dev, mask.astype(np.float32))
+        hold.append(mask_res)
+        mask_size = nsmall * 4
+    else:
+        dummy = dev.acquire(1024, wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_DST)
+        engine.write_buffer(dev, dummy, 0, b"\x00" * 1024)
+        hold.append(dummy)
+        mask_res, mask_size = dummy, 1024
+
+    pipe = dev.pipeline("clarity_apply", shaders.WGSL_CLARITY_APPLY)
+    uni = engine.upload(
+        dev,
+        struct.pack(
+            "<4I4fI3I",
+            w, h, w4, h4,
+            s * clarity_mod._GAIN, clarity_mod._SHADOW_FLOOR,
+            clarity_mod._HIGHLIGHT_CEIL, clarity_mod._SKIN_DAMP,
+            1 if protect else 0, 0, 0, 0,
+        ),
+        wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST,
+    )
+    hold.append(uni)
+    engine.run_pass(
+        dev, pipe,
+        [
+            {"binding": 0, "resource": {"buffer": uni}},
+            {"binding": 1, "resource": {"buffer": src_buf, "offset": 0, "size": nbytes}},
+            {"binding": 2, "resource": {"buffer": dst_buf, "offset": 0, "size": nbytes}},
+            {"binding": 3, "resource": {"buffer": band_buf, "offset": 0, "size": nsmall * 4}},
+            {"binding": 4, "resource": {"buffer": mask_res, "offset": 0, "size": mask_size}},
+        ],
+        engine.dispatch_grid(w, h),
+    )
+
+
+def midband_ratio_buf(dev, src_buf, h: int, w: int, hold: list) -> float:
+    """GPU 会话内部：直接对驻留缓冲算 `midband_ratio`（只回读两张 1/4 图）。"""
+    wgpu = dev.wgpu
+    h4, w4 = h // 4, w // 4
+    nbytes = h * w * 4
+    small_bytes = w4 * h4 * 16
+    small = dev.acquire(small_bytes, wgpu.BufferUsage.STORAGE)
+    hold.append(small)
+    _down4_pass(dev, w, h, wgpu, src_buf, nbytes, small, small_bytes, hold)
+    ls_buf, band_buf, nsmall = _small_ls_band(
+        dev, w, h, wgpu, small, small_bytes, hold
+    )
+    ls = np.frombuffer(engine.read_bytes(dev, ls_buf, nsmall * 4), dtype=np.float32)
+    band = np.frombuffer(engine.read_bytes(dev, band_buf, nsmall * 4), dtype=np.float32)
+    if band.size == 0:
+        return 0.0
+    return float(np.abs(band).mean() / max(float(ls.mean()), clarity_mod._AUTO_LUM_FLOOR))
+
+
+def _small_ls_band(dev, w: int, h: int, wgpu, small, small_bytes: int, hold: list):
     """在驻留的 1/4 图 `small` 上算 ls 与 band（GPU）；返回 (ls_buf, band_buf, nsmall)。"""
     h4, w4 = h // 4, w // 4
     nsmall = w4 * h4
     ls_buf = dev.acquire(nsmall * 4, wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC)
+    hold.append(ls_buf)
     pipe_ls = dev.pipeline("clarity_ls", shaders.WGSL_CLARITY_LS)
     uni_ls = engine.upload(
         dev, struct.pack("<2I", w4, h4),
         wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST,
     )
-    extra.append(uni_ls)
+    hold.append(uni_ls)
     engine.run_pass(
         dev, pipe_ls,
         [
@@ -99,15 +172,16 @@ def _small_ls_band(dev, w: int, h: int, wgpu, small, small_bytes: int,
     r_mid = max(1, int(round(max(3.0, clarity_mod._SIGMA_MID * short4) * 0.9)))
     base_buf, t1 = gpu_blur.box_blur_field(dev, ls_buf, w4, h4, r_base, 3, "edge")
     mid_buf, t2 = gpu_blur.box_blur_field(dev, ls_buf, w4, h4, r_mid, 3, "edge")
-    blur_temps.extend(t1)
-    blur_temps.extend(t2)
+    hold.extend(t1)
+    hold.extend(t2)
     band_buf = dev.acquire(nsmall * 4, wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC)
+    hold.append(band_buf)
     pipe_band = dev.pipeline("clarity_band", shaders.WGSL_BAND_MIX)
     uni_bm = engine.upload(
         dev, struct.pack("<4I", nsmall, 0, 0, 0),
         wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST,
     )
-    extra.append(uni_bm)
+    hold.append(uni_bm)
     engine.run_pass(
         dev, pipe_band,
         [
@@ -122,20 +196,20 @@ def _small_ls_band(dev, w: int, h: int, wgpu, small, small_bytes: int,
     return ls_buf, band_buf, nsmall
 
 
-def _down4_pass(dev, w: int, h: int, wgpu, src, nbytes: int, small, small_bytes: int,
-                extra: list) -> None:
+def _down4_pass(dev, w: int, h: int, wgpu, src_buf, nbytes: int, small,
+                small_bytes: int, hold: list) -> None:
     w4, h4 = w // 4, h // 4
     pipe_down = dev.pipeline("clarity_down", shaders.WGSL_CLARITY_DOWN)
     uni_d = engine.upload(
         dev, struct.pack("<4I", w, h, w4, h4),
         wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST,
     )
-    extra.append(uni_d)
+    hold.append(uni_d)
     engine.run_pass(
         dev, pipe_down,
         [
             {"binding": 0, "resource": {"buffer": uni_d}},
-            {"binding": 1, "resource": {"buffer": src, "offset": 0, "size": nbytes}},
+            {"binding": 1, "resource": {"buffer": src_buf, "offset": 0, "size": nbytes}},
             {"binding": 2, "resource": {"buffer": small, "offset": 0, "size": small_bytes}},
         ],
         engine.dispatch_grid(w4, h4),
@@ -145,96 +219,30 @@ def _down4_pass(dev, w: int, h: int, wgpu, src, nbytes: int, small, small_bytes:
 def _run(dev, rgb: np.ndarray, s: float, protect: bool) -> np.ndarray:
     wgpu = dev.wgpu
     h, w = rgb.shape[:2]
-    h4, w4 = h // 4, w // 4
-    n_px = h * w
-    nbytes = n_px * 4
-    small_bytes = w4 * h4 * 16
-
-    src = engine.upload(dev, engine.pack_rgba(rgb))
-    small = dev.acquire(small_bytes, wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC)
-    band_buf = mask_buf = dummy = ls_buf = None
-    blur_temps: list = []
-    extra = []
+    nbytes = h * w * 4
+    hold: list = []
     try:
-        _down4_pass(dev, w, h, wgpu, src, nbytes, small, small_bytes, extra)
-        ls_buf, band_buf, nsmall = _small_ls_band(
-            dev, w, h, wgpu, small, small_bytes, extra, blur_temps
-        )
-
-        # ---- CPU 小图段：肤色掩码（PIL GaussianBlur 口径，保持与旧路径一致）----
-        if protect:
-            small_np = np.frombuffer(
-                engine.read_bytes(dev, small, small_bytes), dtype=np.float32
-            ).reshape(h4, w4, 4)[..., :3].copy()
-            mask = fe._skin_mask_from(small_np)
-            mask_buf = engine.storage_f32(dev, mask.astype(np.float32))
-
-        # ---- 第 2 趟：全分辨率合成 ----
-        dummy = dev.acquire(1024, wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_DST)
-        engine.write_buffer(dev, dummy, 0, b"\x00" * 1024)
-        extra.append(dummy)
-        mask_res = mask_buf if mask_buf is not None else dummy
-        mask_size = w4 * h4 * 4 if mask_buf is not None else 1024
-
-        pipe = dev.pipeline("clarity_apply", shaders.WGSL_CLARITY_APPLY)
-        uni = engine.upload(
-            dev,
-            struct.pack(
-                "<4I4fI3I",
-                w, h, w4, h4,
-                s * clarity_mod._GAIN, clarity_mod._SHADOW_FLOOR,
-                clarity_mod._HIGHLIGHT_CEIL, clarity_mod._SKIN_DAMP,
-                1 if protect else 0, 0, 0, 0,
-            ),
-            wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST,
-        )
-        extra.append(uni)
-        dst = engine.pixel_buffer(dev, n_px, wgpu.BufferUsage.COPY_SRC)
-        extra.append(dst)
-        engine.run_pass(
-            dev, pipe,
-            [
-                {"binding": 0, "resource": {"buffer": uni}},
-                {"binding": 1, "resource": {"buffer": src, "offset": 0, "size": nbytes}},
-                {"binding": 2, "resource": {"buffer": dst, "offset": 0, "size": nbytes}},
-                {"binding": 3, "resource": {"buffer": band_buf, "offset": 0, "size": nsmall * 4}},
-                {"binding": 4, "resource": {"buffer": mask_res, "offset": 0, "size": mask_size}},
-            ],
-            engine.dispatch_grid(w, h),
-        )
+        src = engine.upload(dev, engine.pack_rgba(rgb))
+        hold.append(src)
+        dst = dev.acquire(nbytes, wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC)
+        hold.append(dst)
+        apply_clarity_buf(dev, src, h, w, s, protect, dst, hold)
         raw = engine.read_bytes(dev, dst, nbytes)
-        return engine.unpack_rgb(raw, h, w)
     finally:
-        for b in (src, small, ls_buf, band_buf, mask_buf, *blur_temps, *extra):
-            if b is not None:
-                dev.release(b)
+        for b in hold:
+            dev.release(b)
+    return engine.unpack_rgb(raw, h, w)
 
 
 def _run_ratio(dev, rgb: np.ndarray) -> float:
     wgpu = dev.wgpu
     h, w = rgb.shape[:2]
-    h4, w4 = h // 4, w // 4
-    n_px = h * w
-    nbytes = n_px * 4
-    small_bytes = w4 * h4 * 16
-
-    src = engine.upload(dev, engine.pack_rgba(rgb))
-    small = dev.acquire(small_bytes, wgpu.BufferUsage.STORAGE)
-    ls_buf = band_buf = None
-    blur_temps: list = []
-    extra = []
+    nbytes = h * w * 4
+    hold: list = []
     try:
-        _down4_pass(dev, w, h, wgpu, src, nbytes, small, small_bytes, extra)
-        ls_buf, band_buf, nsmall = _small_ls_band(
-            dev, w, h, wgpu, small, small_bytes, extra, blur_temps
-        )
-        ls = np.frombuffer(engine.read_bytes(dev, ls_buf, nsmall * 4), dtype=np.float32)
-        band = np.frombuffer(engine.read_bytes(dev, band_buf, nsmall * 4), dtype=np.float32)
-        if band.size == 0:
-            return 0.0
-        mean_ls = float(ls.mean())
-        return float(np.abs(band).mean() / max(mean_ls, clarity_mod._AUTO_LUM_FLOOR))
+        src = engine.upload(dev, engine.pack_rgba(rgb))
+        hold.append(src)
+        return midband_ratio_buf(dev, src, h, w, hold)
     finally:
-        for b in (src, small, ls_buf, band_buf, *blur_temps, *extra):
-            if b is not None:
-                dev.release(b)
+        for b in hold:
+            dev.release(b)

@@ -144,10 +144,15 @@ def _luma(rgb: np.ndarray) -> np.ndarray:
     return rgb[..., 0] * 0.2126 + rgb[..., 1] * 0.7152 + rgb[..., 2] * 0.0722
 
 
+def sample_stride(h: int, w: int) -> int:
+    """`_subsample` 用的步进（供 GPU 会话在驻留缓冲上抽同一批像素）。"""
+    return max(1, int(np.sqrt(h * w / float(_STAT_SAMPLES))))
+
+
 def _subsample(img_u8: np.ndarray) -> np.ndarray:
     """把图压到 ~40 万像素做统计：步进抽样比缩放快，且不引入插值带来的假色。"""
     h, w = img_u8.shape[:2]
-    step = max(1, int(np.sqrt(h * w / float(_STAT_SAMPLES))))
+    step = sample_stride(h, w)
     return img_u8[::step, ::step]
 
 
@@ -232,7 +237,14 @@ def analyze(
     「脸变胖 + 过曝」。曝光正确的图现在完全不动亮度。
     """
     cfg = STYLES.get(style) or STYLES[DEFAULT_STYLE]
-    small = _subsample(img_u8).astype(np.float32) / 255.0
+    return _analyze_small(_subsample(img_u8), style, strength)
+
+
+def _analyze_small(small_u8: np.ndarray, style: str = DEFAULT_STYLE,
+                   strength: float = 1.0) -> GradeStats:
+    """已抽样的 u8 小图（~40 万像素）→ GradeStats。`analyze` 与 GPU 会话共用。"""
+    cfg = STYLES.get(style) or STYLES[DEFAULT_STYLE]
+    small = small_u8.astype(np.float32) / 255.0
     lum = _luma(small)
 
     black, white = _levels(lum, small)

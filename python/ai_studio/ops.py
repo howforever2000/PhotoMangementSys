@@ -160,6 +160,25 @@ def _limit_long_edge(img: Image.Image, max_long: int) -> Image.Image:
     return img.resize((max(1, int(round(w * s))), max(1, int(round(h * s)))), Image.LANCZOS)
 
 
+def film_opts(params: Dict[str, Any]) -> Dict[str, Any]:
+    """把 `local_film` 的算子参数归一成 `film_render.apply` 的 opts。
+
+    `op_local_film` 与 GPU 驻留会话（gpu/session.py）共用同一份口径。
+    """
+    return {
+        "style": str(params.get("style") or params.get("lut") or "provia_base"),
+        "engine": str(params.get("engine") or "auto"),
+        "strength": _clamp01(params.get("strength", 1.0), 1.0),
+        "look": float(params.get("look", 1.0) or 1.0),
+        "grade": str(params.get("grade") or ""),
+        "grade_strength": float(params.get("grade_strength", 1.0) or 1.0),
+        "anchor": _clamp01(params.get("anchor", 0.0), 0.0),
+        "grain": _clamp01(params.get("grain", 0.0), 0.0),
+        "vignette": _clamp01(params.get("vignette", 0.0), 0.0),
+        "halation": _clamp_mul(params.get("halation", 1.0), 1.0),
+    }
+
+
 def op_local_film(
     img: Image.Image, params: Dict[str, Any], providers: Any, ctx: RunContext = EMPTY_CTX
 ) -> Image.Image:
@@ -168,25 +187,8 @@ def op_local_film(
     引擎分支统一在 `film_render.apply`，与批量工作流 `workflows/film_sim` 同一份像素实现，
     避免「预览一个样、出片另一个样」。
     """
-    style_id = str(params.get("style") or params.get("lut") or "provia_base")
-    _engine, _recipe = film_styles.resolve(style_id, str(params.get("engine") or "auto"))
-
     arr = np.asarray(img.convert("RGB"), dtype=np.uint8)
-    out, _meta = film_render.apply(
-        arr,
-        {
-            "style": style_id,
-            "strength": _clamp01(params.get("strength", 1.0), 1.0),
-            "look": float(params.get("look", 1.0) or 1.0),
-            "grade": str(params.get("grade") or ""),
-            "grade_strength": float(params.get("grade_strength", 1.0) or 1.0),
-            "anchor": _clamp01(params.get("anchor", 0.0), 0.0),
-            "grain": _clamp01(params.get("grain", 0.0), 0.0),
-            "vignette": _clamp01(params.get("vignette", 0.0), 0.0),
-            "halation": _clamp_mul(params.get("halation", 1.0), 1.0),
-        },
-        seed=0,
-    )
+    out, _meta = film_render.apply(arr, film_opts(params), seed=0)
     return Image.fromarray(out)
 
 

@@ -1248,7 +1248,15 @@ def analyze(rgb: np.ndarray) -> dict:
     60 万、白平衡 30 万、主色直方图 10 万 —— 24MP 实测 700ms → ~150ms。小图/预览
     样本本来就低于上限，口径与旧版逐位一致。
     """
-    rgb_s = rgb[::3, ::3]
+    return analyze_sample(rgb[::3, ::3])
+
+
+def analyze_sample(rgb_s: np.ndarray) -> dict:
+    """已按 1/3 抽样的 u8（即 `rgb[::3, ::3]`）→ 场景统计。
+
+    GPU 会话从驻留像素缓冲里用 extract_sample kernel 抽同一批像素后直接调它，
+    口径与 `analyze(rgb)` 逐位一致（不重抽一次）。
+    """
     disp_s = rgb_s.astype(np.float32) / 255.0
     lin_s = decode_u8(rgb_s)
     f_lin, f_disp = _analysis_sub(lin_s, disp_s, 600_000)

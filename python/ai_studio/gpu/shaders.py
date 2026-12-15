@@ -10,6 +10,24 @@
     边缘 clamp），保证与 numpy 同口径。
 """
 
+# ---------------------------------------------------------------- 步进抽样（分析用）
+# 从驻留的 packed RGBA 像素缓冲抽 `[::stride, ::stride]` 小图（与 numpy 切片同口径），
+# 供 `film_engine.analyze_sample` / `autograde._analyze_small` 在 GPU 会话中使用。
+WGSL_EXTRACT_SAMPLE = """
+struct Smp { sw: u32, sh: u32, stride: u32, w: u32 };
+@group(0) @binding(0) var<uniform> X: Smp;
+@group(0) @binding(1) var<storage, read> x_src: array<u32>;
+@group(0) @binding(2) var<storage, read_write> x_dst: array<u32>;
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= X.sw || gid.y >= X.sh) { return; }
+  let sy = gid.y * X.stride;
+  let sx = gid.x * X.stride;
+  x_dst[gid.y * X.sw + gid.x] = x_src[sy * X.w + sx];
+}
+"""
+
 # ---------------------------------------------------------------- 通用 3D LUT 查表
 WGSL_LUT_APPLY = """
 struct Params {

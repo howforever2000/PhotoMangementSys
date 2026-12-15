@@ -93,6 +93,7 @@ a = Analysis(
         'ai_studio.gpu.film_apply', 'ai_studio.gpu.clarity_apply',
         'ai_studio.gpu.blur', 'ai_studio.gpu.skin_apply',
         'ai_studio.gpu.skintone_apply', 'ai_studio.gpu.warp_apply',
+        'ai_studio.gpu.session', 'ai_studio.gpu.sample',
         'cffi', '_cffi_backend', 'pycparser', 'rendercanvas',
     ] + list(_WGPU_HIDDEN) + _CATALOG_MODULES + [
         # 清单之外、由 import 链引入但静态分析会漏的纯算法 / 支撑模块
