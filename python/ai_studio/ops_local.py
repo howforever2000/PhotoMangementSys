@@ -352,14 +352,43 @@ def smooth_image(
 # ---------------- OPS 形态包装（签名与 ops.py 既有算子一致） ----------------
 
 
+def _auto_grade_clarity(params: Dict[str, Any]) -> float:
+    """「光晕」（clarity 频域光影增强）基准强度：0 = 不启用，缺省 0.10（=10%）。
+
+    非法值按不启用处理、越界按边界夹；与批量「智能调色」工作流
+    `workflows/auto_grade.py::_clarity_base` 同一口径（两边不能漂）。
+    """
+    raw = params.get("clarity", 0.10)
+    if raw is None or raw is False:
+        return 0.10
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return 0.0
+    if not np.isfinite(v):
+        return 0.0
+    return float(min(1.0, max(0.0, v)))
+
+
 def op_auto_grade(
     img: Image.Image, params: Dict[str, Any], providers: Any, ctx: RunContext = EMPTY_CTX
 ) -> Image.Image:
-    out, _, _ = grade_image(
-        img,
-        str(params.get("style", "natural")),
-        float(params.get("strength", 1.0)),
-    )
+    """自适应调色 = 光晕（clarity 频域光影增强）+ 原本的调色。
+
+    `clarity`（前端滑杆「光晕」，0~1，缺省 0.1 = 10%）：0 = 不启用，产物与旧版逐字节
+    一致；>0 时先按本图中频层次自适应强度做一次 `clarity.apply_clarity`，再做调色
+    （先光晕后调色，调色统计取自提过光晕的图）。
+    """
+    style = str(params.get("style", "natural"))
+    strength = float(params.get("strength", 1.0))
+    base = _auto_grade_clarity(params)
+    if base > 0.0:
+        arr = np.asarray(img.convert("RGB"), dtype=np.uint8)
+        final, _ratio = clarity.auto_strength(arr, base)
+        final = round(final, 4)
+        if final > 0.0:
+            img = Image.fromarray(clarity.apply_clarity(arr, final))
+    out, _, _ = grade_image(img, style, strength)
     return out
 
 

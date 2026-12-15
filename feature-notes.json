@@ -11610,7 +11610,55 @@
       ],
       "created_at": "2026-12-15T23:10:00+08:00",
       "updated_at": "2026-12-15T23:10:00+08:00"
+    },
+    {
+      "id": "FEAT-284",
+      "name": "调色 = 光晕(clarity 频域光影增强) + 原本的调色：自适应调色/智能调色暴露「光晕」滑杆（默认10%，0=不启用）",
+      "module": "python/ai_studio/op_catalog.json（auto_grade 新增 clarity 参数 label 光晕）· ops_local.py（_auto_grade_clarity / op_auto_grade）· workflows/auto_grade.py（_DEFAULT_CLARITY=0.10）· pointfusion.py（光晕>0 禁止点融合）· recipecatalog.py（TUNABLE_PARAMS 加 clarity）· recipes.json（clear/film 的 auto_grade 显式 clarity:0 防与 local_clarity 叠加）· src/components/workshop/ai/AutoGradeTool.vue（滑杆改「光晕」默认10）· tests/test_auto_grade_clarity.py · tests/test_point_fusion.py",
+      "status": "done",
+      "purpose": "用户口径：现在调色=clarity频域光影增强+原本的调色；调色组件把 clarity 前端暴露出来，加一个「光晕」滑杆，默认 10% 增强，0 表示不启用。",
+      "implementation": {
+        "op": "op_catalog auto_grade 新增 params.clarity（range 0~1 default 0.1 step 0.05 label 光晕，desc 标注先光晕后调色）→ 创意工坊步骤链参数面板由 paramViews 自动生成滑杆（默认 10）；op_auto_grade 先按本图中频层次自适应强度做 clarity.auto_strength+apply_clarity 再 grade；clarity=0 与旧版只调色逐字节一致；缺省 0.1。",
+        "workflow": "workflows/auto_grade.py _clarity_base：缺省=0.10（0=不启用；非法值告警并关闭；越界夹取）；警告/说明文案改「光晕」；导出 .cube 仍只含调色部分并提示。",
+        "fusion": "pointfusion.can_fuse 新增门禁：auto_grade 的 clarity>0（含缺省 0.1）不是点运算，禁止烘进 LUT，避免融合路径静默丢光晕。",
+        "recipes": "clear/film 原本已有独立 local_clarity 步 → 其 auto_grade 显式 clarity:0 防止叠加；natural/portrait 自动继承默认 10% 光晕。",
+        "frontend": "AutoGradeTool.vue：滑杆标签 层次→光晕，默认 clarity 从 0 改 10（发送 clarity/100），提示与 .cube 说明同步；toolParamsMemory 仍不跨会话记住 clarity。"
+      },
+      "highlights": [
+        "创意工坊单步/配方 auto_grade 默认带 10% 光晕（clarity），0 = 不启用且逐字节回退旧版",
+        "批量「智能调色」滑杆改名光晕、默认 10%，与单步算子同一 _clarity_base 口径",
+        "pointfusion 加门禁：带光晕的 auto_grade 不参与 LUT 融合（否则会丢光晕）"
+      ],
+      "tests": [
+        "python tests.test_auto_grade_clarity 15 例通过（默认10%/0关闭校验/先光晕后调色/自适应/异常值/单步算子与滑杆规格）",
+        "python 全套 473 tests：468 pass，5 个既有 cv2/pytest 缺依赖 import error；test_point_fusion 新增 clarity 阻断融合用例",
+        "前端 npm test 515/515 pass；npm run test:types 的 src/theme DOM lib 报错为既有问题（未触碰该文件）"
+      ],
+      "keywords": [
+        "自动调色",
+        "光晕",
+        "clarity",
+        "滑杆",
+        "auto_grade",
+        "默认10%",
+        "0不启用",
+        "pointfusion",
+        "智能调色"
+      ],
+      "related_files": [
+        "python/ai_studio/op_catalog.json",
+        "python/ai_studio/recipes.json",
+        "python/ai_studio/ops_local.py",
+        "python/ai_studio/workflows/auto_grade.py",
+        "python/ai_studio/pointfusion.py",
+        "python/ai_studio/recipecatalog.py",
+        "src/components/workshop/ai/AutoGradeTool.vue",
+        "python/tests/test_auto_grade_clarity.py",
+        "python/tests/test_point_fusion.py"
+      ],
+      "created_at": "2026-12-14T23:55:00+08:00",
+      "updated_at": "2026-12-14T23:55:00+08:00"
     }
   ],
-  "updated": "2026-12-15T23:10:00+08:00"
+  "updated": "2026-12-14T23:55:00+08:00"
 }

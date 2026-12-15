@@ -1,11 +1,11 @@
-"""自适应调色工作流「层次」选项的守卫单测。
+"""自适应调色工作流「光晕」（clarity 频域光影增强）选项的守卫单测。
 
-钉死的语义：
-  1. **默认关**：不传 `clarity`（或传 0）→ 产物与只调色逐字节一致，meta / warning 里没有层次。
-  2. **先层次、后调色**：产物 = grade(clarity(原图))，不是 clarity(grade(原图))。
+钉死的语义（2026-12-15 起：调色 = 光晕 + 原本的调色）：
+  1. **默认 10%**：不传 `clarity` → base=0.10；传 0 → 产物与只调色逐字节一致（不启用）。
+  2. **先光晕、后调色**：产物 = grade(clarity(原图))，不是 clarity(grade(原图))。
   3. **逐图自适应**：同一基准强度下，平的图实际强度高于已经够硬的图，且按照片顺序回报。
-  4. **非法值只降级**：非数字 / NaN / 越界都不抛异常；非数字与 NaN 按关闭、越界按边界夹。
-  5. **.cube 仍可导出**，但带一条「只含调色部分」的 warning；层次关闭时没有这条。
+  4. **非法值只降级**：非数字 / NaN → 不启用（0），越界按边界夹，都不抛异常。
+  5. **.cube 仍可导出**，但带一条「只含调色部分」的 warning；光晕关闭时没有这条。
 
 产物是 JPEG（quality=95），所以「逐字节一致」的口径是：把期望数组按同一口径编码再解码后比较。
 """
@@ -70,33 +70,49 @@ def _graded(src: np.ndarray, options: dict) -> np.ndarray:
                            strength=options.get("strength", 1.0))[0]
 
 
-class TestDefaultOff(unittest.TestCase):
-    def test_output_identical_to_plain_grade(self):
+class TestDefaultTenPercent(unittest.TestCase):
+    def test_default_is_ten_percent_halo(self):
         with tempfile.TemporaryDirectory() as tmp:
             src = _scene(0.40, amp=0.10)
             p = _write(src, os.path.join(tmp, "plain.png"))
-            res = _run([p], os.path.join(tmp, "out"), {"style": "natural", "strength": 0.8})
-            self.assertEqual(len(res["outputs"]), 1)
+            opts = {"style": "natural", "strength": 0.8}
+            res = _run([p], os.path.join(tmp, "out"), opts)
+            meta = res["meta"]["clarity"]
+            self.assertIsNotNone(meta, "缺省应开启 10% 光晕")
+            self.assertEqual(meta["base"], 0.10)
+            final = meta["perImage"][0]["final"]
+            self.assertGreater(final, 0.0)
             self.assertTrue(
-                np.array_equal(_decode(res["outputs"][0]), _jpeg(_graded(src, {"strength": 0.8}))),
-                "层次关闭时产物必须与只调色逐字节一致",
+                np.array_equal(
+                    _decode(res["outputs"][0]),
+                    _jpeg(_graded(clarity.apply_clarity(src, final), opts)),
+                ),
+                "缺省 10% 光晕的产物必须是「先光晕、后调色」",
+            )
+            self.assertFalse(
+                np.array_equal(_decode(res["outputs"][0]),
+                               _jpeg(_graded(src, opts))),
+                "默认 10% 光晕不应等同于只调色",
             )
 
-    def test_zero_equals_absent(self):
+    def test_zero_disables_equals_plain_grade(self):
         with tempfile.TemporaryDirectory() as tmp:
             src = _scene(0.40, amp=0.10)
             p = _write(src, os.path.join(tmp, "plain.png"))
-            opts = {"style": "vivid", "strength": 1.0}
-            a = _run([p], os.path.join(tmp, "a"), dict(opts))
-            b = _run([p], os.path.join(tmp, "b"), dict(opts, clarity=0))
-            self.assertTrue(np.array_equal(_decode(a["outputs"][0]), _decode(b["outputs"][0])))
+            opts = {"style": "natural", "strength": 0.8}
+            res = _run([p], os.path.join(tmp, "out"), dict(opts, clarity=0))
+            self.assertIsNone(res["meta"]["clarity"])
+            self.assertTrue(
+                np.array_equal(_decode(res["outputs"][0]), _jpeg(_graded(src, opts))),
+                "光晕=0（不启用）时产物必须与只调色逐字节一致",
+            )
 
-    def test_no_clarity_meta_or_warning(self):
+    def test_no_clarity_meta_or_warning_when_zero(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = _write(_scene(0.40), os.path.join(tmp, "plain.png"))
-            res = _run([p], os.path.join(tmp, "out"), {"exportCube": True})
+            res = _run([p], os.path.join(tmp, "out"), {"exportCube": True, "clarity": 0})
             self.assertIsNone(res["meta"]["clarity"])
-            self.assertEqual([w for w in res["warnings"] if "层次" in w], [])
+            self.assertEqual([w for w in res["warnings"] if "光晕" in w], [])
 
 
 class TestClarityFirst(unittest.TestCase):
@@ -147,6 +163,28 @@ class TestAdaptivePerImage(unittest.TestCase):
             ), "meta 里记的强度必须就是实际生效的那个值")
 
 
+    def test_explicit_ten_percent_matches_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = _scene(0.40, amp=0.10)
+            p = _write(src, os.path.join(tmp, "plain.png"))
+            opts = {"style": "vivid", "strength": 1.0}
+            a = _run([p], os.path.join(tmp, "a"), dict(opts))
+            b = _run([p], os.path.join(tmp, "b"), dict(opts, clarity=0.1))
+            self.assertTrue(np.array_equal(_decode(a["outputs"][0]), _decode(b["outputs"][0])))
+
+    def test_zero_disables_and_differs_from_absent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = _scene(0.40, amp=0.10)
+            p = _write(src, os.path.join(tmp, "plain.png"))
+            opts = {"style": "vivid", "strength": 1.0}
+            a = _run([p], os.path.join(tmp, "a"), dict(opts))
+            b = _run([p], os.path.join(tmp, "b"), dict(opts, clarity=0))
+            self.assertFalse(
+                np.array_equal(_decode(a["outputs"][0]), _decode(b["outputs"][0])),
+                "缺省 10% 光晕应与 clarity=0（不启用）不同",
+            )
+
+
 class TestInvalidOption(unittest.TestCase):
     def _one(self, value):
         tmp = tempfile.TemporaryDirectory()
@@ -159,13 +197,13 @@ class TestInvalidOption(unittest.TestCase):
     def test_non_numeric_is_off_with_warning(self):
         res, expected = self._one("abc")
         self.assertIsNone(res["meta"]["clarity"])
-        self.assertTrue(any("层次" in w for w in res["warnings"]))
+        self.assertTrue(any("光晕" in w for w in res["warnings"]))
         self.assertTrue(np.array_equal(_decode(res["outputs"][0]), expected))
 
     def test_nan_is_off_with_warning(self):
         res, expected = self._one(float("nan"))
         self.assertIsNone(res["meta"]["clarity"])
-        self.assertTrue(any("层次" in w for w in res["warnings"]))
+        self.assertTrue(any("光晕" in w for w in res["warnings"]))
         self.assertTrue(np.array_equal(_decode(res["outputs"][0]), expected))
 
     def test_out_of_range_is_clamped(self):
@@ -189,15 +227,45 @@ class TestCubeExport(unittest.TestCase):
             self.assertEqual(len(cube), 1)
             with open(cube[0], encoding="utf-8") as fh:
                 self.assertIn("LUT_3D_SIZE", fh.read())
-            self.assertTrue(any(".cube" in w and "层次" in w for w in res["warnings"]),
-                            f"缺少说明 .cube 不含层次的 warning: {res['warnings']}")
+            self.assertTrue(any(".cube" in w and "光晕" in w for w in res["warnings"]),
+                            f"缺少说明 .cube 不含光晕的 warning: {res['warnings']}")
 
     def test_no_cube_warning_when_clarity_off(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = _write(_scene(0.40, amp=0.10), os.path.join(tmp, "scene.png"))
-            res = _run([p], os.path.join(tmp, "out"), {"exportCube": True})
+            # 缺省现在 = 10% 光晕，所以「关闭」必须显式传 clarity=0
+            res = _run([p], os.path.join(tmp, "out"), {"exportCube": True, "clarity": 0})
             self.assertEqual(len([o for o in res["outputs"] if o.endswith(".cube")]), 1)
-            self.assertEqual([w for w in res["warnings"] if "层次" in w], [])
+            self.assertEqual([w for w in res["warnings"] if "光晕" in w], [])
+
+
+class TestWorkbenchOp(unittest.TestCase):
+    """创意工坊单步算子 `auto_grade`（调色 = 光晕 + 原本的调色）同一口径。"""
+
+    def test_op_default_is_ten_percent_and_zero_disables(self):
+        from ai_studio import ops_local
+
+        img = Image.fromarray(_scene(0.40, amp=0.10))
+        base = {"style": "natural", "strength": 1.0}
+        got_default = np.asarray(ops_local.op_auto_grade(img, dict(base), None))
+        got_tenth = np.asarray(ops_local.op_auto_grade(img, dict(base, clarity=0.1), None))
+        got_zero = np.asarray(ops_local.op_auto_grade(img, dict(base, clarity=0.0), None))
+        self.assertTrue(np.array_equal(got_default, got_tenth),
+                        "缺省参数必须等于显式 clarity=0.1（默认 10% 光晕）")
+        self.assertFalse(np.array_equal(got_default, got_zero),
+                         "默认 10% 光晕不能等同于 clarity=0（不启用）")
+        # clarity=0 必须与旧版「只调色」逐字节一致
+        plain, _, _ = ops_local.grade_image(img, "natural", 1.0)
+        self.assertTrue(np.array_equal(got_zero, np.asarray(plain)))
+
+    def test_catalog_exposes_clarity_slider(self):
+        from ai_studio import catalog
+
+        params = catalog.norm_params("auto_grade", {"style": "natural"})
+        self.assertEqual(params["clarity"], 0.1)
+        spec = catalog.op_spec("auto_grade")["params"]["clarity"]
+        self.assertEqual(spec["label"], "光晕")
+        self.assertEqual((spec["min"], spec["max"]), (0, 1))
 
 
 if __name__ == "__main__":

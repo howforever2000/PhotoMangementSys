@@ -31,7 +31,8 @@
           "op": "auto_grade",
           "params": {
             "style": "cool",
-            "strength": 0.8
+            "strength": 0.8,
+            "clarity": 0.0
           }
         },
         {
@@ -64,7 +65,8 @@
           "op": "auto_grade",
           "params": {
             "style": "warm",
-            "strength": 0.8
+            "strength": 0.8,
+            "clarity": 0.0
           }
         },
         {

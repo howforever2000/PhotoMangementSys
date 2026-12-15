@@ -21,13 +21,13 @@ const style = ref("natural");
 /** 力度：跨会话记住（调好的力度下次重进还在）；风格档不记（见 toolParamsMemory 白名单） */
 const { params: remembered, resetToDefault } = useRememberedParams(
   "auto_grade",
-  { strength: 100, clarity: 0 },
+  { strength: 100, clarity: 10 },
   { clamp: { strength: [0, 100], clarity: [0, 100] } },
 );
 const strength = toRef(remembered, "strength");
-/** 层次（clarity）：0 = 关闭。先做局部层次、再调色，实际强度按每张图的中频层次自适应。
- *  放进记忆容器只是为了「恢复默认参数」一并复位；它不在 toolParamsMemory 的白名单里，
- *  所以不会被跨会话记住 —— 每次进来都是 0（层次是「这次想加」的选择，不是常用档位）。 */
+/** 光晕（clarity 频域光影增强）：默认 10%，0 = 不启用；先做光晕、再调色，实际强度按每张图
+ *  的中频层次自适应。放进记忆容器只是为了「恢复默认参数」一并复位（默认 10）；
+ *  它不在 toolParamsMemory 的白名单里，所以不会被跨会话记住。 */
 const clarity = toRef(remembered, "clarity");
 /** 自然饱和度滑条已移除（FEAT-207）：内嵌 vibrance（0=不做）由独立的
  *  `local_vibrance` 算子/配方末步替代（双向、中性 50），调色算子自身
@@ -117,12 +117,12 @@ async function onCancel() {
       </div>
 
       <div class="ai-field">
-        <label class="ai-label" title="先做局部层次、再调色；实际强度按每张图的中频层次自适应">
-          层次 {{ clarity }}%
+        <label class="ai-label" title="光晕 = 频域光影增强（局部层次）；先做光晕、再调色，实际强度按每张图的中频层次自适应；0 = 不启用">
+          光晕 {{ clarity }}%
         </label>
         <input v-model.number="clarity" type="range" min="0" max="100" step="5" :disabled="busy" />
         <p v-if="clarity > 0 && exportCube" class="ai-note">
-          层次是邻域运算、写不进 .cube：导出的 .cube 只含调色部分。
+          光晕是邻域运算、写不进 .cube：导出的 .cube 只含调色部分。
         </p>
       </div>
 

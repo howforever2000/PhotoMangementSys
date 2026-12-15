@@ -36,7 +36,9 @@ def _mean_abs_diff(a: Image.Image, b: Image.Image) -> float:
     return float(np.abs(x - y).mean())
 
 
-AG = {"op": "auto_grade", "params": {"style": "natural", "strength": 1.0}}
+# 融合只对「纯点运算」成立：auto_grade 默认带「光晕」(clarity=0.1) 后不再是点运算，
+# 所以测试里的 AG 显式关闭光晕（clarity=0）代表可融合的纯调色形态。
+AG = {"op": "auto_grade", "params": {"style": "natural", "strength": 1.0, "clarity": 0.0}}
 
 
 class CanFuseTest(unittest.TestCase):
@@ -70,6 +72,16 @@ class CanFuseTest(unittest.TestCase):
     def test_double_autograde_blocks_fusion(self):
         run = [AG, AG, {"op": "local_vibrance", "params": {"vibrance": 0.3}}]
         self.assertFalse(pointfusion.can_fuse(run))
+
+    def test_autograde_with_clarity_blocks_fusion(self):
+        """光晕（clarity）是邻域运算：开着就不能烘进 LUT（否则融合路径会静默丢掉光晕）。"""
+        run = [{"op": "auto_grade", "params": {"style": "natural", "clarity": 0.1}},
+               {"op": "local_vibrance", "params": {"vibrance": 0.3}}]
+        self.assertFalse(pointfusion.can_fuse(run))
+        # 缺省 clarity（=10%，见 op_catalog 默认）也不可融合
+        run2 = [{"op": "auto_grade", "params": {"style": "natural"}},
+                {"op": "local_vibrance", "params": {"vibrance": 0.3}}]
+        self.assertFalse(pointfusion.can_fuse(run2))
 
 
 class FuseEquivalenceTest(unittest.TestCase):

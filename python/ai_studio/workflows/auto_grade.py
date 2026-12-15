@@ -3,11 +3,11 @@
 纯本机、零网络、零付费、零模型下载。算法在 `autograde.py`，查表在 `lutcube.py`，
 本文件只负责编排（读图 / 逐张处理 / 进度 / 落盘 / 可选导出 .cube）。
 
-可选的「层次」（`options.clarity`，0~1，缺省 0 = 关闭）：先对原图做一次局部层次
-（`clarity.apply_clarity`，强度按本图统计自适应，见 `clarity.auto_strength`），
-再做自适应调色。顺序固定为**先层次、后调色**：调色的统计（黑白场 / 中间调 /
-S 曲线不动点）取自已经提过层次的图，不会与局部对比叠成「双重对比」。
-局部层次是邻域运算、写不进 .cube，所以导出时只含调色部分（见 warning）。
+可选的「光晕」（`options.clarity`，0~1，**缺省 0.10 = 10%**，0 = 不启用）：先对原图
+做一次频域光影增强（`clarity.apply_clarity`，强度按本图统计自适应，见
+`clarity.auto_strength`），再做自适应调色。顺序固定为**先光晕、后调色**：调色的
+统计（黑白场 / 中间调 / S 曲线不动点）取自已经提过光晕的图，不会与局部对比叠成
+「双重对比」。局部层次（光晕）是邻域运算、写不进 .cube，所以导出时只含调色部分（见 warning）。
 
 并行：照片级（纯 CPU，统计 + 查表都会释放 GIL）。.cube 导出仍只按**最后一张
 成功处理的图**，与旧串行版语义一致 —— 所以导出放在并行收尾之后、用保序结果的
@@ -28,24 +28,27 @@ from .batch import Outcome, run_batch
 _ONNX_HEAVY = False
 
 
+_DEFAULT_CLARITY = 0.10  # 界面滑杆「光晕」缺省 10%（0 = 不启用）
+
+
 def _clarity_base(opts: dict, warnings: list[str]) -> float:
-    """解析 `clarity` 选项：0~1 的基准强度，缺省 0（关闭）。
+    """解析 `clarity`（滑杆「光晕」）：0~1 的基准强度，缺省 0.10（10%），0 = 不启用。
 
     非法值只降级、不让整批作业失败 —— 与「单张失败不拖垮整批」同一纪律。
     """
-    raw = opts.get("clarity", 0)
+    raw = opts.get("clarity", _DEFAULT_CLARITY)
     if raw is None or raw is False:
-        return 0.0
+        return _DEFAULT_CLARITY
     try:
         v = float(raw)
     except (TypeError, ValueError):
-        warnings.append(f"层次强度 {raw!r} 不是数字，已按关闭处理")
+        warnings.append(f"光晕强度 {raw!r} 不是数字，已按关闭处理")
         return 0.0
     if not math.isfinite(v):
-        warnings.append("层次强度不是有限数值，已按关闭处理")
+        warnings.append("光晕强度不是有限数值，已按关闭处理")
         return 0.0
     if v < 0.0 or v > 1.0:
-        warnings.append(f"层次强度 {v:g} 超出 0~1，已按边界处理")
+        warnings.append(f"光晕强度 {v:g} 超出 0~1，已按边界处理")
         v = min(1.0, max(0.0, v))
     return v
 
@@ -75,7 +78,7 @@ def run(req, progress, cancel) -> dict:
         arr = np.asarray(img, dtype=np.uint8)
         meta: dict = {}
         if clarity_base > 0:
-            # 先层次、后调色（见模块头）：调色的统计取自提过层次的图。
+            # 先光晕、后调色（见模块头）：调色的统计取自提过光晕的图。
             # 强度先取整到 4 位小数再使用，meta 里记的就是实际生效的那个值。
             final, ratio = clarity.auto_strength(arr, clarity_base)
             final = round(final, 4)
@@ -119,7 +122,7 @@ def run(req, progress, cancel) -> dict:
     if export_cube and last_lut is not None and last_stats is not None:
         if clarity_base > 0:
             res.warnings.append(
-                "局部层次是邻域运算、写不进 .cube：导出的 .cube 只含调色部分（不含层次）"
+                "光晕（局部层次）是邻域运算、写不进 .cube：导出的 .cube 只含调色部分（不含光晕）"
             )
         try:
             cube_path = os.path.join(out_dir, "自适应调色_autograde.cube")

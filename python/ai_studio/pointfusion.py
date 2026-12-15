@@ -58,11 +58,32 @@ def _has_work(run: List[Dict[str, Any]]) -> bool:
     return False
 
 
+def _auto_grade_clarity(step: Dict[str, Any]) -> float:
+    """`auto_grade` 的「光晕」（clarity）强度：>0 时它不是点运算（邻域），不可融合。
+
+    缺省值取自 op_catalog（避免与清单漂移），读不到时当 0。
+    """
+    p = _params(step)
+    raw = p.get("clarity", None)
+    if raw is None:
+        from . import catalog
+
+        sch = ((catalog.op_spec("auto_grade") or {}).get("params") or {}).get("clarity") or {}
+        raw = sch.get("default", 0.0)
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def can_fuse(run: List[Dict[str, Any]]) -> bool:
     """一串**连续**步骤能否合成一次查表。
 
     条件：至少两步、全部是纯点算子、`auto_grade` 至多一次且在最前、且存在一个非零的
     local_vibrance（否则融合无收益，没必要改变执行路径）。
+
+    2026-12-15：`auto_grade` 默认带「光晕」（clarity，邻域运算）后，只要它开着
+    光晕就不能融合进 LUT（否则融合路径会静默丢掉光晕）。
     """
     if len(run) < 2:
         return False
@@ -72,6 +93,8 @@ def can_fuse(run: List[Dict[str, Any]]) -> bool:
     if len(ag_pos) > 1:
         return False
     if ag_pos and ag_pos[0] != 0:
+        return False
+    if any(_auto_grade_clarity(s) > 1e-6 for s in run if s.get("op") == "auto_grade"):
         return False
     return _has_work(run)
 
@@ -85,6 +108,7 @@ def fuse(img: Image.Image, run: List[Dict[str, Any]]) -> Image.Image:
 
     if run[0].get("op") == "auto_grade":
         p = _params(run[0])
+        # 调用方已经用 can_fuse 保证光晕=0（否则不是点运算，不能烘进 LUT）
         stats = autograde.analyze(
             arr,
             style=str(p.get("style", autograde.DEFAULT_STYLE)),

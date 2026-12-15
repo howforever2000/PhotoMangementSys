@@ -32,7 +32,7 @@
     {
       "id": "auto_grade",
       "label": "自适应调色",
-      "desc": "按本图明暗与色偏统计推导 LUT，逐图不同；不过网、零模型",
+      "desc": "按本图明暗与色偏统计推导 LUT，逐图不同；含「光晕」频域光影增强（clarity，先光晕后调色，0=不启用，缺省10%）；不过网、零模型",
       "backend": "local",
       "stage": 0,
       "module": "ai_studio.ops_local",
@@ -55,6 +55,14 @@
           "default": 1.0,
           "step": 0.05,
           "label": "强度"
+        },
+        "clarity": {
+          "type": "range",
+          "min": 0,
+          "max": 1,
+          "default": 0.1,
+          "step": 0.05,
+          "label": "光晕"
         }
       },
       "requires": {},
