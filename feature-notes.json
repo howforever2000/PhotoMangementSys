@@ -11658,7 +11658,51 @@
       ],
       "created_at": "2026-12-14T23:55:00+08:00",
       "updated_at": "2026-12-14T23:55:00+08:00"
+    },
+    {
+      "id": "FEAT-285",
+      "name": "GPU 批处理并发优化：设备锁下沉到原语 + auto_grade 去冗余拷贝 + midband_ratio 上 GPU",
+      "module": "python/ai_studio/gpu/device.py（COMPUTE_LOCK 只包原语 + _GPU_SLOTS 显存闸 + 缓存加锁）· gpu/engine.py（primitives 持锁）· gpu/clarity_apply.py（_small_ls_band 复用 + midband_ratio_u8）· clarity.py（midband_ratio GPU 接线）· ops_local.py（op_auto_grade 数组口径去 PIL 往返）· gpu/film_apply.py · gpu/clarity_apply.py（write_buffer 走 engine）· tests/test_gpu_filters.py（并发一致性用例）",
+      "status": "done",
+      "purpose": "批量导出 40 张从 218s 降到 85s 后仍不理想：自查发现 COMPUTE_LOCK 被持到整个算子（含 CPU 准备），6~8 个 worker 因此被串行化；op_auto_grade 还有两次 24MP 的 PIL↔numpy 往返 + CPU midband_ratio 全图 float 转换。",
+      "implementation": {
+        "lock_scope": "device.compute_guard 改为只做显存闸（_GPU_SLOTS 默认 3，AI_STUDIO_GPU_SLOTS 可调）与计时，不再整段持 COMPUTE_LOCK；engine.upload/run_pass/read_bytes、device.acquire/release/pipeline/lut_texture/sampler 各自用 COMPUTE_LOCK 包一小段。CPU 准备（pack_rgba/unpack、1/4 图光晕 FFT、LUT 烘焙、PIL 蒙版）不再串行。",
+        "auto_grade": "op_auto_grade 直接以 numpy 数组走 clarity.auto_strength→apply_clarity→autograde.grade，不再 arr→PIL→arr 两次 24MP 拷贝；clarity.midband_ratio 在 GPU 上复用 clarity_down + 盒模糊 + band kernel（只回读 ls/band 两张 1/4 图），CPU 不再做全图 float 转换与 12 趟盒模糊。",
+        "tests": "新增 TestGpuConcurrency：4 线程并发 film/clarity 结果与串行逐字节一致（覆盖锁下沉后的线程安全）。"
+      },
+      "highlights": [
+        "批处理 5 步计划（auto_grade10%光晕 + 胶片 nc_neg + clarity0.4 + vibrance + 加边框，24MP×8 张，P=6）：CPU 88.2s(11.0s/张) → GPU 11.8s(1.48s/张)，墙钟 7.5×",
+        "单张 auto_grade(含 10% 光晕) 1469→813ms；单张 5 步合计 2.73s（串行，含边框）",
+        "修掉「锁持到整个算子」这一隐藏串行化点：批处理里 GPU 段保持串行（设备不允许并发），CPU 准备并行，显存由 _GPU_SLOTS 限制。"
+      ],
+      "tests": [
+        "tests.test_gpu_filters 24 例全绿（含新增并发一致性）；全套 475 tests：470 pass，5 个既有 cv2/pytest 缺失 import error。",
+        "8 张 6000×4000 真照片并发批处理：GPU 模式无失败（fallbacks=0），结果与串行一致。",
+        "注：本轮改动为纯 Python，开发模式（.venv-vcr）重启 AI 服务即生效；打包 exe 需重建。"
+      ],
+      "keywords": [
+        "GPU",
+        "批处理",
+        "并发",
+        "COMPUTE_LOCK",
+        "显存闸",
+        "_GPU_SLOTS",
+        "auto_grade",
+        "midband_ratio",
+        "导出加速"
+      ],
+      "related_files": [
+        "python/ai_studio/gpu/device.py",
+        "python/ai_studio/gpu/engine.py",
+        "python/ai_studio/gpu/clarity_apply.py",
+        "python/ai_studio/gpu/film_apply.py",
+        "python/ai_studio/clarity.py",
+        "python/ai_studio/ops_local.py",
+        "python/tests/test_gpu_filters.py"
+      ],
+      "created_at": "2026-12-16T00:50:00+08:00",
+      "updated_at": "2026-12-16T00:50:00+08:00"
     }
   ],
-  "updated": "2026-12-14T23:55:00+08:00"
+  "updated": "2026-12-16T00:50:00+08:00"
 }

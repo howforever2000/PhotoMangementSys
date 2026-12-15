@@ -382,14 +382,18 @@ def op_auto_grade(
     style = str(params.get("style", "natural"))
     strength = float(params.get("strength", 1.0))
     base = _auto_grade_clarity(params)
+    # 直接走数组口径（不经 PIL↔numpy 往返）：旧写法把「图→数组（1600万像素 ×2）
+    # →图→再转数组」的拷贝做了两遍，24MP 上白白多花 ~120ms。
+    if img.mode != "RGB":
+        img = img.convert("RGB")
+    arr = np.asarray(img, dtype=np.uint8)
     if base > 0.0:
-        arr = np.asarray(img.convert("RGB"), dtype=np.uint8)
         final, _ratio = clarity.auto_strength(arr, base)
         final = round(final, 4)
         if final > 0.0:
-            img = Image.fromarray(clarity.apply_clarity(arr, final))
-    out, _, _ = grade_image(img, style, strength)
-    return out
+            arr = clarity.apply_clarity(arr, final)
+    graded, _stats, _lut = autograde.grade(arr, style=style, strength=strength)
+    return Image.fromarray(graded)
 
 
 def op_face_reshape(

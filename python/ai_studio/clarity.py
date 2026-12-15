@@ -136,6 +136,14 @@ def midband_ratio(img_u8: np.ndarray) -> float:
     相对量会把欠曝的平图误判成「已经很硬」，所以暗图统一按参考中灰归一。
     在 1/4 图上算（与 `apply_clarity` 同一分辨率），单张 12MP 约几十毫秒。
     """
+    # GPU 通路：下采样 + 两尺度盒模糊在 GPU（与 apply_clarity 同一套 kernel，
+    # 只回读两张 1/4 图）；不可用/太小时返回 None → 走下面的原 CPU 实现。
+    if getattr(img_u8, "ndim", 0) == 3 and img_u8.shape[2] >= 3:
+        from .gpu import clarity_apply
+
+        gpu_val = clarity_apply.midband_ratio_u8(img_u8)
+        if gpu_val is not None:
+            return float(gpu_val)
     rgb = img_u8.astype(np.float32) / 255.0
     ls = _down4(rgb) @ LUMA
     if ls.size == 0:

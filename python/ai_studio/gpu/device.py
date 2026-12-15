@@ -44,8 +44,14 @@ class GpuUnavailable(RuntimeError):
 
 # ---------------------------------------------------------------- 全局状态
 _state_lock = threading.Lock()
-# 设备访问串行锁：只包 upload → dispatch → readback。
+# 设备访问串行锁：只包裹**单个设备原语**（upload / dispatch / readback / 建 buffer / 建管线）。
+# CPU 准备（打包 RGBA、1/4 图光晕 FFT、LUT 烘焙、PIL 蒙版羽化、unpack）必须在锁外并行。
 COMPUTE_LOCK = threading.RLock()
+# 同时持有 GPU 缓冲的算子数上限（显存闸）：批处理里 6~8 个 worker 各自持图
+# ~200~500MB（24MP），2GB 卡会 OOM。默认 3，可用 AI_STUDIO_GPU_SLOTS 覆盖。
+_GPU_SLOTS = threading.BoundedSemaphore(
+    max(1, int(os.environ.get("AI_STUDIO_GPU_SLOTS", "3") or 3))
+)
 
 _dev = None                 # GpuDevice | None
 _probed = False
@@ -97,13 +103,16 @@ def note_failure(e: BaseException, where: str = "") -> None:
 
 @contextlib.contextmanager
 def compute_guard(where: str = ""):
-    """串行占用 GPU 设备并统计耗时；调用方负责在异常时调用 `note_failure`。
+    """算子级资源闸 + 计时：只限「同时持有 GPU 缓冲的算子数」，**不再整段持设备锁**。
 
-    只包 upload → dispatch → readback：解码/编码/落盘留在锁外并行。
+    2026-12-16 重要修正：旧实现把 COMPUTE_LOCK 持到整个算子（含 CPU 准备：RGBA 打包、
+    1/4 图光晕 FFT、LUT 烘焙、PIL 肤色蒙版、unpack）——批处理 6~8 个 worker 因此被
+    完全串行化，导出张均耗时里的胶类/调色大片其实是 CPU 在排队。现在锁下沉到
+    engine 的设备原语（各只几~几十 ms），CPU 准备并行；显存占用由本信号量封顶。
     """
     dev = get_device()
     t0 = time.perf_counter()
-    with COMPUTE_LOCK:
+    with _GPU_SLOTS:
         yield dev
     _stats["calls"] += 1
     _stats["gpu_ms"] = round(_stats["gpu_ms"] + (time.perf_counter() - t0) * 1000.0, 1)
@@ -274,53 +283,56 @@ class GpuDevice:
 
     # -- 管线缓存 -----------------------------------------------------------
     def pipeline(self, key: str, wgsl: str, entry_point: str = "main"):
-        pipe = self._pipes.get(key)
-        if pipe is not None:
+        with COMPUTE_LOCK:
+            pipe = self._pipes.get(key)
+            if pipe is not None:
+                return pipe
+            mod = self.device.create_shader_module(code=wgsl)
+            pipe = self.device.create_compute_pipeline(
+                layout="auto", compute={"module": mod, "entry_point": entry_point}
+            )
+            self._pipes[key] = pipe
             return pipe
-        mod = self.device.create_shader_module(code=wgsl)
-        pipe = self.device.create_compute_pipeline(
-            layout="auto", compute={"module": mod, "entry_point": entry_point}
-        )
-        self._pipes[key] = pipe
-        return pipe
 
     # -- buffer 池 ----------------------------------------------------------
     def acquire(self, nbytes: int, usage: int):
         """取一块至少 nbytes 的 buffer（同尺寸复用，避免每帧 create/destroy）。"""
-        key = (int(nbytes), int(usage))
-        bucket = self._pool.get(key)
-        if bucket:
-            return bucket.pop()
-        if int(nbytes) > self.max_buffer_bytes:
-            raise GpuUnavailable(
-                f"单块 buffer {nbytes / 1048576:.0f}MB 超过设备上限 "
-                f"{self.max_buffer_bytes / 1048576:.0f}MB"
-            )
-        return self.device.create_buffer(size=int(nbytes), usage=usage)
+        with COMPUTE_LOCK:
+            key = (int(nbytes), int(usage))
+            bucket = self._pool.get(key)
+            if bucket:
+                return bucket.pop()
+            if int(nbytes) > self.max_buffer_bytes:
+                raise GpuUnavailable(
+                    f"单块 buffer {nbytes / 1048576:.0f}MB 超过设备上限 "
+                    f"{self.max_buffer_bytes / 1048576:.0f}MB"
+                )
+            return self.device.create_buffer(size=int(nbytes), usage=usage)
 
     def release(self, buf) -> None:
         """归还 buffer；池超总量上限时直接销毁（2GB 卡不能只进不出）。"""
-        try:
-            size = int(buf.size)
-            usage = int(buf.usage)
-        except Exception:  # noqa: BLE001
-            return
-        key = (size, usage)
-        if self._pool_bytes + size > _POOL_BYTES_CAP:
+        with COMPUTE_LOCK:
             try:
-                buf.destroy()
+                size = int(buf.size)
+                usage = int(buf.usage)
             except Exception:  # noqa: BLE001
-                pass
-            return
-        bucket = self._pool.setdefault(key, [])
-        if len(bucket) >= 3:
-            try:
-                buf.destroy()
-            except Exception:  # noqa: BLE001
-                pass
-            return
-        bucket.append(buf)
-        self._pool_bytes += size
+                return
+            key = (size, usage)
+            if self._pool_bytes + size > _POOL_BYTES_CAP:
+                try:
+                    buf.destroy()
+                except Exception:  # noqa: BLE001
+                    pass
+                return
+            bucket = self._pool.setdefault(key, [])
+            if len(bucket) >= 3:
+                try:
+                    buf.destroy()
+                except Exception:  # noqa: BLE001
+                    pass
+                return
+            bucket.append(buf)
+            self._pool_bytes += size
 
     def capacity(self, nbytes: int) -> bool:
         """设备能不能容纳单块 nbytes 的 storage buffer。"""
@@ -329,10 +341,11 @@ class GpuDevice:
     # -- 3D LUT 纹理（rgba16float + 三线性） --------------------------------
     def lut_texture(self, key: str, table_zyx: "object"):
         """按 key 缓存 3D LUT 纹理；`table_zyx` 形状 (N,N,N,3/4) float32，轴序 [z][y][x]。"""
-        hit = self._lut_cache.get(key)
-        if hit is not None:
-            self._lut_cache.move_to_end(key)
-            return hit
+        with COMPUTE_LOCK:
+            hit = self._lut_cache.get(key)
+            if hit is not None:
+                self._lut_cache.move_to_end(key)
+                return hit
         import numpy as np
 
         dev = self.device
@@ -341,37 +354,42 @@ class GpuDevice:
         n = int(arr.shape[0])
         rgba = np.ones((n, n, n, 4), dtype=np.float16)
         rgba[..., :3] = arr[..., :3].astype(np.float16)
-        tex = dev.create_texture(
-            size=(n, n, n),
-            dimension="3d",
-            format="rgba16float",
-            usage=wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST,
-        )
-        self.queue.write_texture(
-            {"texture": tex},
-            rgba.tobytes(),
-            {"bytes_per_row": n * 4 * 2, "rows_per_image": n},
-            (n, n, n),
-        )
-        item = {"texture": tex, "view": tex.create_view(), "n": n}
-        self._lut_cache[key] = item
-        while len(self._lut_cache) > 12:
-            _, old = self._lut_cache.popitem(last=False)
-            try:
-                old["texture"].destroy()
-            except Exception:  # noqa: BLE001
-                pass
-        return item
+        with COMPUTE_LOCK:
+            hit = self._lut_cache.get(key)
+            if hit is not None:
+                return hit
+            tex = dev.create_texture(
+                size=(n, n, n),
+                dimension="3d",
+                format="rgba16float",
+                usage=wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST,
+            )
+            self.queue.write_texture(
+                {"texture": tex},
+                rgba.tobytes(),
+                {"bytes_per_row": n * 4 * 2, "rows_per_image": n},
+                (n, n, n),
+            )
+            item = {"texture": tex, "view": tex.create_view(), "n": n}
+            self._lut_cache[key] = item
+            while len(self._lut_cache) > 12:
+                _, old = self._lut_cache.popitem(last=False)
+                try:
+                    old["texture"].destroy()
+                except Exception:  # noqa: BLE001
+                    pass
+            return item
 
     def sampler(self):
-        smp = getattr(self, "_sampler", None)
-        if smp is None:
-            smp = self.device.create_sampler(
-                mag_filter="linear",
-                min_filter="linear",
-                address_mode_u="clamp-to-edge",
-                address_mode_v="clamp-to-edge",
-                address_mode_w="clamp-to-edge",
-            )
-            self._sampler = smp
-        return smp
+        with COMPUTE_LOCK:
+            smp = getattr(self, "_sampler", None)
+            if smp is None:
+                smp = self.device.create_sampler(
+                    mag_filter="linear",
+                    min_filter="linear",
+                    address_mode_u="clamp-to-edge",
+                    address_mode_v="clamp-to-edge",
+                    address_mode_w="clamp-to-edge",
+                )
+                self._sampler = smp
+            return smp

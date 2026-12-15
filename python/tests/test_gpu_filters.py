@@ -338,6 +338,32 @@ class TestGpuSkin(unittest.TestCase):
 
 
 @unittest.skipUnless(_gpu_ok(), "无可用 GPU 计算适配器（或已显式关闭）")
+class TestGpuConcurrency(unittest.TestCase):
+    """多线程并发正确性：设备锁只包设备原语，CPU 准备并行（批处理 worker 就是并发的）。"""
+
+    def test_parallel_ops_match_serial(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        img = synth(640, 480)
+        stats = film_engine.analyze(img)
+        _, recipe = film_styles.resolve("portra400", "auto")
+        with _GpuEnv("auto"):
+            ref_film = film_render.film_array(img, recipe, stats)
+            ref_clarity = clarity.apply_clarity(img, 0.35, True)
+
+            def job(k: int):
+                if k % 2 == 0:
+                    return ("film", film_render.film_array(img, recipe, stats))
+                return ("clarity", clarity.apply_clarity(img, 0.35, True))
+
+            with ThreadPoolExecutor(max_workers=4) as ex:
+                outs = list(ex.map(job, range(8)))
+        for kind, out in outs:
+            ref = ref_film if kind == "film" else ref_clarity
+            self.assertTrue(np.array_equal(out, ref), f"并发 {kind} 结果与串行不一致")
+
+
+@unittest.skipUnless(_gpu_ok(), "无可用 GPU 计算适配器（或已显式关闭）")
 class TestGpuFallback(unittest.TestCase):
     def tearDown(self):
         device.reset_state()

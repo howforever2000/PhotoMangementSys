@@ -248,7 +248,7 @@ def _run(dev, rgb, recipe, stats, *, look, strength, anchor, grain, vignette,
         # 未启用的 storage 绑定用 1KB 哑缓冲占位（WGSL 里按 flag 分支不会读到）
         dummy = dev.acquire(1024, wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_DST)
         extra.append(dummy)
-        dev.queue.write_buffer(dummy, 0, b"\x00" * 1024)
+        engine.write_buffer(dev, dummy, 0, b"\x00" * 1024)
         glow_res = glow_buf if glow_buf is not None else dummy
         glow_size = w4 * h4 * 4 if glow_buf is not None else 1024
         mask_res = mask_buf if mask_buf is not None else dummy
