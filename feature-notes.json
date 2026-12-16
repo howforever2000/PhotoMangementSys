@@ -11751,6 +11751,53 @@
       ],
       "created_at": "2026-12-16T01:20:00+08:00",
       "updated_at": "2026-12-16T01:20:00+08:00"
+    },
+    {
+      "id": "FEAT-287",
+      "name": "创意工坊 · 光影重塑与光圈虚化：删除去旧光 / 360° 环绕面光源 / 深度约束光场 / 深度驱动光圈虚化（原型 v4 + 方案文档）",
+      "module": "docs/FEAT-光影重塑与光圈虚化-技术方案-v4.md、prototype/relight_v4/index.html（本地原型，.gitignore 忽略 /prototype/）、D:\\YUAN HAO\\Download\\relight-demo\\relight-demo\\index_v4.html（可交互 DEMO v4）",
+      "status": "in-progress",
+      "purpose": "为相册编辑系统新增 JPEG 光影编辑（功能A 光照重塑 / 功能B 光圈虚化），参考 i3-12100 + GTX 1060 6GB、单功能 ≤5s、模型 ≤500MB 的约束，先产出可交互原型与技术方案，供后续接入 Tauri（Rust wgpu）+ Python（ONNX Runtime 深度）真实管线。",
+      "implementation": {
+        "决策": "彻底删除「原有光影去除/光照条件提取」（v3 的旧光方向拟合 + orig/S_old 除光）。单图 I=A·S 欠定，误差表现为双影、边缘光晕、墙面粉化、色偏、深阴影噪点；改为加法补光 out = orig·(1+gain)，AI 只负责深度。",
+        "步骤1 深度": "推荐 Depth Anything V2 Small ONNX FP32（99.1MB，Apache-2.0），输入 518（低配 448），DirectML；后处理 = 分位数归一化 → 虚拟线性深度 → 图像引导双边 → 单边差分法线；不引入 DSINE/Depth Pro（非商用）。",
+        "步骤3 新光": "太阳改为 2.5D 场景内 360° 环绕面光源 P_sun=anchor+dir(az,el)·dist·anchorZ；Vogel 盘 4/6/8 点采样 + 包裹漫反射 + 1/d² + 轮廓光 + 6 步二次插值屏幕空间遮挡（相对深度带=半影）+ 3×3 深度约束相干平滑；不做光追/3D 重建/NeRF。",
+        "步骤4 融合": "orig_lin·(1+gain·sunColor·power+ambient) → 色相安全高光软肩 → sRGB；不用 albedo；原图像素不重采样；power=0&ambient=0 时与原图逐像素一致（实测仅 4830/1.92M 像素差 1 LSB）。",
+        "步骤5 虚化": "纯深度驱动，不用 ONNX：CoC(z)=clamp(|z−zf|/zf)·aperture·maxCoC，aperture=1.8/f，24 点黄金角螺旋聚集 + 采样点自身 CoC 门控（前景不被背景反吃）+ 圆/6/8 边形光斑；虚化通道 ≤1600~2048 长边再叠加。",
+        "DEMO v4 实现": "index_v4.html：移除 alpha/旧光拟合/albedo/oldshade 全部 UI 与着色器；新增 GPU 几何通道（depth16→图像引导双边→法线，深度/法线预览卡同管线渲染）；画面上的 360° 轨道环（拖太阳改 az、拖本体改 el）；coherence 独立 pass；预览/原图分辨率分离（1200/1600/2400/原图）+ 导出强制原图尺寸；自选图启发式深度改进（地平线先验 + 指数深度映射 + 3 遍双边 + 纯天空误判护栏）。",
+        "性能预算": "GTX1060 预估：深度 250–450ms、光场 810×1080 20–45ms、合成 24MP 40–130ms、虚化 60–200ms，首次分析→首帧 0.9–1.9s；DEMO 在 SwiftShader 实测 1200×1600 64–144ms、开虚化 262–272ms、3072×4096 导出渲染 113ms。"
+      },
+      "highlights": [
+        "去旧光不是少做一个滑块，而是把整条管线从「比率重塑」改成「加法补光」：纹理永远来自原像素，天然无双重阴影、无换脸风险，计算量减半。",
+        "太阳改成场景里的面光源（可绕画面 360° 拖），逆光走包裹漫反射+轮廓光；日距控制 1/d² 衰减、日面角径控制半影，语义和摄影一致。",
+        "深度噪声由两处兜住：几何通道的图像引导双边（GPU）+ 光场端的深度约束相干平均（只混同深度层）。",
+        "虚化完全复用同一张深度图，零模型体积、零额外推理。"
+      ],
+      "tests": [
+        "无头 Edge + SwiftShader：test_v4.cjs 7 个用例无 console error / 无 pageerror；a-default / b-default / 逆光 / 虚化 / 增益 / 阴影 / b-golden 出图",
+        "关灯身份回归：power=0&ambient=0 与原图对比 maxdiff=1 LSB（1.92M 像素中 4830 个差 1）；relight vs orig 平均差 12.97/255，虚化 vs 不虚化 11.64/255",
+        "交互：拖轨道 az 62°→90°；导出原图 3072×4096 PNG（19.75MB 默认参数 / 113ms 渲染）",
+        "自选图：上传真实照片，分析 263ms，anchorZ 4.47，成片正常；纯色夹具图不再被整张误判为天空"
+      ],
+      "related_files": [
+        "docs/FEAT-光影重塑与光圈虚化-技术方案-v4.md",
+        "prototype/relight_v4/index.html"
+      ],
+      "keywords": [
+        "光影重塑",
+        "relight",
+        "光圈虚化",
+        "depth of field",
+        "bokeh",
+        "Depth Anything V2",
+        "ONNX",
+        "2.5D",
+        "屏幕空间阴影",
+        "加法补光",
+        "创意工坊"
+      ],
+      "created_at": "2026-12-16T18:29:16+08:00",
+      "updated_at": "2026-12-16T18:29:16+08:00"
     }
   ],
   "updated": "2026-12-16T01:20:00+08:00"
