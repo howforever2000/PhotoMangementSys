@@ -8388,7 +8388,24 @@
       "log_hint": "ai_studio_service.log: [gpu] 探测失败，回退 CPU 路径：ModuleNotFoundError: No module named wgpu",
       "created_at": "2026-12-15T23:58:00+08:00",
       "fixed_at": "2026-12-16T00:30:00+08:00"
+    },
+    {
+      "id": "BUG-2026-1218-001",
+      "date": "2026-12-18",
+      "status": "fixed",
+      "severity": "medium",
+      "title": "previewcache 并发写同一预览键在 Windows 上抛 PermissionError（os.replace 共享冲突）",
+      "symptom": "tests/test_depth_pipeline.py::DepthPipeline::test_preview_atomic_concurrent_writers 稳定失败：PermissionError: [WinError 5] 拒绝访问: '...\\tmpc9hu346q.tmp' -> '...\\same.jpg'。4 个线程经 Barrier 同步后同时对同一目标 os.replace。",
+      "root_cause": "PR #1 已把每个写者的临时文件分开（NamedTemporaryFile），但目标文件是同一个：Windows 上 MoveFileEx(REPLACE_EXISTING) 在目标正被另一个线程替换时会返回 ERROR_ACCESS_DENIED，而不是像 POSIX rename 那样原子覆盖。重试即可，不涉及半截文件问题。",
+      "fix": "previewcache 新增 _replace(src, dst, attempts=6)：PermissionError 时按 5/10/15ms 线性退避重试，仍失败才抛出；store 改走 _replace。原子性不变（读到的永远是完整旧文件或完整新文件）。",
+      "related_files": [
+        "python/ai_studio/previewcache.py",
+        "python/tests/test_depth_pipeline.py"
+      ],
+      "log_hint": "WinError 5] 拒绝访问 ... .tmp -> .jpg",
+      "created_at": "2026-12-18T09:55:00+08:00",
+      "fixed_at": "2026-12-18T09:55:00+08:00"
     }
   ],
-  "updated": "2026-12-16T00:30:00+08:00"
+  "updated": "2026-12-18T09:55:00+08:00"
 }

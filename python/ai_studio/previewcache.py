@@ -97,6 +97,22 @@ def lookup(key: str) -> Optional[str]:
         return None
 
 
+def _replace(src: str, dst: str, attempts: int = 6) -> None:
+    """Windows 上多线程同时 replace 同一目标会短暂报 PermissionError（共享冲突）。
+
+    os.replace 本身是原子的（要么旧内容要么新内容，不会读到半截），重试只解决
+    「目标正被另一线程替换」的瞬时失败，不改变原子性。
+    """
+    for i in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if i == attempts - 1:
+                raise
+            time.sleep(0.005 * (i + 1))
+
+
 def store(img: Image.Image, key: str, quality: int = 88) -> str:
     """原子写入：先写 .tmp 再 os.replace，避免并发读到半截文件。返回最终路径。"""
     d = cache_dir()
@@ -106,7 +122,7 @@ def store(img: Image.Image, key: str, quality: int = 88) -> str:
     try:
         with fp:
             img.convert("RGB").save(fp, "JPEG", quality=quality)
-        os.replace(fp.name, final)
+        _replace(fp.name, final)
     finally:
         if os.path.exists(fp.name):
             os.unlink(fp.name)

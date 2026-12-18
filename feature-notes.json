@@ -11802,7 +11802,56 @@
       ],
       "created_at": "2026-12-16T18:29:16+08:00",
       "updated_at": "2026-12-16T19:55:27+08:00"
+    },
+    {
+      "id": "FEAT-288",
+      "name": "创意工坊 · 深度感知场景重打光与景深虚化（合并外部 PR #1 实装）",
+      "module": "python/ai_studio/depth.py、python/ai_studio/depth_effects.py、python/ai_studio/op_catalog.json",
+      "status": "done",
+      "purpose": "把 FEAT-287 原型阶段的「场景重打光 / 景深虚化」落成产品里的两个本机算子（scene_relight / depth_bokeh），单图即可调方位角、仰角、强度、色温与光圈、对焦、散景形状，无需云端 API。",
+      "implementation": {
+        "深度图": "Depth Anything V2 Small ONNX FP32（99MB，config.LOCAL_MODELS 登记 expectedBytes + sha256），输入 392 长边、14 像素对齐；估计后做 1/99 分位数归一化 + 图像引导滤波（限幅 1280px）得到 near=1 的相对逆深度；depth.estimate 以输入张量 hash 做 LRU(6) 缓存，整条链共享 ctx.scratch['depth']。",
+        "场景重打光": "depth_effects.relight：在 ≤1024 高度场上用 Sobel 从深度求法线（relief=0.18*edge），方向光 diffuse + 逆光轮廓光，屏幕空间遮挡步进 _shadow 生成半影；remove_original=on 时对 log 亮度做三次大核模糊得到低频照明并压平（只削低频起伏，保留纹理与黑位）。全流程在线性光空间做乘法增益与 LUT 编解码，按最亮通道抬升高光软肩，避免硬裁剪。",
+        "景深虚化": "depth_effects.bokeh：薄透镜近似 CoC=(near-focus)*scale，scale=max(h,w)*0.06*strength/aperture；按 1.7 倍等比分层，每层只在需要的小图上做圆/六边形光圈卷积（覆盖率抗锯齿），权重用相邻层三角核插值保证和为 1；焦平面层直接取原像素。",
+        "算子接入": "op_catalog.json 新增 scene_relight / depth_bokeh（backend=local，依赖模型 depth_v2_small）；ops._resolve 惰性导入 ai_studio.depth.OPERATORS；recipecatalog.TUNABLE_PARAMS 注册各自可调参数；pipeline.DEPTH_OPS 失败即抛错（不再降级成『导出未改动的副本』），并在遇到非局部算子时清掉深度缓存。",
+        "Rust 侧": "ai_studio.is_local_recipe 判定纯本机配方，不解密也不把 provider 密钥传给 Python；ai_service/ai_studio 的 reqwest 客户端加 no_proxy + 禁跟随重定向；ai_settings.provider_key_unchanged 禁止改 base_url 后沿用旧掩码密钥；auth.reset_password 在同一事务里清该用户 sessions。",
+        "缓存": "previewcache.store 每个写者用独立临时文件（NamedTemporaryFile delete=False）；lookup 改为校验 JPEG 结尾 0xFFD9 + Image.verify。"
+      },
+      "highlights": [
+        "重打光与虚化共享同一张深度图，零额外模型体积、零额外推理。",
+        "补光只做线性光乘法增益 + 高光软肩，原图纹理与人物结构不被重绘。",
+        "深度模型走完整性校验（size + sha256），手动放入的权重也校验。",
+        "深度算子失败即报错，不再静默导出未编辑副本。"
+      ],
+      "tests": [
+        "python -m pytest tests（.venv-vcr）：571 passed / 2 skipped（含 PR 新增 test_depth_effects.py、test_depth_pipeline.py、test_ov_runtime_discovery.py）",
+        "npm test：518 passed；npm run test:types 通过",
+        "cargo test：317 passed / 12 ignored",
+        "test_depth_pipeline.test_preview_atomic_concurrent_writers：Windows 并发 os.replace 冲突修复后连跑 3 次通过"
+      ],
+      "related_files": [
+        "python/ai_studio/depth.py",
+        "python/ai_studio/depth_effects.py",
+        "python/ai_studio/previewcache.py",
+        "docs/JPEG光影与景深.md",
+        "src/views/AiWorkbench.vue"
+      ],
+      "keywords": [
+        "重打光",
+        "relight",
+        "scene_relight",
+        "景深",
+        "bokeh",
+        "depth_bokeh",
+        "Depth Anything V2",
+        "ONNX",
+        "创意工坊",
+        "PR #1"
+      ],
+      "created_at": "2026-12-18T09:55:00+08:00",
+      "updated_at": "2026-12-18T09:55:00+08:00",
+      "external_contribution": "Jie-Huangi (codex/depth-lighting) PR #1，合并于 2026-12-18（master 8e7e4aa）"
     }
   ],
-  "updated": "2026-12-16T01:20:00+08:00"
+  "updated": "2026-12-18T09:55:00+08:00"
 }
