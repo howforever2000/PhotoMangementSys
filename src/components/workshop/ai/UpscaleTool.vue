@@ -2,7 +2,6 @@
 /**
  * 画质增强 / 超分工具（FEAT-152 → 切本机）
  * Real-ESRGAN 2×/4× 放大 + 去噪，纯本机推理，输出高清 JPG 副本。
- * 与「画质修复」的分工：本工具不做 GFPGAN 人脸修复（那是修复工具的事）。
  */
 import { computed, ref, watch } from "vue";
 import { useAiStudioStore } from "../../../stores/aiStudio";
@@ -97,7 +96,7 @@ async function onCancel() {
     </div>
 
     <p class="ai-note">
-      用 Real-ESRGAN 放大并重建细节；全程本机 GPU/CPU 推理、不上传、免费。输出高清 JPG 副本，不覆盖原图。原图很大时（长边超过 2000px）会先适度缩小再放大，以控制体积。需要修复人脸请用「画质修复」。
+      用 Real-ESRGAN 放大并重建细节；全程本机 GPU/CPU 推理、不上传、免费。输出高清 JPG 副本，不覆盖原图。原图很大时（长边超过 2000px）会先适度缩小再放大，以控制体积。
     </p>
 
     <div class="ai-actions">
