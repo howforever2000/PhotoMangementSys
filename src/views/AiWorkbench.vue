@@ -248,6 +248,20 @@ const currentVerdict = computed(() => {
  * 且解码后内存翻十倍），只该在用户明确要看细节时打开。
  */
 const previewFullRes = ref(false);
+/** 链条里需要的本地模型（缺了只在悬停提示，不阻断） */
+const chainModelIds = computed(() => {
+  const ids = new Set<string>();
+  for (const s of wb.chain) {
+    if (!s.enabled) continue;
+    // 依赖由 catalog 的 requires.models 声明，这里不另抄一份映射（漏抄会静默不提示）
+    const models = (opById(s.op)?.requires?.models ?? []) as unknown[];
+    for (const m of models) {
+      // det_10g 是扫描区共享件，不在工坊下载表里
+      if (typeof m === "string" && m !== "det_10g") ids.add(m);
+    }
+  }
+  return [...ids];
+});
 /**
  * 本链需要的本地模型里还没下载的（下载项 `done=false`）。
  * 判定与「本地模型管理」列表读同一份 `PYTHON_MODEL_DOWNLOAD` 映射，不写死某个模型名；
@@ -267,6 +281,15 @@ watch(
   missingDownloads,
   (names) => {
     if (names.length) modelPanelOpen.value = true;
+  },
+  { immediate: true },
+);
+// 下载列表现由本页主动拉一次：面板未展开时 ModelDownloadRows 还没挂载，
+// 没人触发 listModelDownloads 就会出现「明明缺模型却显示已就绪」的鸡生蛋。
+watch(
+  () => chainModelIds.value.length > 0,
+  (needed) => {
+    if (needed) void contentStore.listModelDownloads().catch(() => undefined);
   },
   { immediate: true },
 );
@@ -832,21 +855,6 @@ function discardSample() {
 
 /* ---------------- 步骤链 ---------------- */
 const chainOpsLabel = computed(() => chainSummary(wb.chain));
-
-/** 链条里需要的本地模型（缺了只在悬停提示，不阻断） */
-const chainModelIds = computed(() => {
-  const ids = new Set<string>();
-  for (const s of wb.chain) {
-    if (!s.enabled) continue;
-    // 依赖由 catalog 的 requires.models 声明，这里不另抄一份映射（漏抄会静默不提示）
-    const models = (opById(s.op)?.requires?.models ?? []) as unknown[];
-    for (const m of models) {
-      // det_10g 是扫描区共享件，不在工坊下载表里
-      if (typeof m === "string" && m !== "det_10g") ids.add(m);
-    }
-  }
-  return [...ids];
-});
 
 function loadRecipeIntoChain(id: string) {
   wb.loadChainFromRecipe(id);
@@ -1642,16 +1650,16 @@ const previewNote = computed(() => {
                 />
                 <div v-if="chainModelIds.length" class="model-hint">
                   <div class="model-hint-row">
-                    <span :class="{ warn: missingDownloads.length }">
-                      {{
-                        missingDownloads.length
-                          ? `缺少 ${missingDownloads.length} 个本地模型：${missingLabels}`
-                          : "✓ 本地模型已就绪"
-                      }}
+                    <span
+                      class="model-hint-text"
+                      :class="{ warn: missingDownloads.length }"
+                      :title="missingDownloads.length ? `缺少：${missingLabels}` : ''"
+                    >
+                      {{ missingDownloads.length ? `缺少 ${missingDownloads.length} 个本地模型` : "✓ 本地模型已就绪" }}
                     </span>
                     <button
                       type="button"
-                      class="ai-ghost"
+                      class="ai-ghost model-hint-btn"
                       :aria-expanded="modelPanelOpen"
                       @click="modelPanelOpen = !modelPanelOpen"
                     >
@@ -2658,6 +2666,16 @@ body.mat-plain .rail-action {
 }
 .model-hint-row .warn {
   color: var(--color-warn, #d8a657);
+}
+.model-hint-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-hint-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .s-row {
