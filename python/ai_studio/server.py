@@ -24,7 +24,7 @@ from . import config, film_styles, jobs, previewcache
 from . import preview as preview_service
 from .logutil import elog, log
 from .providers import openai_compat
-from .schemas import JobRequest, PreviewRequest, TestProviderRequest
+from .schemas import DepthMapRequest, JobRequest, PreviewRequest, TestProviderRequest
 
 app = FastAPI(title="AI Studio", docs_url=None, redoc_url=None)
 
@@ -109,6 +109,24 @@ async def preview_image(req: PreviewRequest) -> dict:
     except Exception as e:  # 兜底：接口层绝不把裸栈丢给 Rust/前端
         elog(f"预览失败 path={req.path} err={e}")
         raise HTTPException(status_code=400, detail=f"预览失败: {e}") from None
+
+
+@app.post("/depth-map")
+async def depth_map(req: DepthMapRequest) -> dict:
+    """3D 打光台的 2.5D 深度网格：当前照片的粗 near 网格（0..1000 量化）。
+
+    只跑本机深度模型，不建作业、不落盘；模型未就绪或读图失败一律 400，
+    前端据此回退到通用演示场景。同步 CPU 活，跟预览一样丢线程池。
+    """
+    from . import depth as depth_service  # 惰性：不用 3D 台就不拉起 onnxruntime
+
+    try:
+        return await run_in_threadpool(depth_service.mesh, req.path, req.maxEdge)
+    except (ValueError, FileNotFoundError) as e:
+        raise HTTPException(status_code=400, detail=str(e)) from None
+    except Exception as e:
+        elog(f"深度网格失败 path={req.path} err={e}")
+        raise HTTPException(status_code=400, detail=f"深度网格失败: {e}") from None
 
 
 @app.post("/providers/test")

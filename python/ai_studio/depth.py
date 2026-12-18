@@ -102,6 +102,25 @@ def estimate(img: Image.Image) -> np.ndarray:
     return refine(img, raw)
 
 
+def mesh(path: str, max_edge: int | None = None, cells: int = 36) -> dict:
+    """3D 打光台用的 2.5D 网格：当前照片的 near 粗网格（0..1000 量化，近 1000 远 0）。
+
+    为什么单开一条链路：3D 台只要几十格量级的粗深度图铺曲面，不需要全分辨率细化后的
+    near 图。推断结果复用 `estimate`（按输入张量做 LRU 缓存），与同图的预览重打光共享；
+    读图口径用预览的 JPEG draft（≤1024 解码），所以小图/草稿路径不会多解码一次原图。
+    """
+    from . import preview  # 惰性：preview 侧的模块级导入会把 depth 卷进循环导入
+
+    edge = 1024 if not max_edge or max_edge <= 0 else max(256, min(1024, int(max_edge)))
+    near = estimate(preview.load_draft(path, edge))
+    h, w = near.shape
+    scale = min(1.0, cells / float(max(h, w)))
+    gw, gh = max(2, int(round(w * scale))), max(2, int(round(h * scale)))
+    small = cv2.resize(near, (gw, gh), interpolation=cv2.INTER_AREA)
+    quant = np.rint(np.clip(small, 0.0, 1.0) * 1000.0).astype(np.int32)
+    return {"width": gw, "height": gh, "near": quant.ravel().tolist()}
+
+
 def _near(img, ctx):
     cached = ctx.scratch.get("depth") if ctx is not EMPTY else None
     if cached is not None and cached.shape == (img.height, img.width):

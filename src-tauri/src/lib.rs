@@ -213,7 +213,8 @@ use vcr_settings::{
 // FEAT-152：创意工坊 AI 创作命令
 use ai_settings::{ai_get_settings, ai_set_settings};
 use ai_studio::{
-    ai_cancel_job, ai_job_status, ai_preview, ai_run_job, ai_test_provider, local_models_status,
+    ai_cancel_job, ai_depth_map, ai_job_status, ai_preview, ai_run_job, ai_test_provider,
+    local_models_status,
 };
 // FEAT-178：资源使用情况面板命令（FEAT-179：+ service_control 启停）
 use sys_monitor::{open_dev_resource_window, resource_usage_snapshot, service_control};
@@ -866,6 +867,7 @@ pub fn run() {
             ai_job_status,
             ai_cancel_job,
             ai_preview,
+            ai_depth_map,
             local_models_status,
             // FEAT-250：原图查看小组件取「待打开的照片」（取一次即清）
             image_viewer::photo_widget_take_path,

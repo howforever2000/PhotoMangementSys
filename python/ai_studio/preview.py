@@ -295,6 +295,15 @@ def _load_source(path: str, draft_edge: int = 0) -> Image.Image:
     return img
 
 
+def load_draft(path: str, edge: int = 1024) -> Image.Image:
+    """读源图（EXIF 摆正）并按 JPEG draft 缩到长边 `edge` 以内。
+
+    「深度网格」这类只要低分辨率输入的链路走这里，与预览共用同一解码口径；
+    读图失败已是可展示中文（`PreviewError` 是 `ValueError` 子类）。
+    """
+    return _load_source(path, edge if edge and edge > 0 else 0)
+
+
 def render(
     path: str,
     recipe_id: str | None = None,

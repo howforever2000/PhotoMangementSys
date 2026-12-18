@@ -103,6 +103,33 @@ class DepthPipeline(unittest.TestCase):
                 self.assertGreater(np.abs(np.asarray(rendered, np.float32) -
                                           np.asarray(self.img.resize(rendered.size), np.float32)).mean(), 2)
 
+    def test_depth_mesh_grid_for_stage(self):
+        from ai_studio import depth
+        depth.clear()
+        def predict(x):
+            # 左远右近的斜坡：验证量化区间与朝向（near=1 近）
+            return np.tile(np.linspace(0, 1, x.shape[3], dtype=np.float32), (x.shape[2], 1))
+        with patch.object(config, "local_model_ready", return_value=True), patch.object(
+            depth, "_predict", predict
+        ):
+            m = depth.mesh(self.path, 512)
+            self.assertEqual(m["width"] * m["height"], len(m["near"]))
+            self.assertLessEqual(max(m["width"], m["height"]), 36)
+            self.assertGreaterEqual(min(m["width"], m["height"]), 2)
+            grid = np.asarray(m["near"], np.int32).reshape(m["height"], m["width"])
+            self.assertGreaterEqual(int(grid.min()), 0)
+            self.assertLessEqual(int(grid.max()), 1000)
+            self.assertGreater(grid[-1, -1], grid[-1, 0], "右侧更近")
+        depth.clear()
+
+    def test_depth_mesh_needs_model(self):
+        from ai_studio import depth
+        depth.clear()
+        with patch.object(config, "local_model_ready", return_value=False):
+            with self.assertRaises(FileNotFoundError):
+                depth.mesh(self.path, 256)
+        depth.clear()
+
     def test_preview_atomic_concurrent_writers(self):
         from concurrent.futures import ThreadPoolExecutor
         import threading

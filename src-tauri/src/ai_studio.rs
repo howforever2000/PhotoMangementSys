@@ -553,6 +553,66 @@ async fn preview_inner(
     Ok(v)
 }
 
+/// 3D 打光台的 2.5D 深度网格：转调 Python `/depth-map`，拿当前照片的粗 near 网格。
+///
+/// 与 `ai_preview` 同一套约束：只跑本机链路，**不取 provider、不做策略校验**。
+/// 模型未就绪/读图失败时 Python 返 400，前端据此回退到通用演示场景；不落盘、不建作业。
+#[tauri::command]
+pub async fn ai_depth_map(
+    path: String,
+    max_edge: Option<u32>,
+    app: tauri::AppHandle,
+) -> Result<serde_json::Value, String> {
+    let t = log_call!("ai_depth_map", &format!("path={path} maxEdge={max_edge:?}"));
+    let r = depth_map_inner(path, max_edge, app).await;
+    match &r {
+        Ok(v) => {
+            let w = v.get("width").and_then(|x| x.as_u64()).unwrap_or(0);
+            let h = v.get("height").and_then(|x| x.as_u64()).unwrap_or(0);
+            crate::logger::log_call_end_with("ai_depth_map", t, &format!("OK {w}x{h}"));
+        }
+        Err(e) => crate::logger::log_call_end_with("ai_depth_map", t, &format!("ERR {e}")),
+    }
+    r
+}
+
+async fn depth_map_inner(
+    path: String,
+    max_edge: Option<u32>,
+    app: tauri::AppHandle,
+) -> Result<serde_json::Value, String> {
+    if path.trim().is_empty() {
+        return Err("没有可估计深度的照片".to_string());
+    }
+    let body = serde_json::json!({ "path": path, "maxEdge": max_edge });
+    let base = ai_service::ensure_ready(&app).await?;
+    let client = http_client();
+    let resp = client
+        .post(format!("{base}/depth-map"))
+        .timeout(Duration::from_secs(60))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| {
+            crate::logger::log_info(&format!("[ai-studio] 深度网格请求失败 path={path} err={e}"));
+            format!("深度网格失败: {e}")
+        })?;
+    let status = resp.status();
+    if !status.is_success() {
+        let text = resp.text().await.unwrap_or_default();
+        crate::logger::log_info(&format!(
+            "[ai-studio] 深度网格失败 path={path} HTTP {status} {text}"
+        ));
+        return Err(format!("深度网格失败: HTTP {status}: {text}"));
+    }
+    resp.json().await.map_err(|e| {
+        crate::logger::log_info(&format!(
+            "[ai-studio] 深度网格响应解析失败 path={path} err={e}"
+        ));
+        format!("解析深度网格响应失败: {e}")
+    })
+}
+
 #[cfg(test)]
 mod depth_job_tests {
     use super::*;

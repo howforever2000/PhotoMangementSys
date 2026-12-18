@@ -57,3 +57,14 @@ class PreviewRequest(BaseModel):
     wantLut: Optional[bool] = False
     photoTable: Optional[List[str]] = None
     """拼图素材表（FEAT-274）：托盘顺序即格子号（下标 = srcIndex）。仅拼图步使用。"""
+
+
+class DepthMapRequest(BaseModel):
+    """3D 打光台的 2.5D 深度网格请求（本机深度模型，无云端调用）。
+
+    `maxEdge` 只影响解码/估计的分辩率（缺省 1024，夹到 256..1024）；
+    返回的网格尺寸由服务层按长边 36 格取整。
+    """
+
+    path: str
+    maxEdge: Optional[int] = None
