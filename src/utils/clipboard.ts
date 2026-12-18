@@ -7,7 +7,7 @@
  * 项目里已有三份几乎相同的剪贴板降级实现：
  *   · `ImportErrorsDialog.vue:195` —— clipboard API → textarea execCommand
  *   · `DataWindowApp.vue:123`       —— 同上（多了 position:fixed;opacity:0）
- *   · `OcrTool.vue:97`              —— 同上（多了 isSecureContext 判定）
+ *   · `OcrTool.vue:97`              —— （已随文字提取功能下线删除）
  *
  * 三份各写一遍的代价：WebView2 的 clipboard 在非安全上下文/失焦时会失败，
  * 三处的降级细节又不一致（有的漏 `isSecureContext` 判定、有的样式不同），

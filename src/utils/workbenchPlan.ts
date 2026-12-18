@@ -77,11 +77,11 @@ export interface ChainParamView {
 
 /**
  * 可进链条的原子组件。
- * 判据：catalog 里非 internal、且**有图像产物**（ocr 的产物是 txt，没有可比对的图）。
+ * 判据：catalog 里非 internal（内部算子不直接编排）。
  * 云端与本地一视同仁 —— 预览层会摘掉云端步并给提示，出片时照常执行。
  */
 export function chainableOps(): OpSpec[] {
-  return OPS.filter((o) => !o.internal && o.id !== "ocr");
+  return OPS.filter((o) => !o.internal);
 }
 
 /** 该算子是不是云端（决定「本机免费 / 按模型计费」文案与预览能力） */

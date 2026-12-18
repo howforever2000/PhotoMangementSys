@@ -98,22 +98,19 @@ def _bundled_file(name: str) -> str:
 # 自行推算会「设置里下载完成、工具仍报模型未就绪」（BUG-2026-1112-005）。
 MODELS_DIR = os.environ.get("AI_STUDIO_MODELS_DIR") or os.path.join(BASE_DIR, "models")
 LOCAL_MODELS_DIR = os.path.join(MODELS_DIR, "local")    # 需下载的大模型
-# LUTS_DIR 已随 .cube 下线取消；`_bundled_dir` 仍被 OCR 字典等资产使用，保留。
+# LUTS_DIR 已随 .cube 下线取消；`_bundled_dir` 仍被其它资产使用，保留。
 FACE_DET_MODEL = os.path.join(MODELS_DIR, "det_10g.onnx")  # 扫描入库已有，直接复用
 
 # ---------------------------------------------------------------------------
-# 文字提取（FEAT-171）：PaddleOCR det+rec 本机离线 OCR
+# PaddleOCR det+rec（FEAT-171）：文字提取功能已下线，模型清单与下载项保留不变
 #
 # 两个模型的分区不同（见 .dsh/knowledge/model-download-areas.md）：
 #   - det：扫描区共享，模型管理下载（rust 名 "ocr"），落 <MODELS_DIR> 根；
-#   - rec：工坊区下载（rust 名 "local-ocr-rec"），落 <MODELS_DIR>/local/，
-#     LOCAL_MODELS 登记 + LocalModelHint.DL_NAMES 才能出下载入口。
-# CTC 字典 ppocr_keys_v1.txt（Apache-2.0，26KB）随包内置（_bundled_dir），
-# 每次模型重下都换字典是漂移源，固定跟代码走。
+#   - rec：工坊区下载（rust 名 "local-ocr-rec"），落 <MODELS_DIR>/local/。
+# CTC 字典 ppocr_keys_v1.txt 原为随包内置（_bundled_file），随功能下线已从包内移除。
 # ---------------------------------------------------------------------------
 OCR_DET_MODEL = os.path.join(MODELS_DIR, "paddleocr-det.onnx")
 OCR_REC_MODEL = os.path.join(LOCAL_MODELS_DIR, "paddleocr-rec.onnx")
-OCR_KEYS_PATH = _bundled_file("ppocr_keys_v1.txt")
 OCR_MODELS = {"paddleocr_det": OCR_DET_MODEL, "paddleocr_rec": OCR_REC_MODEL}
 
 _RELEASE = "https://github.com/facefusion/facefusion-assets/releases/download/models-3.0.0"

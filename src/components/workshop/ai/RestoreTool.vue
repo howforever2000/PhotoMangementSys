@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
  * 画质修复（FEAT-163）
- * Real-ESRGAN 2×/4× 超分 + 可选 GFPGAN 人脸修复，纯本机推理，输出高清 JPG 副本。
- * 大模型需用户按「本地模型」面板的链接下载；缺失时明确提示，不假跑。
+ * Real-ESRGAN 2×/4× 超分，纯本机推理，输出高清 JPG 副本。
+ * 模型需用户按「本地模型」面板下载；缺失时明确提示，不假跑。
  */
 import { computed, ref, watch } from "vue";
 import { useAiStudioStore } from "../../../stores/aiStudio";
@@ -18,7 +18,6 @@ const store = useAiStudioStore();
 const notify = useNotify();
 
 const scale = ref("4");
-const face = ref(true);
 const outputDir = ref("");
 const outputTouched = ref(false);
 
@@ -50,7 +49,7 @@ async function run() {
       paths: props.paths,
       prompt: "",
       outputDir: outputDir.value,
-      options: { scale: Number(scale.value) || 4, face: face.value },
+      options: { scale: Number(scale.value) || 4 },
     });
   } catch (e) {
     notify.error("提交失败", String(e));
@@ -86,15 +85,10 @@ async function onCancel() {
           </button>
         </div>
       </div>
-
-      <label class="ai-row" style="gap: 6px; cursor: pointer">
-        <input v-model="face" type="checkbox" :disabled="busy" />
-        <span class="ai-label" style="letter-spacing: normal">同时修复人脸（GFPGAN）</span>
-      </label>
     </div>
 
     <div style="margin-top: 12px">
-      <LocalModelHint :ids="['real_esrgan_x4', 'gfpgan_1.4']" />
+      <LocalModelHint :ids="['real_esrgan_x4']" />
     </div>
 
     <div class="ai-panel" style="margin-top: 12px">
@@ -102,7 +96,7 @@ async function onCancel() {
     </div>
 
     <p class="ai-note">
-      用 Real-ESRGAN 放大并重建细节，可选对人脸做 GFPGAN 修复；全程本机 GPU/CPU 推理、不上传、免费。输出高清 JPG 副本，不覆盖原图。原图很大时（长边超过 2000px）会先适度缩小再放大，以控制体积。
+      用 Real-ESRGAN 放大并重建细节；全程本机 GPU/CPU 推理、不上传、免费。输出高清 JPG 副本，不覆盖原图。原图很大时（长边超过 2000px）会先适度缩小再放大，以控制体积。
     </p>
 
     <div class="ai-actions">

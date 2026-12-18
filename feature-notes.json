@@ -11959,7 +11959,67 @@
       ],
       "created_at": "2026-12-18T10:55:00+08:00",
       "updated_at": "2026-12-18T10:55:00+08:00"
+    },
+    {
+      "id": "FEAT-291",
+      "name": "创意工坊瘦身：下线图像压缩 / 文字提取 (OCR) / GFPGAN 人脸修复（模型清单与下载项保持不变）",
+      "module": "python/ai_studio/{op_catalog.json,config.py,ops.py,localmodels.py,workflows/__init__.py,workflows/restore.py,workflows/upscale.py,ppocr_keys_v1.txt,ai-studio.spec}、src-tauri/src/{lib.rs,compress_job.rs,tools.rs,model_dl.rs}、src/{views/Workshop.vue,views/Home.vue,router/index.ts,components/workshop/ToolIcon.vue,components/workshop/CompressTool.vue,components/workshop/ai/{OcrTool.vue,RestoreTool.vue,WorkbenchSteps.vue},components/PhotoLightbox.vue,composables/usePhotoActions.ts,stores/{compressTask.ts,workshopUi.ts},types/tools.ts,utils/{toolCatalog.test.ts,workbenchPlan.ts,workbenchPlan.test.ts,workshopHandoff.test.ts,clipboard.ts}}",
+      "status": "done",
+      "purpose": "用户口径「只删这几个功能，模型不变」：移除与修图无关/被替代的三项能力——① 图像压缩（改体积、非影调色彩）；② 文字提取 OCR（产物是文本，不是图）；③ GFPGAN 人脸修复（RestoreTool 的 face 选项 + 推理）。同时不改动任何模型下载项：config.LOCAL_MODELS 的 real_esrgan_x4 / gfpgan_1.4 / paddleocr_rec，model_dl.rs 的 local-esrgan / local-gfpgan / local-ocr-rec 与扫描侧 ocr / det_10g 全部保留；不自动删除用户磁盘上的旧模型文件。",
+      "implementation": {
+        "图像压缩下线": "删 src-tauri/src/{compress_job.rs,tools.rs}、lib.rs 的 mod/manage/generate_handler 四组命令注册；删前端 CompressTool.vue / stores/compressTask.ts / types/tools.ts；Workshop.vue 去 TOOL_COMPONENTS.compress 与 toolBusy 的 compress 分支；op_catalog.json 去 tools 的 compress 条目（utility 组因此空掉，singleToolsByGroup 本就过滤空组）。",
+        "OpenInWorkshop 默认落点": "usePhotoActions.openInWorkshop 不再按张数回落 compress：单张与多张都不带 tool，由工坊落默认主入口「一键出片」；PhotoLightbox.openInWorkshop 去掉硬编码 compress 并改按钮说明文案；workshopHandoff.test 用 upscale 锁「显式 tool 才进 query」。",
+        "文字提取下线": "删 python/ai_studio/{ocr_engine.py,workflows/ocr.py,ppocr_keys_v1.txt}；op_catalog.json 去 ops.ocr（internal）与 tools.ocr；workflows/__init__.py 去 import 与 REGISTRY.ocr；ops.py 去 ocr_engine 导入，_MODEL_READY.paddleocr_rec 改为 localmodels.model_ready('paddleocr-rec.onnx')（模型面板仍能展示就绪态）；ai-studio.spec 去 ppocr_keys datas 与 ai_studio.ocr_engine hiddenimports；删 OcrTool.vue；workbenchPlan.chainableOps 简化回 !o.internal（不再特判 ocr）。",
+        "GFPGAN 下线": "restore.py 去 face 选项与 face 分支（保留 Real-ESRGAN 2×/4× 超分、输出 _修复 JPG）；RestoreTool.vue 去「同时修复人脸（GFPGAN）」复选框与 gfpgan_1.4 缺模型提示，options 只传 scale；op_catalog restore 工具的 desc 去掉人脸修复；localmodels.py 删 run_gfpgan / restore_faces / _feather_mask，仅保留 gfpgan_ready() 文件存在断言供模型面板展示；upscale.py 文档同步（两条链路都只做超分）。",
+        "模型不变（边界）": "config.py 的 LOCAL_MODELS 6 项、OCR_DET_MODEL/OCR_REC_MODEL/OCR_MODELS 常量、model_dl.rs 的 local-gfpgan(340MB)/local-ocr-rec(10.4MB) DlSpec 与 LOCAL_* 文件常量、modelCatalog.ts 的 PYTHON_MODEL_DOWNLOAD 映射、扫描侧 ocr(det) 全部未动；只移除已无引用且指向已删内置文件的 OCR_KEYS_PATH。",
+        "文案/注释同步": "Home.vue 工坊模块 desc 与 router/index.ts 注释改为调色/胶片/人像/画质增强/工作台；PhotoLightbox 按钮 title 同步；ToolIcon.vue 去 compress / text 两个失效图标分支；WorkbenchSteps excluded.reason 去 ocr/compress 项；clipboard.ts 注释标注 OcrTool 引用已随功能删除。"
+      },
+      "highlights": [
+        "三个功能的入口、后端链路、任务注册、打包清单同步摘除，不留死链（ts/py 双编译过）",
+        "模型清单与下载项零改动：已下载 gfpgan_1.4 / paddleocr-rec 的用户本地文件不被删除，模型面板/设置照常显示就绪状态",
+        "GFPGAN 只摘人脸分支，画质修复仍保留 Real-ESRGAN 2×/4× 超分",
+        "utility 分组工具全部下线后 singleToolsByGroup 自动隐藏空组，无需改分组逻辑"
+      ],
+      "tests": [
+        "npm test：537 passed / 0 failed（更新 toolCatalog.test 断言 ocr/compress 不在 catalog+ops、空组不返回；workbenchPlan.test 去 ocr 断言）",
+        "npx vue-tsc --noEmit 通过；npm run test:types 通过",
+        "cd src-tauri && cargo check 通过（仅既有 6 条 warning）",
+        "python -m pytest tests/test_catalog_registry.py tests/test_restore_black_white.py tests/test_plan_feat197.py tests/test_ai_studio_jobs.py：30 passed",
+        "python -m pytest tests（排除需 cv2 的 test_depth_effects / test_junk_face / test_pipeline_face_leg）：526 passed / 29 skipped；13 failed 均为系统 python 缺 cv2 的既有环境问题（test_depth_pipeline / test_eye_crop）",
+        "python ast.parse 六个改动模块 + json.load(op_catalog.json) 校验通过"
+      ],
+      "related_files": [
+        "python/ai_studio/op_catalog.json",
+        "python/ai_studio/config.py",
+        "python/ai_studio/ops.py",
+        "python/ai_studio/localmodels.py",
+        "python/ai_studio/workflows/__init__.py",
+        "python/ai_studio/workflows/restore.py",
+        "python/ai_studio/workflows/upscale.py",
+        "python/ai-studio.spec",
+        "src-tauri/src/lib.rs",
+        "src-tauri/src/model_dl.rs",
+        "src/utils/toolCatalog.test.ts",
+        "src/utils/workbenchPlan.ts",
+        "src/composables/usePhotoActions.ts",
+        "src/components/workshop/ai/RestoreTool.vue"
+      ],
+      "keywords": [
+        "瘦身",
+        "下线",
+        "图像压缩",
+        "compress",
+        "文字提取",
+        "ocr",
+        "GFPGAN",
+        "人脸修复",
+        "restore",
+        "模型不变",
+        "工具裁剪"
+      ],
+      "created_at": "2026-12-18T11:22:03+08:00",
+      "updated_at": "2026-12-18T11:22:03+08:00"
     }
   ],
-  "updated": "2026-12-18T10:55:00+08:00"
+  "updated": "2026-12-18T11:22:03+08:00"
 }

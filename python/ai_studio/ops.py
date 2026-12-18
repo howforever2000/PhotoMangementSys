@@ -26,7 +26,7 @@ import numpy as np
 from PIL import Image
 
 from . import (catalog, config, faceparse, film_render, film_styles, landmark, localmodels,
-               ocr_engine, presets)
+               presets)
 from .providers import openai_compat as oc
 from .renderopts import EMPTY as EMPTY_CTX, RunContext
 from .workflows.base import edit_input_bytes, to_image
@@ -260,8 +260,8 @@ def resolve(op_id: str) -> Callable[..., Image.Image] | None:
 
 
 def _paddleocr_rec_ready() -> bool:
-    """文字提取识别模型就绪（rec onnx 在工坊区；字典随包内置不检查）。"""
-    return ocr_engine.rec_ready()
+    """文字提取识别模型就绪（仅模型面板展示用，识别功能已下线）。"""
+    return localmodels.model_ready("paddleocr-rec.onnx")
 
 
 # 清单用模型 id 声明依赖，这里把 id 映射到就绪判定（onnxruntime 在 localmodels 里惰性导入）

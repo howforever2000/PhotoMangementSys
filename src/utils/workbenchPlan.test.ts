@@ -67,8 +67,6 @@ test("链条收全部非 internal 且能出图的算子（本机 + 云端）", (
   assert.ok(ids.includes("beauty"));
   assert.ok(ids.includes("style_transfer"));
   assert.ok(ids.includes("upscale"));
-  // 文字提取产物是 txt，没有图可比对
-  assert.ok(!ids.includes("ocr"));
   // internal 算子（refine）不允许被直接编排
   assert.ok(!ids.includes("refine"));
 });

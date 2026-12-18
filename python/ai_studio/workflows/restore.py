@@ -1,7 +1,7 @@
-"""画质修复工作流：Real-ESRGAN 超分 + 可选 GFPGAN 人脸修复，输出 JPG。
+"""画质修复工作流：Real-ESRGAN 2×/4× 超分，输出 JPG。
 
 纯本机、零付费。模型较大，由用户在创意工坊「本地模型」按链接下载；
-缺失时明确报错 / 跳过人脸，不假跑。推理在 localmodels.py。
+缺失时明确报错，不假跑。推理在 localmodels.py。
 
 并行：照片级，但**这一条不能靠并行提速多少**。ESRGAN 每张要跑几十次
 `gpu_lock`（DML 设备级串行，硬约束），并行只是让「下一张的解码 / 编码 /
@@ -44,7 +44,6 @@ def run(req, progress, cancel) -> dict:
     scale = int(opts.get("scale", 4) or 4)
     if scale not in (2, 4):
         scale = 4
-    face = bool(opts.get("face", True))
 
     if not localmodels.esrgan_ready():
         raise FileNotFoundError(
@@ -67,20 +66,6 @@ def run(req, progress, cancel) -> dict:
         if scale == 2:
             up = up.resize((small.width * 2, small.height * 2), Image.LANCZOS)
 
-        if face:
-            try:
-                if not localmodels.face_det_ready():
-                    w.append("人脸检测模型（det_10g.onnx）缺失，跳过人脸修复")
-                else:
-                    faces = localmodels.detect_faces(small)
-                    if not faces:
-                        w.append(f"{os.path.basename(p)}: 未检测到人脸，已仅做超分")
-                    else:
-                        ratio = up.width / float(small.width)
-                        up = localmodels.restore_faces(up, faces, ratio)
-            except FileNotFoundError as e:
-                w.append(f"人脸修复模型缺失，跳过：{e}")
-
         out = save_image(up, out_dir, f"{stem_of(p)}_修复", ".jpg", 95)
         return Outcome(outputs=[out], warnings=w)
 
@@ -98,5 +83,5 @@ def run(req, progress, cancel) -> dict:
     return {
         "outputs": res.outputs,
         "warnings": res.warnings,
-        "meta": {"scale": scale, "face": face},
+        "meta": {"scale": scale},
     }

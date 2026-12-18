@@ -31,7 +31,6 @@ import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import AppHeader from "../components/ui/AppHeader.vue";
 import PhotoTray from "../components/workshop/PhotoTray.vue";
-import CompressTool from "../components/workshop/CompressTool.vue";
 import ToolIcon from "../components/workshop/ToolIcon.vue";
 import AiSettingsDialog from "../components/workshop/ai/AiSettingsDialog.vue";
 import RecipeTool from "../components/workshop/ai/RecipeTool.vue";
@@ -46,7 +45,6 @@ import RestoreTool from "../components/workshop/ai/RestoreTool.vue";
 import AutoGradeTool from "../components/workshop/ai/AutoGradeTool.vue";
 import LocalBeautyTool from "../components/workshop/ai/LocalBeautyTool.vue";
 import LocalReshapeTool from "../components/workshop/ai/LocalReshapeTool.vue";
-import OcrTool from "../components/workshop/ai/OcrTool.vue";
 import FrameTool from "../components/workshop/FrameTool.vue";
 import CollageTool from "../components/workshop/CollageTool.vue";
 import OriginTag from "../components/workshop/ai/OriginTag.vue";
@@ -62,7 +60,6 @@ import { isWorkshopTool, type WorkshopToolId } from "../stores/workshopUi";
 import { useWorkshopUiStore } from "../stores/workshopUi";
 import { WORKSHOP_NAV_WIDTHS } from "../utils/railLayout";
 import RailChevron from "../components/ui/RailChevron.vue";
-import { useCompressTaskStore } from "../stores/compressTask";
 import { useAiStudioStore } from "../stores/aiStudio";
 import { dedupePhotoPaths, splitPhotoPaths, workbenchRouteTarget } from "../utils/workshopHandoff";
 import { originOfRecipeSet, originOfTool, type OriginInfo } from "../utils/modelOrigin";
@@ -89,8 +86,8 @@ function openDepthEffect(op: (typeof DEPTH_OPS)[number]) {
 
 /**
  * 当前工具是否有对应的链上算子（决定「在创意组合中打开」是否显示）。
- * 判据与工作台候选表同源（`chainableOps`）：图像压缩 / 文字提取这类
- * 产物不是图像链一环的工具不显示入口，而不是显示后让用户扑空。
+ * 判据与工作台候选表同源（`chainableOps`）：产物不是图像链一环的工具
+ * 不显示入口，而不是显示后让用户扑空。
  */
 const chainOpId = computed(() => {
   const op = activeDef.value.op;
@@ -126,14 +123,12 @@ type ToolId = WorkshopToolId;
 /** 工具 id → 面板组件（唯一分发表，取代 12 分支 v-else-if 链） */
 const TOOL_COMPONENTS: Record<string, unknown> = {
   recipe: RecipeTool,
-  compress: CompressTool,
   journal: JournalTool,
   beauty: BeautyTool,
   style_transfer: StyleTransferTool,
   upscale: UpscaleTool,
   smart_edit: SmartEditTool,
   film_sim: FilmSimTool,
-  ocr: OcrTool,
   frame: FrameTool,
   collage: CollageTool,
   color_transfer: ColorTransferTool,
@@ -301,10 +296,8 @@ const navCols = computed(() => ({
 }));
 
 /* 左侧运行中圆点：catalog id 与 Python 作业名同域，不再需要映射表 */
-const compressTask = useCompressTaskStore();
 const aiStore = useAiStudioStore();
 function toolBusy(id: ToolId): boolean {
-  if (id === "compress") return compressTask.running;
   const jobId = aiStore.activeJobId(id);
   if (!jobId) return false;
   const j = aiStore.jobs[jobId];

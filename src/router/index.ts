@@ -116,7 +116,7 @@ const router = createRouter({
     },
     {
       // 创意工坊（FEAT-063 → FEAT-150）：图像加工工具台
-      // 压缩 / 文字提取 / 画质增强 / 主题手账；旧调色台已整体下线
+      // 调色 / 胶片 / 人像 / 画质增强 / 主题手账；旧调色台已整体下线
       path: "/workshop",
       name: "workshop",
       component: () => import("../views/Workshop.vue"),

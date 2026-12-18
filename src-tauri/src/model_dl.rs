@@ -336,8 +336,7 @@ fn specs() -> Vec<DlSpec> {
             sha256: "afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c",
         }),
     }];
-    // 文字提取（FEAT-171）：PP-OCRv4 识别小模型（工坊区，local- 前缀）。
-    // CTC 字典 ppocr_keys_v1.txt 随包内置不下载（换字典是漂移源）；
+    // 工坊区识别小模型（工坊区，local- 前缀）。文字提取功能已下线，模型下载项保留不变。
     // det 模型不在这里 —— 它是扫描区共享件（rust 名 "ocr"）。
     const LOCAL_OCR_REC: &[DlFile] = &[DlFile {
         remote: "",
@@ -465,6 +464,7 @@ fn specs() -> Vec<DlSpec> {
             expect_bytes: LOCAL_DEPTH[0].expect_min,
         },
         // 文字提取（FEAT-171）：工坊区识别小模型（det 在扫描区，模型管理下载）
+        // 功能已下线，模型下载项保留不变
         DlSpec {
             name: "local-ocr-rec",
             label: "文字提取 · OCR 识别",

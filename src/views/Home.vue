@@ -74,7 +74,7 @@ const modules = [
   {
     id: "workshop",
     title: "创意工坊",
-    desc: "图像压缩 · 文字提取 · 画质增强 · 主题手账",
+    desc: "智能调色 · 胶片模拟 · 人像 · 画质增强 · 工作台",
     action: "打开工坊",
     icon: "🎨",
     path: "/workshop",

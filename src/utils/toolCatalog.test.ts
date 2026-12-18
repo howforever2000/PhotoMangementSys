@@ -117,26 +117,24 @@ describe("前端适配层", () => {
       singles.map((t) => t.id).sort(),
       "分组后的工具集合必须等于清单里的单步 + 规划中工具",
     );
-    // 规划中项一律挂在最后一组末尾
-    const last = groups[groups.length - 1];
-    assert.equal(last.id, "utility");
-    assert.equal(last.items[last.items.length - 1].id, "ocr");
+    // 空分组（如只剩声明的 utility）不返回；返回的分组顺序保持 GROUPS 声明顺序
+    const ids = groups.map((g) => g.id);
+    assert.deepEqual(ids, GROUPS.map((g) => g.id).filter((id) => ids.includes(id)));
+    for (const t of groups) {
+      assert.ok(t.items.length > 0, `分组 ${t.id} 为空，不应出现在分组结果里`);
+    }
     // 分组字段必须都在 groups 里声明
     const declared = new Set(GROUPS.map((g) => g.id));
     for (const t of TOOLS.filter((x) => x.surface !== "primary")) {
       assert.ok(declared.has(t.group), `工具 ${t.id} 的 group 未声明`);
     }
-    assert.equal(groupLabelOf("ocr"), "处理");
+    assert.equal(groupLabelOf("film_sim"), "影调与滤镜");
   });
 
-  test("新工具 ocr 落在处理组、python 单图、由 ocr 算子承载", () => {
-    const t = TOOLS.find((x) => x.id === "ocr")!;
-    assert.equal(t.group, "utility");
-    assert.equal(t.backend, "local");
-    assert.equal(t.surface, "single");
-    assert.equal(t.op, "ocr");
-    assert.ok(OPS.some((o) => o.id === "ocr"));
-    assert.ok(groupLabelOf("film_sim").length > 0);
+  test("图像压缩 / 文字提取已下线：不在 catalog，也不再有对应算子", () => {
+    assert.equal(TOOLS.find((x) => x.id === "ocr"), undefined);
+    assert.equal(TOOLS.find((x) => x.id === "compress"), undefined);
+    assert.equal(OPS.find((x) => x.id === "ocr"), undefined);
   });
 
   test("defaultParams / toolLabel 由 catalog 派生", () => {
@@ -242,7 +240,7 @@ describe("样片微调白名单与清单同源（FEAT-186）", () => {
       // 「加边框 / 拼图」的 layout 是一整份版式文档（不是可拖的滑杆）：它没有中性值、
       // 也不能逐张照片覆盖 —— 进白名单只会让「样片微调」多出一个空行。
       // 版式的调整入口在工坊的两个工具与创意组合的步骤卡（FEAT-256 / FEAT-274）。
-      if (["local_upscale", "ocr", "frame", "collage"].includes(o.id)) continue; // 不参与样片微调
+      if (["local_upscale", "frame", "collage"].includes(o.id)) continue; // 不参与样片微调
       assert.ok(allowed.has(o.id), `${o.id} 有参数但不在 TUNABLE_PARAMS，微调会静默失效`);
     }
   });

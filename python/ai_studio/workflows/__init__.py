@@ -1,7 +1,7 @@
 """工作流注册表（FEAT-152 / FEAT-163 / FEAT-169）：tool 名 → run 函数。
 
 云端四工具（journal/beauty/style_transfer/upscale/smart_edit）共用 provider 原语；
-本地工具（film_sim/color_transfer/restore/auto_grade/local_beauty/face_reshape/ocr）
+本地工具（film_sim/color_transfer/restore/auto_grade/local_beauty/face_reshape）
 纯本机、零付费，只在这里做分发。
 """
 from . import (
@@ -13,7 +13,6 @@ from . import (
     frame,
     journal,
     local_beauty,
-    ocr,
     reshape,
     recipe,
     restore,
@@ -40,8 +39,6 @@ REGISTRY = {
     "local_beauty": local_beauty.run,
     # 本地增强三期（FEAT-167）：68 点关键点驱动的瘦脸 / 大眼液化
     "face_reshape": reshape.run,
-    # 文字提取（FEAT-171）：PaddleOCR det+rec 本机离线识别
-    "ocr": ocr.run,
     # 加边框 / 自由排版（FEAT-256）：纯 Pillow 确定性排版，零模型
     "frame": frame.run,
     # 拼图（FEAT-264）：同一套版式渲染器的拼贴模式，只换成品名

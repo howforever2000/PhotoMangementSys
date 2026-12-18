@@ -1,10 +1,12 @@
-"""本地 ONNX 模型推理（Real-ESRGAN 超分 / GFPGAN 人脸修复 / SCRFD 人脸检测）。
+"""本地 ONNX 模型推理（Real-ESRGAN 超分 / SCRFD 人脸检测 / 模型就绪判定）。
 
-只做「模型会话管理 + 三种前向推理」这一件事，供 restore 工作流复用：
+只做「模型会话管理 + 前向推理」这一件事，供 restore / upscale 工作流复用：
   - get_session    按路径缓存 onnxruntime 会话，优先 DirectML，失败回落 CPU
   - run_esrgan     分块超分（4× 模型），避免大图一次性占满内存
-  - run_gfpgan     单张 512 对齐脸的修复
   - detect_faces   交给 facedetect 做 SCRFD 检测
+  - esrgan_ready / gfpgan_ready / face_det_ready / model_ready  模型是否已下载
+
+（GFPGAN 人脸修复与 OCR 识别功能已下线，仅保留就绪判定供模型面板展示。）
 
 onnxruntime 采用惰性导入：胶片/颜色/其它工具在没装 ORT 的环境也能正常跑，
 只有真正调用超分/人脸时才要求它可用。
@@ -179,20 +181,6 @@ def _esrgan_tiles(arr, out, iname, sess, h, w, t, o, stride, check_cancel, cance
             ]
 
 
-def run_gfpgan(face512: Image.Image) -> Image.Image:
-    """GFPGAN 1.4：输入 512×512 人脸，输出同尺寸修复结果。"""
-    sess = get_session(config.local_model_path("gfpgan_1.4.onnx"))
-    iname = sess.get_inputs()[0].name
-    face = face512.convert("RGB").resize((512, 512), Image.LANCZOS)
-    x = np.asarray(face, dtype=np.float32) / 255.0
-    x = (x - 0.5) / 0.5
-    x = x.transpose(2, 0, 1)[None]
-    with call_model("onnx", "gfpgan_1.4.onnx", "512x512 face"):
-        out = gpu_lock.run(sess, {iname: x})[0][0]
-    y = np.clip(out.transpose(1, 2, 0) * 0.5 + 0.5, 0.0, 1.0)
-    return Image.fromarray((y * 255.0 + 0.5).astype(np.uint8))
-
-
 def detect_faces(img: Image.Image) -> list[dict]:
     """SCRFD 检测，返回 [{bbox,kps,score}]。
 
@@ -200,35 +188,3 @@ def detect_faces(img: Image.Image) -> list[dict]:
     """
     sess = get_session(config.FACE_DET_MODEL, intra=config.ONNX_INTRA_OP_SMALL)
     return facedetect.detect(sess, img)
-
-
-def restore_faces(upscaled: Image.Image, faces: list[dict], ratio: float) -> Image.Image:
-    """把每张检测到的人脸从「已超分图」裁出、GFPGAN 修复后羽化贴回。"""
-    out = upscaled.copy()
-    cw, ch = out.size
-    for f in faces:
-        x1, y1, x2, y2 = f["bbox"]
-        bw, bh = x2 - x1, y2 - y1
-        if bw <= 0 or bh <= 0:
-            continue
-        # 映射到超分图坐标 + 外扩边距（给 GFPGAN 更多上下文）
-        mx, my = int(bw * 0.35 * ratio), int(bh * 0.35 * ratio)
-        bx1 = max(0, int(x1 * ratio) - mx)
-        by1 = max(0, int(y1 * ratio) - my)
-        bx2 = min(cw, int(x2 * ratio) + mx)
-        by2 = min(ch, int(y2 * ratio) + my)
-        if bx2 - bx1 < 16 or by2 - by1 < 16:
-            continue
-        crop = out.crop((bx1, by1, bx2, by2))
-        fixed = run_gfpgan(crop).resize((bx2 - bx1, by2 - by1), Image.LANCZOS)
-        mask = _feather_mask(bx2 - bx1, by2 - by1)
-        out.paste(fixed, (bx1, by1), mask)
-    return out
-
-
-def _feather_mask(w: int, h: int) -> Image.Image:
-    ys = np.linspace(-1.0, 1.0, h, dtype=np.float32)[:, None]
-    xs = np.linspace(-1.0, 1.0, w, dtype=np.float32)[None, :]
-    d = np.sqrt(xs * xs + ys * ys) / np.sqrt(2.0)
-    alpha = np.clip((1.0 - d) / 0.35, 0.0, 1.0)  # 中心 1，边缘渐隐
-    return Image.fromarray((alpha * 255).astype(np.uint8), mode="L")

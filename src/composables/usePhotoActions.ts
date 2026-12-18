@@ -108,16 +108,14 @@ export function usePhotoActions() {
    * 免得「单张送 A 工位、多张送 B 工位」这种分裂（早期归档逻辑就曾在 5 处各写一遍
    * 而漂移，见 `PhotoActionMenu` 头注释）。
    *
-   * 行为：
-   *   - 传单张（`tool` 缺省为 `compress`）→ 与旧行为逐字一致：落到压缩工位；
-   *   - 传多张 → 不带 `tool`，由工坊落到默认工位（①一键出片，批量加工的主路径），
-   *     因为「我勾了 20 张」的诉求是批量出片，不是批量压缩。
+   * 行为：`tool` 不传时由工坊自己落到默认工位（①一键出片）；
+   * 显式传 `tool` 才带工位 id 进 query（单步工具入口用）。
    *
    * 空输入直接返回 false，调用方（按钮 `disabled`）不该依赖这个兜底。
    */
   function openInWorkshop(paths: string | readonly string[], tool?: string): boolean {
     const list = dedupePhotoPaths(typeof paths === "string" ? [paths] : paths);
-    const target = workshopRouteTarget(list, tool ?? (list.length === 1 ? "compress" : undefined));
+    const target = workshopRouteTarget(list, tool);
     if (!target) return false;
     void router.push(target);
     return true;

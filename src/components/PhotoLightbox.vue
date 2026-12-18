@@ -733,10 +733,8 @@ async function ensureExif(p: string): Promise<void> {
 /**
  * 把当前照片送去创意工坊（FEAT-064 / FEAT-150 → FEAT-187）
  *
- * 旧行为：跳工坊，在调色台里载入原图。调色台已下线，工坊现在只做
- * 「对照片加工」（压缩 / 文字提取 / 画质增强），所以这里带 `tool=compress`
- * 直接落到压缩工位，并把原图预填进素材托盘。FEAT-187 起多选入口共用
- * `usePhotoActions.openInWorkshop`，单张仍走同一函数（内部按张数选工位）。
+ * 跳工坊并把原图预填进素材托盘，不带 `tool` —— 由工坊落到默认主入口（一键出片）。
+ * FEAT-187 起多选入口共用 `usePhotoActions.openInWorkshop`，单张仍走同一函数。
  *
  * 导航放在组件内部而非 emit 给父视图：PhotoLightbox 被相册详情 / 时间线 /
  * 智慧相册 / 回忆 / 搜索等多处复用，逐个改父视图既啰嗦又容易漏；
@@ -746,7 +744,7 @@ function openInWorkshop() {
   const path = photo.value?.path;
   if (!path) return;
   emit("close"); // 先收起灯箱，避免返回时残留遮罩状态
-  photoActions?.openInWorkshop([path], "compress");
+  photoActions?.openInWorkshop([path]);
 }
 
 /*
@@ -1118,7 +1116,7 @@ void initForCurrentPhoto();
         </button>
         <button
           class="lb-btn lb-btn--pri"
-          title="在创意工坊处理这张照片（压缩 / 文字提取 / 画质增强）"
+          title="在创意工坊处理这张照片（调色 / 人像 / 画质增强）"
           @click="openInWorkshop"
         >
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z" /></svg>

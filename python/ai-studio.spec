@@ -74,8 +74,6 @@ a = Analysis(
         # 加边框预设版式（FEAT-256）：前端与 Python 共用的唯一真相源；
         # 漏了 → 链条里的默认版式会落到内置兜底版（没有底部拍摄参数）
         ('ai_studio/frame_presets.json', 'ai_studio'),
-        # OCR 的 CTC 字典（FEAT-171）：config._bundled_file 读取，漏了 → 文字提取报「字典缺失」
-        ('ai_studio/ppocr_keys_v1.txt', 'ai_studio'),
     ] + list(_WGPU_DATAS),
     hiddenimports=[
         # uvicorn 的动态导入子模块（缺了会在运行时以字符串名 import 失败）
@@ -108,8 +106,6 @@ a = Analysis(
         'ai_studio.clarity',
         # FEAT-256：加边框的确定性渲染器（纯 Pillow，由 ops_local / workflows 引用）
         'ai_studio.frame_render',
-        # FEAT-171：文字提取（纯 numpy det 后处理 + rec CTC 解码），供 ocr 工作流用
-        'ai_studio.ocr_engine',
         'ai_studio.workflows.base',
     ],
     hookspath=[],

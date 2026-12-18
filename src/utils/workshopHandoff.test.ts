@@ -67,7 +67,7 @@ test("空输入返回 null（入口据此禁用按钮）", () => {
 
 test("tool 只在显式传入时进 query", () => {
   assert.equal(workshopRouteTarget([A])?.query.tool, undefined);
-  assert.equal(workshopRouteTarget([A], "compress")?.query.tool, "compress");
+  assert.equal(workshopRouteTarget([A], "upscale")?.query.tool, "upscale");
   // 工位 id 的合法性校验属编排层，纯函数不拦（这里锁住「不校验」的既定分工）
   assert.equal(workshopRouteTarget([A], "not_a_tool")?.query.tool, "not_a_tool");
 });

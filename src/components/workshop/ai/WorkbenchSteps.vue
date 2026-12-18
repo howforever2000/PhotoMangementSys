@@ -158,10 +158,7 @@ function groupLabel(id: string): string {
 const excluded = computed(() => {
   const local = localToolDefs();
   const chainableIds = new Set(ops.value.map((o) => o.id));
-  const reason: Record<string, string> = {
-    ocr: "产物是文本",
-    compress: "走压缩管线",
-  };
+  const reason: Record<string, string> = {};
   return local
     .filter((t) => !t.op || !chainableIds.has(t.op))
     .map((t) => ({ label: t.label, why: reason[t.id] ?? "独立工具" }));
