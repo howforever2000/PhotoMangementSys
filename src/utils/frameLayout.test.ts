@@ -238,9 +238,11 @@ test("预设：磨砂玻璃 = 原图铺满模糊底 + 中间清晰原图（无�
 
 test("normalizeElement：blur/veil 夹到合法区间并默认 0", () => {
   const a = normalizeElement({ type: "photo", blur: 9, veil: 5 });
+  assert.ok(a, "规范化结果不应为 null");
   assert.equal(a.blur, 0.5);
   assert.equal(a.veil, 1);
   const b = normalizeElement({ type: "photo" });
+  assert.ok(b, "规范化结果不应为 null");
   assert.equal(b.blur, 0);
   assert.equal(b.veil, 0);
 });
