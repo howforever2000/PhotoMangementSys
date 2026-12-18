@@ -30,7 +30,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from typing import Any, Dict, List, Optional, Tuple
 
-from PIL import Image, ImageChops, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 # ---------------------------------------------------------------- 素材解码
 #
@@ -371,6 +371,29 @@ def _color(value: Any, alpha: float) -> Tuple[int, int, int, int]:
     return r, g, b, int(round(_clamp(alpha, 0.0, 1.0) * 255))
 
 
+def _frost_photo(
+    img: Image.Image, bw: int, bh: int, blur: float, veil: float
+) -> Image.Image:
+    """磨砂玻璃底（2026-12-20）：原图 cover 铺满 + 高斯模糊 + 可选白色蒙层。
+
+    与前端 `FrameCanvas.vue` 同一套口径：`blur` 是相对元素短边的比例，
+    CSS `filter: blur(blur × 短边 px)` 对应 Pillow 的 `GaussianBlur(radius)`。
+    先向外多留 2×半径的 margin 再裁回盒子 —— 模糊会把边缘像素向外铺开，
+    不留 margin 四周会露出透明/原色边（前端的 `scale(1.12)` 是同一手法的 CSS 版）。
+    """
+    radius = max(0.0, float(blur) * min(bw, bh))
+    margin = int(radius * 2.0) + 1
+    big = _fit_cover(img, bw + 2 * margin, bh + 2 * margin)
+    if radius > 0.05:
+        big = big.filter(ImageFilter.GaussianBlur(radius))
+    layer = big.crop((margin, margin, margin + bw, margin + bh)).convert("RGBA")
+    v = _clamp(float(veil), 0.0, 1.0)
+    if v > 1e-3:
+        white = Image.new("RGBA", (bw, bh), (255, 255, 255, 255))
+        layer = Image.blend(layer, white, v)
+    return layer
+
+
 def _draw_photo(
     canvas: Image.Image,
     el: Dict[str, Any],
@@ -394,7 +417,12 @@ def _draw_photo(
     if img is None:
         return
     layer = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
-    if el.get("slice"):
+    blur = _num(el.get("blur"), 0.0)
+    veil = _num(el.get("veil"), 0.0)
+    if blur > 1e-4:
+        # 磨砂玻璃底：不看 fit/slice，一律 cover 铺满再模糊（前端同口径）
+        layer = _frost_photo(img, bw, bh, blur, veil)
+    elif el.get("slice"):
         # 切图（FEAT-278）：本格是「整张照片按画布 cover 后的一个窗口」——与前端
         # FrameCanvas 同口径：先把照片 cover 到**整幅画布**，再按本格矩形裁出那一块
         # （负偏移贴进本格层，Pillow 自动裁掉越界部分）。早期实现忽略 `slice`，

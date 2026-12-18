@@ -221,6 +221,30 @@ test("预设：每一份都能被 normalize 完整保留下来", () => {
   }
 });
 
+test("预设：磨砂玻璃 = 原图铺满模糊底 + 中间清晰原图（无文字）", () => {
+  const p = FRAME_PRESETS.find((x) => x.id === "frost");
+  assert.ok(p, "缺磨砂玻璃预设");
+  const doc = normalizeFrameDoc(p.build());
+  const photos = doc.elements.filter((e) => e.type === "photo");
+  assert.equal(photos.length, 2);
+  const bg = photos.find((e) => (e.blur ?? 0) > 0);
+  const fg = photos.find((e) => !(e.blur ?? 0));
+  assert.ok(bg && fg, "底图要模糊、前景要清晰");
+  assert.equal(bg.fit, "cover");
+  assert.ok((bg.blur ?? 0) > 0.03, "磨砂底模糊半径太小会看不出");
+  assert.ok(fg.w < 1 && fg.x > 0, "前景要内缩留出磨砂边框");
+  assert.equal(doc.elements.filter((e) => e.type === "text").length, 0, "无文字");
+});
+
+test("normalizeElement：blur/veil 夹到合法区间并默认 0", () => {
+  const a = normalizeElement({ type: "photo", blur: 9, veil: 5 });
+  assert.equal(a.blur, 0.5);
+  assert.equal(a.veil, 1);
+  const b = normalizeElement({ type: "photo" });
+  assert.equal(b.blur, 0);
+  assert.equal(b.veil, 0);
+});
+
 test("预设：胶片边框必须真的有齿孔带（上下一共两条）", () => {
   const films = FRAME_PRESETS.filter((p) => p.id.startsWith("film"));
   // 用户口径（2026-12-13）：只留常用的一档，浅色扫描 / 电影扫描已下线

@@ -136,16 +136,21 @@ def _run(dev, arr: np.ndarray, prepared: list):
             t0 = time.perf_counter()
             if kind == "auto_grade":
                 base = d["base"]
+                final = 0.0
                 if base > 1e-3:
+                    # 与 ops_local.op_auto_grade / workflows/auto_grade.py 同口径：
+                    # 滑杆→强度带感知增益 slider_strength，同一个 final 也传给 LUT 的 glow。
                     ratio = clarity_apply.midband_ratio_buf(dev, cur, h, w, hold)
-                    final = round(clarity.auto_strength_from_ratio(base, ratio), 4)
+                    final = round(clarity.auto_strength_from_ratio(
+                        clarity.slider_strength(base), ratio), 4)
                     if final > 0.0:
                         clarity_apply.apply_clarity_buf(dev, cur, h, w, final, True,
                                                         nxt, hold)
                         cur, nxt = nxt, cur
                 stride = autograde.sample_stride(h, w)
                 sample_arr = sample.extract_sample_u8(dev, cur, h, w, stride, hold)
-                stats = autograde._analyze_small(sample_arr, d["style"], d["strength"])
+                stats = autograde._analyze_small(sample_arr, d["style"], d["strength"],
+                                                 glow=final)
                 lut, n = autograde.build_lut(stats, size=33)
                 lut_apply.apply_lut_buf(dev, cur, h, w, lut, n, 1.0, None, nxt, hold)
                 cur, nxt = nxt, cur

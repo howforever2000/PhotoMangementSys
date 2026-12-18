@@ -80,11 +80,18 @@ def run(req, progress, cancel) -> dict:
         if clarity_base > 0:
             # 先光晕、后调色（见模块头）：调色的统计取自提过光晕的图。
             # 强度先取整到 4 位小数再使用，meta 里记的就是实际生效的那个值。
-            final, ratio = clarity.auto_strength(arr, clarity_base)
+            # 滑杆→强度带感知增益（clarity.slider_strength）；同一个 final 传给调色的
+            # `glow` → 高光侧额外点亮（「光晕」的高光分量，逐色运算可烘进 LUT）。
+            final, ratio = clarity.auto_strength(arr, clarity.slider_strength(clarity_base))
             final = round(final, 4)
             arr = clarity.apply_clarity(arr, final)
             meta["clarity"] = {"ratio": round(ratio, 5), "final": final}
-        graded, stats, lut = autograde.grade(arr, style=style, strength=strength)
+            graded, stats, lut = autograde.grade(
+                arr, style=style, strength=strength, glow=final
+            )
+        else:
+            final = 0.0
+            graded, stats, lut = autograde.grade(arr, style=style, strength=strength)
         out = save_image(
             Image.fromarray(graded), out_dir, f"{stem_of(p)}_自适应调色", ".jpg", 95
         )
@@ -122,7 +129,7 @@ def run(req, progress, cancel) -> dict:
     if export_cube and last_lut is not None and last_stats is not None:
         if clarity_base > 0:
             res.warnings.append(
-                "光晕（局部层次）是邻域运算、写不进 .cube：导出的 .cube 只含调色部分（不含光晕）"
+                "光晕（局部层次）是邻域运算、写不进 .cube：导出的 .cube 只含调色与高光点亮（不含局部层次）"
             )
         try:
             cube_path = os.path.join(out_dir, "自适应调色_autograde.cube")

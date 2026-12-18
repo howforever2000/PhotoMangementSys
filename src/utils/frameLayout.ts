@@ -59,6 +59,14 @@ export interface FrameElement {
   /** 圆角：相对「短边」的比例（0 = 直角，0.5 = 圆） */
   radius?: number;
   /**
+   * 磨砂玻璃（2026-12-20）：模糊半径，相对元素短边的比例（0 = 不模糊，上限 0.5）。
+   * 配合 `fit: cover` 铺满作底，就是「用原图边缘做磨砂玻璃边框」：
+   * 预览（CSS filter: blur）与出图（Pillow GaussianBlur）同一套半径口径。
+   */
+  blur?: number;
+  /** 磨砂玻璃的白色蒙层透明度（0~1，0 = 不加）：模糊底泛白才有「毛玻璃」质感 */
+  veil?: number;
+  /**
    * 切图模式（FEAT-278 并入拼图）：为 true 时这一格不画「整张照片」，
    * 而是把同一张照片按画布铺满后**露出本格对应的切片**——各格拼起来就是原图。
    * 只影响预览（FrameCanvas）；出片由 `workflows/split.py` 按同一套格子几何裁剪。
@@ -281,6 +289,8 @@ export function photoElement(srcIndex = 0, box?: Partial<FrameElement>): FrameEl
     h: 0.84,
     fit: "contain",
     radius: 0,
+    blur: 0,
+    veil: 0,
     strokeWidth: 0,
     strokeColor: "#111111",
     srcIndex,
@@ -497,6 +507,8 @@ export function normalizeElement(input: unknown): FrameElement | null {
     el.srcIndex = Math.max(0, Math.floor(Number(raw.srcIndex) || 0));
     el.fit = raw.fit === "cover" ? "cover" : "contain";
     el.radius = clamp(Number(raw.radius) || 0, 0, 0.5);
+    el.blur = clamp(Number(raw.blur) || 0, 0, 0.5);
+    el.veil = clamp(Number(raw.veil) || 0, 0, 1);
     el.strokeWidth = clamp(Number(raw.strokeWidth) || 0, 0, 0.1);
     el.strokeColor = typeof raw.strokeColor === "string" ? raw.strokeColor : "#111111";
   }

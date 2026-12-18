@@ -11851,7 +11851,67 @@
       "created_at": "2026-12-18T09:55:00+08:00",
       "updated_at": "2026-12-18T09:55:00+08:00",
       "external_contribution": "Jie-Huangi (codex/depth-lighting) PR #1，合并于 2026-12-18（master 8e7e4aa）"
+    },
+    {
+      "id": "FEAT-289",
+      "name": "创意工坊三项体验优化：肤色「提亮」滑条 / 光晕滑条抬幅并融入高光点亮 / 边框新增「磨砂玻璃」",
+      "module": "python/ai_studio/{skintone.py,autograde.py,clarity.py,ops_local.py,gpu/skintone_apply.py,gpu/shaders.py,gpu/session.py,workflows/auto_grade.py,workflows/local_beauty.py,op_catalog.json,recipecatalog.py,frame_render.py,frame_presets.json}、src/utils/frameLayout.ts、src/components/workshop/{FrameTool.vue,FrameCanvas.vue,ai/AutoGradeTool.vue}",
+      "status": "done",
+      "purpose": "用户三点需求（同日）：① 肤色加一个「提亮」滑条，自然拉高肤色区域（脸部）的白色色阶，默认 0；② 光晕滑条增幅效果不明显，把自动调色原本自己就做的高光提亮融入光晕（保留基础）；③ 优化边框布局并新增「原图边缘做磨砂玻璃」边框。",
+      "implementation": {
+        "R1 肤色提亮": "skin_tone 新增参数 lift（label 提亮，0~4 单向，step 0.2，默认 0）。SkinParams 加 lift 字段 + PARAM_RANGES；correct_region 在明度步之后叠「白色色阶」：权重 w=smoothstep(L,40,95)（只抬高段）、L_add=lift*LIFT_GAIN(2.4)*w，过 86 后走 97 软肩不推死白；lift=0 不执行 → 与改动前逐字节一致。WGSL_SKINTONE_APPLY 同步（uniform 20f→24f，GPU/CPU 同源）；op_catalog/recipecatalog.TUNABLE_PARAMS/local_beauty 同步；男性侧 for_gender 保留 lift。",
+        "R2 光晕强化": "① clarity 新增感知曲线 slider_strength(base)=base^0.6（0→0、1→1、10%→0.25、50%→0.66，解决旧值 10% 实得 0.10 看不出效果且后半段不空）；op_auto_grade / workflows/auto_grade / gpu/session 三处统一走它。② autograde GradeStats 新增 glow（0~1，缺省 0）+ eval_colors 新增 3.6 步「高光点亮」：按 lum 的 smoothstep(0.45,0.95) 权重乘 1+glow*0.75 再软肩收口；glow=0 整段不跳过 → 旧行为逐字节不变。同一个生效强度 final 同时作 clarity 强度与 glow，逐色运算烘进 33³ LUT → GPU 会话/预览缓存/.cube 自动获得；基础调色（S 曲线高光侧）按用户口径保留不动。",
+        "R3 磨砂玻璃边框": "photo 元素新增 blur（相对短边的模糊半径，0~0.5）与 veil（白色蒙层 0~1）。Python frame_render 新增 _frost_photo：cover 铺满 + 多留 2×半径 margin 再 GaussianBlur + 裁回盒子 + 可选白色 blend；FrameCanvas 用 CSS filter:blur(短边×blur)+scale(1.12)+overflow:hidden 与独立 veil 蒙层同口径；FrameTool 选中图片时新增「磨砂模糊 / 磨砂泛白」两条滑杆。frame_presets.json 新增 frost 预设（磨砂玻璃）：底图铺满 blur0.12/veil0.12，前景清晰原图内缩 5.5%、圆角 1.2%、白色细描边，无文字。",
+        "取值依据": "night_city 实测（800px，clarity 默认 10%）：旧版 grade_only→old_10 几乎无差异（高光均值 220.92→220.81），新版高光均值 220.81→231.90（+11 级）、均值 +5.3、p99 238.8→244 且 ≥250 截断率 0；中频能量 +17%；滑杆 0/0.05/0.1/0.2/0.5/1.0 单调递增。"
+      },
+      "highlights": [
+        "提亮只抬白色色阶（高段权重 + 软肩收口），与「黝黑↔白皙」（整明度段、高光硬保护）分工明确；默认 0 严格逐字节不变。",
+        "光晕的高光点亮本质是逐色映射，烘进 LUT 后 GPU 驻留会话、预览缓存与 .cube 导出零改动自动生效；clarity 的局部层次仍是邻域运算写不进 cube，warning 已同步。",
+        "磨砂玻璃不是贴图：预览（CSS blur+scale）与出图（Pillow margin+blur+crop）同一套几何口径，用户还能用 blur/veil 滑杆改。"
+      ],
+      "tests": [
+        "python -m unittest：test_skintone 39（新增 TestWhiteLift 5 例）、test_auto_grade_clarity 19（新增 TestSliderGainAndGlow 4 例 + 适配 glow/slider_strength）、test_frame_render 30（新增 FrameFrostTest 3 例）均 OK",
+        "python 回归 240 tests OK；全量 discover 502 tests 中仅 7 个既有环境缺 cv2/深度模型错误（与本改无关）",
+        "npm test 520/520 OK；npm run build（vue-tsc + vite build）exit 0",
+        "磨砂玻璃视觉验收：night_city 出图 900px 实机预览——四周为原图模糊磨砂玻璃底、中间清晰原图带圆角白描边"
+      ],
+      "related_files": [
+        "python/ai_studio/skintone.py",
+        "python/ai_studio/autograde.py",
+        "python/ai_studio/clarity.py",
+        "python/ai_studio/ops_local.py",
+        "python/ai_studio/gpu/skintone_apply.py",
+        "python/ai_studio/gpu/shaders.py",
+        "python/ai_studio/gpu/session.py",
+        "python/ai_studio/workflows/auto_grade.py",
+        "python/ai_studio/workflows/local_beauty.py",
+        "python/ai_studio/frame_render.py",
+        "python/ai_studio/frame_presets.json",
+        "src/utils/frameLayout.ts",
+        "src/components/workshop/FrameCanvas.vue",
+        "src/components/workshop/FrameTool.vue",
+        "src/components/workshop/ai/AutoGradeTool.vue"
+      ],
+      "keywords": [
+        "肤色",
+        "提亮",
+        "白色色阶",
+        "lift",
+        "光晕",
+        "clarity",
+        "glow",
+        "高光点亮",
+        "自动调色",
+        "磨砂玻璃",
+        "frost",
+        "blur",
+        "veil",
+        "加边框",
+        "边框预设"
+      ],
+      "created_at": "2026-12-20T11:00:00+08:00",
+      "updated_at": "2026-12-20T11:00:00+08:00"
     }
   ],
-  "updated": "2026-12-18T09:55:00+08:00"
+  "updated": "2026-12-20T11:00:00+08:00"
 }

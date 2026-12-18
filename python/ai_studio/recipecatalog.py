@@ -89,7 +89,8 @@ TUNABLE_PARAMS: Dict[str, frozenset] = {
     # 交互简化（2026-11-26）：界面只暴露「黝黑↔白皙 + 红嫩」两个滑条；hue_shift/chroma
     # 不再进 catalog/白名单，由 SkinParams.from_raw 在单滑条契约下按 brighten 联动推导
     # （白皙侧自然白、黝黑侧晒黑暖调）。显式四键的旧存档由 from_raw 双契约兼容。
-    "skin_tone": frozenset({"brighten", "blush"}),
+    # 2026-12-20：加「提亮」（lift，白色色阶，0~4 单向，默认 0）。
+    "skin_tone": frozenset({"brighten", "lift", "blush"}),
     "local_vibrance": frozenset({"saturation", "vibrance"}),
     # 局部层次（2026-12-07）：只有强度一个键；半径/细节带权重/肤色压制都是后端常量。
     "local_clarity": frozenset({"clarity"}),

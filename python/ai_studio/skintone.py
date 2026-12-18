@@ -75,6 +75,20 @@ L_FULL = 70.0
 # 取值与 L_SAFE/L_FULL 关于中点 50 镜像（100-78=22、100-70=30）。
 L_DARK_SAFE = 22.0
 L_DARK_FULL = 30.0
+# ---------------- 「提亮」（白色色阶，2026-12-20） ----------------
+#
+# 用户口径：「肤色加一个提亮滑条，自然可以拉高肤色区域（脸部）的白色色阶，默认为 0」。
+# 与 brighten（黝黑↔白皙）分工：brighten 是全明度段的整体提亮/压暗，且 L≥L_SAFE 的
+# 高光被完全保护（额头油光/鼻尖反光一个字节都不动）—— 它天然拉不高「白色色阶」。
+# lift 只抬**高段的皮肤明度**：权重随 L 升高（L_LIFT_LO 以下几乎不动），带软肩收口
+# 到 L_LIFT_CEIL（97）保细节、不截断，给人的观感是「白得更亮、更通透」而不是整脸发白。
+# 单向 0~4（与 brighten 同量程手感），默认 0 = 不执行 → 与改动前逐字节一致。
+L_LIFT_LO = 40.0      # 低于此明度的皮肤几乎不提（权重 0）
+L_LIFT_HI = 95.0      # 权重升到 1 的位置（smoothstep 上端）
+L_LIFT_KNEE = 86.0    # 白色色阶软肩起点
+L_LIFT_CEIL = 97.0    # 软肩渐近上限：不推到 100，避免通道截断死白
+LIFT_GAIN = 2.4       # 满幅（lift=4）在高段的明度增量 ≈ +9.6 L*（再经软肩收口）
+
 # 颊部掩码羽化半径（占脸短边的比例）：嫩红必须软边，否则矩形边界露出直线色块。
 CHEEK_FEATHER_RATIO = 0.045
 # 皮肤掩码羽化半径（px）：与验证脚本同口径；贴回无硬边即可，不需要跟脸宽走。
@@ -87,6 +101,7 @@ PARAM_RANGES = {
     "hue_shift": (-8.0, 8.0),
     "chroma": (-6.0, 6.0),
     "brighten": (-4.0, 4.0),
+    "lift": (0.0, 4.0),
     "blush": (0.0, 3.0),
 }
 
@@ -142,6 +157,7 @@ class SkinParams:
     chroma: float = 0.0       # 彩度平移（Lab C 单位，>0 更艳，<0 更白净）
     brighten: float = 0.0     # 明度（L* 单位，>0 提亮带高光保护 / <0 压暗带暗部保护；0=中性）
     blush: float = 0.15       # 颊部 a* 增量（红嫩；0.15 = 0~3 量程的 5%）
+    lift: float = 0.0         # 白色色阶（0~4 单向；只升高段皮肤明度，0 = 不动）
 
     @classmethod
     def from_raw(cls, raw: dict | None) -> "SkinParams":
@@ -171,6 +187,7 @@ class SkinParams:
                 chroma=_one("chroma", defaults.chroma),
                 brighten=_one("brighten", defaults.brighten),
                 blush=_one("blush", defaults.blush),
+                lift=_one("lift", defaults.lift),
             )
 
         brighten = _one("brighten", 0.0)
@@ -184,6 +201,7 @@ class SkinParams:
             chroma=chroma,
             brighten=brighten,
             blush=_one("blush", defaults.blush),
+            lift=_one("lift", defaults.lift),
         )
 
     def is_noop(self) -> bool:
@@ -193,6 +211,7 @@ class SkinParams:
             and abs(self.chroma) < 1e-3
             and abs(self.brighten) < 1e-3
             and abs(self.blush) < 1e-3
+            and abs(self.lift) < 1e-3
         )
 
 
@@ -216,6 +235,7 @@ def for_gender(p: SkinParams, long_hair: bool) -> SkinParams:
         chroma=p.chroma,
         brighten=p.brighten,
         blush=0.0,
+        lift=p.lift,
     )
 
 
@@ -474,7 +494,7 @@ def correct_region(
     # 「完全不跑」由调用方用 SkinParams.is_noop() 判断后直接不进来。
     if (
         abs(dh) < 1e-3 and abs(dax) < 1e-3 and abs(day) < 1e-3
-        and abs(da) < 1e-3 and abs(p.brighten) < 1e-3
+        and abs(da) < 1e-3 and abs(p.brighten) < 1e-3 and abs(p.lift) < 1e-3
     ):
         return rgb_u8
 
@@ -525,6 +545,20 @@ def correct_region(
         L2 = np.clip(L + p.brighten * w, 0.0, 100.0)
     else:
         L2 = L
+    # 4b) 白色色阶（lift）：只提高段的皮肤明度，权重随 L 升高（smoothstep），
+    #     软肩收口到 L_LIFT_CEIL —— 提亮但不把最亮的皮肤推成死白（L≥L_SAFE 的
+    #     高光保护属于 brighten，lift 是用户显式要拉白场，按自己的软肩收口）。
+    if p.lift > 1e-3:
+        t_l = np.clip((L2 - L_LIFT_LO) / max(L_LIFT_HI - L_LIFT_LO, 1.0), 0.0, 1.0)
+        wl = t_l * t_l * (3.0 - 2.0 * t_l)
+        added = L2 + p.lift * LIFT_GAIN * wl
+        span_l = max(L_LIFT_CEIL - L_LIFT_KNEE, 1.0)
+        L2 = np.where(
+            added > L_LIFT_KNEE,
+            L_LIFT_KNEE + span_l * (1.0 - np.exp(-(added - L_LIFT_KNEE) / span_l)),
+            added,
+        )
+        L2 = np.clip(L2, 0.0, 100.0)
 
     # 5) 色域回收：逐像素沿 (a2,b2) 方向收回 sRGB
     s = _fit_ab_scale(L2, a2, b2)
@@ -549,6 +583,11 @@ __all__ = [
     "L_FULL",
     "L_DARK_SAFE",
     "L_DARK_FULL",
+    "L_LIFT_LO",
+    "L_LIFT_HI",
+    "L_LIFT_KNEE",
+    "L_LIFT_CEIL",
+    "LIFT_GAIN",
     "WHITEN_HUE",
     "WHITEN_CHROMA",
     "WHITEN_GAIN",

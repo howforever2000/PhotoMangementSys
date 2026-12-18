@@ -599,5 +599,67 @@ class TestMeituWhiten(unittest.TestCase):
                         "压暗侧被白皙侧的新逻辑污染了")
 
 
+class TestWhiteLift(unittest.TestCase):
+    """「提亮」（lift，白色色阶，2026-12-20）：只提高段皮肤明度，默认 0 = 逐字节不变。"""
+
+    def _run(self, img, p):
+        anchor = skintone.anchor_from_pixels(img, FULL, RIGHT_CHEEK)
+        return skintone.correct_region(img, FULL, RIGHT_CHEEK, anchor, p)
+
+    def test_default_zero_is_byte_identical(self):
+        p0 = skintone.SkinParams.from_raw({"brighten": 0, "blush": 0})
+        self.assertEqual(p0.lift, 0.0)
+        img = _skin_rgb(50.0, 20.0, 62.0, seed=51)
+        out = self._run(img, skintone.SkinParams(brighten=0.0, blush=0.0, lift=0.0))
+        self.assertTrue(np.array_equal(out, img), "lift=0 必须与改动前逐字节一致")
+
+    def test_lift_raises_whites_more_than_low_mid(self):
+        """高段的增幅要明显大于低段 —— 否则它只是第二个「白皙」滑条。"""
+        def _dL(light: float) -> float:
+            img = _skin_rgb(50.0, 20.0, light, seed=52)
+            out = self._run(img, skintone.SkinParams(brighten=0.0, blush=0.0, lift=4.0))
+            b = colortransfer.rgb_to_lab(img)[CORE][:, 0].mean()
+            a = colortransfer.rgb_to_lab(out)[CORE][:, 0].mean()
+            return float(a - b)
+
+        d_hi = _dL(80.0)
+        d_lo = _dL(45.0)
+        self.assertGreater(d_hi, 3.0, f"满幅提亮对高段增幅不足（实测 {d_hi:.2f}）")
+        self.assertLess(d_lo, d_hi * 0.35, f"低段不该被明显抬高（低 {d_lo:.2f} vs 高 {d_hi:.2f}）")
+
+    def test_lift_soft_ceiling_keeps_detail(self):
+        """亮肤上拉满也不推成死白：L 有软肩上限，截断率不暴增。"""
+        img = _skin_rgb(50.0, 18.0, 86.0, seed=53)
+        out = self._run(img, skintone.SkinParams(brighten=0.0, blush=0.0, lift=4.0))
+        lab_b = colortransfer.rgb_to_lab(img)[CORE][:, 0]
+        lab_a = colortransfer.rgb_to_lab(out)[CORE][:, 0]
+        self.assertGreater(float(lab_a.mean() - lab_b.mean()), 1.0, "亮肤没被提亮")
+        self.assertLessEqual(float(lab_a.max()), skintone.L_LIFT_CEIL + 1.0,
+                             "超过白色色阶软肩上界（会推成死白）")
+        clip_rate = float((out.min(axis=2) >= 255).mean())
+        self.assertLess(clip_rate, 0.02, f"截断率过高（{clip_rate:.3f}）")
+
+    def test_lift_clamped_and_both_contracts(self):
+        self.assertEqual(skintone.SkinParams.from_raw({"lift": 99}).lift, 4.0)
+        self.assertEqual(skintone.SkinParams.from_raw({"lift": -5}).lift, 0.0)
+        self.assertEqual(skintone.SkinParams.from_raw({"lift": "abc"}).lift, 0.0)
+        legacy = skintone.SkinParams.from_raw(
+            {"hue_shift": 3.0, "chroma": 1.5, "brighten": 2.2, "blush": 1.8, "lift": 2.0})
+        self.assertEqual(legacy.lift, 2.0, "旧四参契约也要认识 lift")
+        p = skintone.SkinParams(brighten=0.0, blush=0.0, lift=2.0)
+        self.assertFalse(p.is_noop(), "lift 不能算 noop")
+        self.assertEqual(skintone.for_gender(p, False).lift, 2.0, "男性侧也要保留白度提亮")
+
+    def test_catalog_exposes_lift_slider(self):
+        import json as _json, os as _os
+        root = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+        with open(_os.path.join(root, "ai_studio", "op_catalog.json"), encoding="utf-8") as fh:
+            cat = _json.load(fh)
+        spec = next(o for o in cat["ops"] if o["id"] == "skin_tone")["params"]["lift"]
+        self.assertEqual((spec["type"], spec["min"], spec["max"], spec["default"]),
+                         ("range", 0, 4, 0))
+        self.assertEqual(spec["label"], "提亮")
+
+
 if __name__ == "__main__":
     unittest.main()

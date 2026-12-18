@@ -499,6 +499,26 @@ async function onCancel() {
               step="0.001"
               @input="patchSelected({ strokeWidth: Number(($event.target as HTMLInputElement).value) })"
             />
+            <label class="fr-lbl" title="相对元素短边的模糊半径；配合「铺满裁切」就是磨砂玻璃底">
+              磨砂模糊 {{ Math.round((selected.blur ?? 0) * 100) }}%
+            </label>
+            <input
+              :value="selected.blur ?? 0"
+              type="range"
+              min="0"
+              max="0.3"
+              step="0.01"
+              @input="patchSelected({ blur: Number(($event.target as HTMLInputElement).value) })"
+            />
+            <label class="fr-lbl">磨砂泛白 {{ Math.round((selected.veil ?? 0) * 100) }}%</label>
+            <input
+              :value="selected.veil ?? 0"
+              type="range"
+              min="0"
+              max="0.6"
+              step="0.02"
+              @input="patchSelected({ veil: Number(($event.target as HTMLInputElement).value) })"
+            />
           </template>
 
           <!-- 文字 -->

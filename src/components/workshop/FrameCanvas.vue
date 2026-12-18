@@ -104,6 +104,11 @@ function boxStyle(el: FrameElement): Record<string, string> {
     base.overflow = "hidden";
     base.borderRadius = `${(el.radius ?? 0) * Math.min(canvasW.value, canvasH.value)}px`;
   }
+  // 磨砂玻璃：模糊后的图会溢出盒子，必须裁在框内（圆角也才能看上去）
+  if ((el.blur ?? 0) > 0) {
+    base.overflow = "hidden";
+    base.borderRadius = `${(el.radius ?? 0) * Math.min(canvasW.value, canvasH.value)}px`;
+  }
   return base;
 }
 
@@ -142,12 +147,21 @@ function textStyle(el: FrameElement): Record<string, string> {
 function photoStyle(el: FrameElement): Record<string, string> {
   const radius = (el.radius ?? 0) * Math.min(canvasW.value, canvasH.value);
   const stroke = Math.max(0, (el.strokeWidth ?? 0) * canvasH.value);
-  return {
+  const shortSide = Math.min(el.w * canvasW.value, el.h * canvasH.value);
+  const blurPx = Math.max(0, (el.blur ?? 0) * shortSide);
+  const style: Record<string, string> = {
     objectFit: el.fit === "cover" ? "cover" : "contain",
     borderRadius: `${radius}px`,
     // 内缘描边：与 Pillow 的「画在框内」一致，避免预览里照片被挤小一圈
     boxShadow: stroke > 0 ? `inset 0 0 0 ${stroke}px ${el.strokeColor ?? "#111"}` : "none",
   };
+  if (blurPx > 0) {
+    // 磨砂玻璃底：模糊会把边缘像素化开，放大一点再被盒子裁掉，免得四周露透明边
+    // （与 Pillow 侧「多留 margin 再裁」同一手法）
+    style.filter = `blur(${blurPx}px)`;
+    style.transform = "scale(1.12)";
+  }
+  return style;
 }
 
 function rectStyle(el: FrameElement): Record<string, string> {
@@ -350,6 +364,11 @@ defineExpose({ outSize });
           alt=""
           draggable="false"
         />
+        <div
+          v-if="el.type === 'photo' && srcOf(el) && (el.veil ?? 0) > 0"
+          class="fr-el-veil"
+          :style="{ background: `rgba(255,255,255,${el.veil})` }"
+        ></div>
         <div v-else-if="el.type === 'photo'" class="fr-el-missing">图片 #{{ (el.srcIndex ?? 0) + 1 }}</div>
 
         <div v-else-if="el.type === 'text'" class="fr-el-text" :style="textStyle(el)">
@@ -469,6 +488,12 @@ defineExpose({ outSize });
 .fr-el-fill {
   width: 100%;
   height: 100%;
+  pointer-events: none;
+}
+/* 磨砂玻璃的白色蒙层：盖在图片上、不挡拖拽 */
+.fr-el-veil {
+  position: absolute;
+  inset: 0;
   pointer-events: none;
 }
 /* 齿孔带：SVG 自己管填充，不设 background（否则孔与底色糊成一片） */

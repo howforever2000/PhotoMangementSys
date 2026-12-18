@@ -151,6 +151,26 @@ def midband_ratio(img_u8: np.ndarray) -> float:
     return float(np.abs(_detail_band(ls)).mean() / max(float(ls.mean()), _AUTO_LUM_FLOOR))
 
 
+# ---------------- 滑杆→强度 的感知增益（2026-12-20） ----------------
+#
+# 用户口径：「光晕滑条的增幅效果不明显」。根因：滑杆 0~1 直接当 clarity 强度用，
+# 默认 10% 档实得 s≈0.10（再×自适应 0.65~1.35 → 0.065~0.135）× _GAIN 1.15 =
+# 局部对比增量只有 ~10%，肉眼几乎看不出。这里加一层「滑杆→强度」感知曲线：
+#   strength = base ** _SLIDER_POWER（幂曲线，0→0、1→1，前半段更陡）
+# 实测：10% → 0.25（约 2.5 倍）、20% → 0.38、50% → 0.66、100% → 1.0，全程单调
+# 而非到 50% 就顶满（否则滑杆后半段是空的）。
+# auto_grade（单步算子 + 批量工作流 + GPU 会话）统一走这里；local_clarity 算子不受影响。
+_SLIDER_POWER = 0.6
+
+
+def slider_strength(base: float) -> float:
+    """滑杆值（0~1）→ 实际基准强度（幂曲线）。0 = 关闭（与旧版逐字节一致）。"""
+    b = float(np.clip(base, 0.0, 1.0))
+    if b <= 1e-3:
+        return 0.0
+    return float(min(1.0, b ** _SLIDER_POWER))
+
+
 def auto_strength_from_ratio(base: float, ratio: float) -> float:
     """已知本图 `midband_ratio` 时算实际强度（`auto_strength` 与 GPU 会话共用）。"""
     b = float(np.clip(base, 0.0, 1.0))
@@ -174,4 +194,4 @@ def auto_strength(img_u8: np.ndarray, base: float) -> tuple[float, float]:
     return auto_strength_from_ratio(base, ratio), ratio
 
 
-__all__ = ["apply_clarity", "auto_strength", "midband_ratio"]
+__all__ = ["apply_clarity", "auto_strength", "midband_ratio", "slider_strength"]

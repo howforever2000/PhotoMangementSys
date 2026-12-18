@@ -117,12 +117,12 @@ async function onCancel() {
       </div>
 
       <div class="ai-field">
-        <label class="ai-label" title="光晕 = 频域光影增强（局部层次）；先做光晕、再调色，实际强度按每张图的中频层次自适应；0 = 不启用">
+        <label class="ai-label" title="光晕 = 局部层次 + 高光点亮（同一个强度）；先做光晕、再调色，实际强度按每张图的中频层次自适应；0 = 不启用">
           光晕 {{ clarity }}%
         </label>
         <input v-model.number="clarity" type="range" min="0" max="100" step="5" :disabled="busy" />
         <p v-if="clarity > 0 && exportCube" class="ai-note">
-          光晕是邻域运算、写不进 .cube：导出的 .cube 只含调色部分。
+          光晕里的局部层次是邻域运算、写不进 .cube：导出的 .cube 只含调色与高光点亮。
         </p>
       </div>
 

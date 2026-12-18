@@ -242,6 +242,43 @@
       }
     },
     {
+      "id": "frost",
+      "label": "磨砂玻璃",
+      "hint": "原图铺满 + 强模糊 + 微泛白作磨砂玻璃底，中间放清晰原图（无文字）",
+      "doc": {
+        "ratio": "photo",
+        "bg": "#111111",
+        "longEdge": 3000,
+        "elements": [
+          {
+            "type": "photo",
+            "x": 0,
+            "y": 0,
+            "w": 1,
+            "h": 1,
+            "fit": "cover",
+            "blur": 0.12,
+            "veil": 0.12,
+            "radius": 0,
+            "strokeWidth": 0,
+            "srcIndex": 0
+          },
+          {
+            "type": "photo",
+            "x": 0.055,
+            "y": 0.055,
+            "w": 0.89,
+            "h": 0.89,
+            "fit": "contain",
+            "radius": 0.012,
+            "strokeWidth": 0.0022,
+            "strokeColor": "#ffffff",
+            "srcIndex": 0
+          }
+        ]
+      }
+    },
+    {
       "id": "collage2",
       "label": "双图拼贴",
       "hint": "上下两张（素材托盘前两张），各自带文件名与参数",

@@ -306,7 +306,7 @@ class TestGpuSkin(unittest.TestCase):
         cheek = ((((yy - 150) / 40.0) ** 2 + ((xx - 120) / 60.0) ** 2) < 1.0) | \
                 ((((yy - 150) / 40.0) ** 2 + ((xx - 280) / 60.0) ** 2) < 1.0)
         cheek = cheek.astype(np.float32)
-        p = skintone.SkinParams(brighten=2.0, blush=2.5, hue_shift=2.0, chroma=3.0)
+        p = skintone.SkinParams(brighten=2.0, blush=2.5, hue_shift=2.0, chroma=3.0, lift=2.5)
         anchor = skintone.SkinAnchor(hue=250.0, chroma=22.0, cheek_a=12.0)
         with _GpuEnv("0"):
             cpu = skintone.correct_region(self.img, self.mask, cheek, anchor, p)

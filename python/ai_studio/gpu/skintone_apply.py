@@ -88,7 +88,8 @@ def _run(dev, rgb, skin_mask, cheek_mask, anchor, p):
             if pred is not None:
                 da = (anchor.cheek_a + p.blush) - pred
         if (abs(dh) < 1e-3 and abs(dax) < 1e-3 and abs(day) < 1e-3
-                and abs(da) < 1e-3 and abs(p.brighten) < 1e-3):
+                and abs(da) < 1e-3 and abs(p.brighten) < 1e-3
+                and abs(p.lift) < 1e-3):
             return None  # CPU 原样返回
 
         alpha = skinretouch._feather(skin_mask, skintone.FEATHER_RADIUS)
@@ -107,7 +108,7 @@ def _run(dev, rgb, skin_mask, cheek_mask, anchor, p):
         uni2 = engine.upload(
             dev,
             struct.pack(
-                "<4I20f",
+                "<4I24f",
                 w, h, 0, 0,
                 float(dh), float(dax), float(day), float(da),
                 float(t_w), float(p.brighten), 1.0 if cheek_on else 0.0, 0.0,
@@ -115,7 +116,9 @@ def _run(dev, rgb, skin_mask, cheek_mask, anchor, p):
                 float(skintone.L_DARK_SAFE), float(skintone.L_DARK_FULL),
                 float(skintone.WHITEN_GAIN), float(skintone.WHITEN_SHADOW_BOOST),
                 float(skintone.WHITE_CHROMA_RATIO), float(skintone._GAMUT_EPS),
-                0.0, 0.0, 0.0,
+                float(p.lift), float(skintone.LIFT_GAIN), float(skintone.L_LIFT_LO),
+                float(skintone.L_LIFT_HI), float(skintone.L_LIFT_KNEE),
+                float(skintone.L_LIFT_CEIL), 0.0,
             ),
             wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST,
         )

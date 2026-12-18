@@ -376,8 +376,10 @@ def op_auto_grade(
     """自适应调色 = 光晕（clarity 频域光影增强）+ 原本的调色。
 
     `clarity`（前端滑杆「光晕」，0~1，缺省 0.1 = 10%）：0 = 不启用，产物与旧版逐字节
-    一致；>0 时先按本图中频层次自适应强度做一次 `clarity.apply_clarity`，再做调色
-    （先光晕后调色，调色统计取自提过光晕的图）。
+    一致；>0 时先按本图中频层次自适应强度做一次 `clarity.apply_clarity`（滑杆→强度带
+    感知增益 `clarity.slider_strength`），再做调色（先光晕后调色，调色统计取自提过
+    光晕的图）；同一个生效强度还作为 `glow` 传给调色 → 高光侧额外点亮（光晕的
+    高光分量，逐色运算、可烘进 LUT）。
     """
     style = str(params.get("style", "natural"))
     strength = float(params.get("strength", 1.0))
@@ -387,12 +389,15 @@ def op_auto_grade(
     if img.mode != "RGB":
         img = img.convert("RGB")
     arr = np.asarray(img, dtype=np.uint8)
+    final = 0.0
     if base > 0.0:
-        final, _ratio = clarity.auto_strength(arr, base)
+        final, _ratio = clarity.auto_strength(arr, clarity.slider_strength(base))
         final = round(final, 4)
         if final > 0.0:
             arr = clarity.apply_clarity(arr, final)
-    graded, _stats, _lut = autograde.grade(arr, style=style, strength=strength)
+    graded, _stats, _lut = autograde.grade(
+        arr, style=style, strength=strength, glow=final
+    )
     return Image.fromarray(graded)
 
 

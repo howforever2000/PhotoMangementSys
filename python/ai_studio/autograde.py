@@ -102,6 +102,19 @@ _CONTRAST_MAX = 1.55       # 硬上限：再高就是「滤镜感」而不是层
 # 属于「加对比加过头」；加上之后涨幅收到约 0.1% 以内，而细节/中频的层次感收益基本不变。
 _SHADOW_FLOOR = 0.82
 
+# ---------------- 「光晕」的高光点亮（2026-12-20） ----------------
+#
+# 用户口径：「光晕滑条的增幅效果不明显，但自动调色不加光晕也会把高光部分提亮，
+# 这部分融入到光晕滑条」（保留基础调色的高光提亮）。所以 `glow` 是「光晕」追在
+# 调色里的点运算分量：高光侧按亮度加权额外提亮（高光越亮加得越多，中间调几乎不动），
+# 跟自光晕的 clarity 局部层次用同一个生效强度 `final`。
+# 为何写在 `eval_colors` 里（而不是单独的算子）：它只依赖单个颜色 → 可以照原样
+# 烘进 33³ LUT，GPU 会话、.cube 导出、预览缓存全部自动获得，不用再加一条通道。
+# `glow = 0`（clarity=0 或旧调用）时整段不执行 → 与改动前逐字节一致。
+_GLOW_LO = 0.45       # 高光权重起点（低于此亮度不加）
+_GLOW_HI = 0.95       # 权重升到 1 的位置
+_GLOW_GAIN = 0.75     # glow=1 时满权重处增益 +75%（默认 10% 档 ≈ +15%）
+
 # 白平衡修正力度：风格 `wb` × 这个系数。取 0.77 是为了让 natural(0.65) 恰好等于
 # 旧版写死的 0.5 —— 自然档的既有行为一个字节都不变，只把另外三档的意图接回来。
 _WB_GAIN = 0.77
@@ -124,6 +137,8 @@ class GradeStats:
     # 缺省即「不加对比」（contrast=1 为恒等）。
     contrast: float = 1.0   # pivot 处的斜率；1.0 = 不加对比
     pivot: float = 0.45     # S 曲线的不动点（已换算到影调之后的亮度域）
+    # 「光晕」的高光点亮（0~1，缺省 0 = 不加）—— 与 clarity 局部层次同一个生效强度
+    glow: float = 0.0
 
     def as_meta(self) -> dict:
         return {
@@ -136,6 +151,7 @@ class GradeStats:
             "warmth": round(self.warmth, 4),
             "contrast": round(self.contrast, 4),
             "pivot": round(self.pivot, 4),
+            "glow": round(self.glow, 4),
         }
 
 
@@ -219,6 +235,7 @@ def _clamp_output(stats: GradeStats) -> GradeStats:
         warmth=float(np.clip(stats.warmth, -0.10, 0.10)),
         contrast=float(np.clip(stats.contrast, 1.0, _CONTRAST_MAX)),
         pivot=float(np.clip(stats.pivot, 0.12, 0.70)),
+        glow=float(np.clip(stats.glow, 0.0, 1.0)),
     )
 
 
@@ -226,6 +243,7 @@ def analyze(
     img_u8: np.ndarray,
     style: str = DEFAULT_STYLE,
     strength: float = 1.0,
+    glow: float = 0.0,
 ) -> GradeStats:
     """看图推导调色参数。strength∈[0,1] 把「推导值」向「中性值」插值。
 
@@ -237,11 +255,11 @@ def analyze(
     「脸变胖 + 过曝」。曝光正确的图现在完全不动亮度。
     """
     cfg = STYLES.get(style) or STYLES[DEFAULT_STYLE]
-    return _analyze_small(_subsample(img_u8), style, strength)
+    return _analyze_small(_subsample(img_u8), style, strength, glow=glow)
 
 
 def _analyze_small(small_u8: np.ndarray, style: str = DEFAULT_STYLE,
-                   strength: float = 1.0) -> GradeStats:
+                   strength: float = 1.0, glow: float = 0.0) -> GradeStats:
     """已抽样的 u8 小图（~40 万像素）→ GradeStats。`analyze` 与 GPU 会话共用。"""
     cfg = STYLES.get(style) or STYLES[DEFAULT_STYLE]
     small = small_u8.astype(np.float32) / 255.0
@@ -309,6 +327,8 @@ def _analyze_small(small_u8: np.ndarray, style: str = DEFAULT_STYLE,
             contrast=toward(contrast, 1.0),
             # pivot 是位置不是幅度，不随力度插值：contrast=1 时它本来就不起作用。
             pivot=pivot,
+            # 高光点亮与 clarity 用同一个生效强度（0 = 不加，与旧版逐字节一致）。
+            glow=float(np.clip(glow, 0.0, 1.0)),
         )
     )
 
@@ -580,6 +600,15 @@ def eval_colors(stats: GradeStats, rgb: np.ndarray) -> np.ndarray:
         # 对比度会把高光推过 1.0，必须用肩部收口而不是硬裁剪。
         x = _shoulder(x) if stats.contrast > 1.0 else np.clip(x, 0.0, 1.0)
 
+    # 3.6) 「光晕」的高光点亮：按当前亮度的 smoothstep 权重把高光侧再推亮一档
+    #     （glow=0 整段不执行 → 旧行为逐字节不变）。只能逐色算，所以能进 LUT。
+    if stats.glow > 1e-3:
+        lum = _luma(x)
+        t_g = np.clip((lum - _GLOW_LO) / max(_GLOW_HI - _GLOW_LO, 1e-3), 0.0, 1.0)
+        hw = t_g * t_g * (3.0 - 2.0 * t_g)
+        gain = 1.0 + stats.glow * _GLOW_GAIN * hw
+        x = _shoulder(np.clip(x * gain[..., None], 0.0, 1.0))
+
     # 4) 色温（暖 = 抬红压蓝；冷反之），与亮度无关的轻微通道偏移
     if abs(stats.warmth) > 1e-4:
         w = stats.warmth
@@ -621,7 +650,7 @@ def build_lut(stats: GradeStats, size: int = 33) -> tuple[np.ndarray, int]:
 
 
 def grade(img_u8: np.ndarray, style: str = DEFAULT_STYLE, strength: float = 1.0,
-          lut_size: int = 33,
+          lut_size: int = 33, glow: float = 0.0,
           ) -> tuple[np.ndarray, GradeStats, tuple[np.ndarray, int]]:
     """一步到位：分析 → 建 LUT → 套用。返回 (成片, 统计, LUT)。
 
@@ -632,7 +661,7 @@ def grade(img_u8: np.ndarray, style: str = DEFAULT_STYLE, strength: float = 1.0,
     """
     from . import lutcube
 
-    stats = analyze(img_u8, style=style, strength=strength)
+    stats = analyze(img_u8, style=style, strength=strength, glow=glow)
     lut = build_lut(stats, size=lut_size)
     return lutcube.apply_cube(img_u8, lut, strength=1.0), stats, lut
 

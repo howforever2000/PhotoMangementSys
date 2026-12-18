@@ -560,7 +560,8 @@ struct StP {
   t_w: f32, brighten: f32, cheek_on: f32, pad2: f32,
   c_low: f32, l_safe: f32, l_full: f32, l_dark_safe: f32,
   l_dark_full: f32, w_gain: f32, w_shadow: f32, w_chroma_ratio: f32,
-  gamut_eps: f32, pad3: f32, pad4: f32, pad5: f32,
+  gamut_eps: f32, lift: f32, lift_gain: f32, l_lift_lo: f32,
+  l_lift_hi: f32, l_lift_knee: f32, l_lift_ceil: f32, pad3: f32,
 };
 @group(0) @binding(0) var<uniform> P: StP;
 @group(0) @binding(1) var<storage, read> t_src: array<u32>;
@@ -622,6 +623,17 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   } else if (P.brighten < -1e-3) {
     let w = clamp((L - P.l_dark_safe) / max(P.l_dark_full - P.l_dark_safe, 1.0), 0.0, 1.0);
     L2 = clamp(L + P.brighten * w, 0.0, 100.0);
+  }
+  if (P.lift > 1e-3) {
+    let t_l = clamp((L2 - P.l_lift_lo) / max(P.l_lift_hi - P.l_lift_lo, 1.0), 0.0, 1.0);
+    let wl = t_l * t_l * (3.0 - 2.0 * t_l);
+    let added = L2 + P.lift * P.lift_gain * wl;
+    let span_l = max(P.l_lift_ceil - P.l_lift_knee, 1.0);
+    if (added > P.l_lift_knee) {
+      L2 = clamp(P.l_lift_knee + span_l * (1.0 - exp(-(added - P.l_lift_knee) / span_l)), 0.0, 100.0);
+    } else {
+      L2 = clamp(added, 0.0, 100.0);
+    }
   }
   var sc = 1.0;
   if (!in_gamut(L2, a2, b2, P.gamut_eps)) {

@@ -53,6 +53,8 @@ def run(req, progress, cancel) -> dict:
         "hue_shift": _opt_float(opts, "hue_shift", _skin_defaults.hue_shift),
         "chroma": _opt_float(opts, "chroma", _skin_defaults.chroma),
         "brighten": _opt_float(opts, "brighten", _skin_defaults.brighten),
+        # 「提亮」（白色色阶，2026-12-20）：0~4 单向，缺省 0 = 不动肤色高段明度
+        "lift": _opt_float(opts, "lift", _skin_defaults.lift),
         "blush": _opt_float(opts, "blush", _skin_defaults.blush),
     }
     # 人脸打光（FEAT-210）：strength ≤ 0 = 关闭（默认关，只有用户拉了才生效）；

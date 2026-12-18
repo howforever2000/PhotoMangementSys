@@ -284,5 +284,77 @@ class TestSprocketHoles(unittest.TestCase):
         self.assertGreater(min(out.getpixel((cx, cy))), 200)
 
 
+class FrameFrostTest(unittest.TestCase):
+    """磨砂玻璃边框（2026-12-20）：原图铺满模糊作底 + 中间清晰原图。"""
+
+    def _preset(self):
+        hit = [p for p in fr.presets() if p["id"] == "frost"]
+        self.assertEqual(len(hit), 1, "缺磨砂玻璃预设 frost")
+        return hit[0]["doc"]
+
+    def test_preset_shape(self):
+        doc = self._preset()
+        photos = [e for e in doc["elements"] if e.get("type") == "photo"]
+        self.assertEqual(len(photos), 2)
+        bg = next(e for e in photos if (e.get("blur") or 0) > 0)
+        fg = next(e for e in photos if not (e.get("blur") or 0))
+        self.assertEqual(bg.get("fit"), "cover", "磨砂底必须铺满")
+        self.assertGreater(bg["blur"], 0.03)
+        self.assertLess(fg["w"], 1.0, "前景要内缩留出磨砂边框")
+        self.assertEqual([e for e in doc["elements"] if e.get("type") == "text"], [])
+
+    @staticmethod
+    def _checker(w: int, h: int, cell: int = 20) -> Image.Image:
+        import numpy as np
+
+        arr = np.zeros((h, w, 3), dtype=np.uint8)
+        yy, xx = np.mgrid[0:h, 0:w]
+        ck = (((yy // cell) + (xx // cell)) % 2).astype(np.uint8) * 255
+        arr[..., 0] = arr[..., 1] = arr[..., 2] = ck
+        return Image.fromarray(arr)
+
+    def _doc(self, blur: float, veil: float) -> dict:
+        return {
+            "ratio": "1:1",
+            "bg": "#000000",
+            "longEdge": 600,
+            "elements": [
+                {"type": "photo", "x": 0, "y": 0, "w": 1, "h": 1, "fit": "cover",
+                 "blur": blur, "veil": veil, "srcIndex": 0},
+                {"type": "photo", "x": 0.25, "y": 0.25, "w": 0.5, "h": 0.5,
+                 "fit": "cover", "srcIndex": 0},
+            ],
+        }
+
+    def test_blur_smooths_border_but_foreground_stays_sharp(self):
+        import numpy as np
+
+        img = self._checker(640, 640)
+        sharp = np.asarray(fr.render_on(img, self._doc(0.0, 0.0), {}), dtype=np.float32)
+        frosted = np.asarray(fr.render_on(img, self._doc(0.12, 0.0), {}), dtype=np.float32)
+        # 边框带（左上角未被前景覆盖的一小块）：磨砂后应该被抹平（与锐利底差异大）
+        b0 = sharp[10:60, 10:60]
+        b1 = frosted[10:60, 10:60]
+        self.assertGreater(float(np.abs(b1 - b0).mean()), 10.0,
+                           "磨砂底的边框区域应该有明显模糊差异")
+        self.assertLess(float(b1.std()), float(b0.std()) * 0.6,
+                        "磨砂后边框带的高频对比应明显下降")
+        # 前景中心：清晰原图，两个版式应一致（模糊不泄露到前景）
+        f0 = sharp[260:340, 260:340]
+        f1 = frosted[260:340, 260:340]
+        self.assertLess(float(np.abs(f1 - f0).max()), 2.0,
+                        "前景清晰图不该被磨砂模糊影响")
+
+    def test_veil_brightens_frosted_glass(self):
+        import numpy as np
+
+        img = self._checker(400, 400)
+        a = np.asarray(fr.render_on(img, self._doc(0.12, 0.0), {}), dtype=np.float32)
+        b = np.asarray(fr.render_on(img, self._doc(0.12, 0.30), {}), dtype=np.float32)
+        self.assertGreater(float(b[10:60, 10:60].mean()),
+                           float(a[10:60, 10:60].mean()) + 8.0,
+                           "泛白蒙层应该把磨砂底提亮")
+
+
 if __name__ == "__main__":
     unittest.main()
