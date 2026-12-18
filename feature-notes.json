@@ -3,6 +3,36 @@
   "description": "重点功能记录档案：记录功能的目的、实现方式和技术亮点，供项目发展与参考",
   "features": [
     {
+      "id": "FEAT-293",
+      "name": "工作台两栏改版：顶部步骤条 + 底部出片条 + 照片选择收底部（撤左栏），按参考效果图落地且适配现有后端接口",
+      "module": "src/views/AiWorkbench.vue（唯一改动文件）；复用 WorkbenchCompare/WorkbenchFilmstrip/WorkbenchGrid/WorkbenchSteps/WorkbenchTune/RecipePicker/JobStepsPanel/LocalModelHint/RailCollapseButton/RailStub",
+      "status": "done",
+      "purpose": "用户给了 LumaPerch 风格参考效果图（4 步骤条 + 中央对比大图 + 右栏预设/滑条 + 底部胶片条选照片），要求「照片还是放在底部选择、适配当前后端接口的前提下执行」。目标是把这套排版语言搬到本项目工作台，但不虚构后端没有的能力。",
+      "implementation": {
+        "R1顶部步骤条": "中栏头行改为四步状态条：选组合 / 调参数 / 看效果 / 出片。状态全部由现有 store 派生（engine / tuneSummary / chain / afterSrc / doneCount），不是向导——页面仍是自由工作区，这只是「流程在哪一段」的仪表读数 + 快捷跳转（①②滚到右栏对应卡、③回单张对比、④滚到出片条）。第一个未完成步自动标为「进行中」。",
+        "R2撤左栏": "左栏（工作集统计 / 导入 / 输出）整块移除：导入按钮移到胶片条行头（＋添加 / ⤓文件夹 / ⧉工坊素材 / 清空），统计并入行头，输出设置并入底部出片条。栅格三栏 → 两栏（1fr + 312 右栏），专注模式（F 键）只收右栏。",
+        "R3底部出片条": "原右栏常驻 CTA（.rail-action，BUG-2026-1122-008 的产物）与 ⑤导出卡合并成页面底部一条 .wb-exportbar：目录选择 + 自动入相册开关 + JPG·尺寸口径展示 + 当前方案 + 费用预估 + 取消/出片 CTA。格式与尺寸是后端固定口径（JPG 品质高 / local_upscale 决定放大），只展示不提供选择——适配现有接口，不虚构「保存为组合」「输出格式下拉」这类后端没有的设置项。",
+        "R4右栏收敛": "① 怎么出片 → 推荐组合（三路线 seg3 + 该路线的起点选择：RecipePicker / 意图与风格 chips / 从配方起步与光影景深）；② 对应方案细调 → 调整参数（配方=WorkbenchTune、组合=WorkbenchSteps+模型提示、AI=强度滑条在外 + 步数/上采样/反思折进原生 <details class=adv-fold>「高级选项」）。③样片 ④质检卡保留不动。",
+        "R5修复": "currentPlanLabel 的 chain 分支原来 return chainOpsLabel（ComputedRef 没 .value）——模板里自动解包显示正常，但步骤条 script 里拼 detail 就成了 [object Object]；改为 return chainOpsLabel.value（与 memory 里 FEAT-276 的 plan-label 踩坑同源）。"
+      },
+      "highlights": [
+        "零新接口：作业提交 ai.run、预览 useWorkbenchPreview、导入 scan_album_photos、目录 pickDirectory、取消 ai.cancel 全部原样；布局重排不碰数据流。",
+        "「保存为组合」按效果图有但后端无，明确不做；输出格式下拉同理——适配接口的边界写在出片条展示口径里。",
+        "照片选择按用户要求仍在底部：WorkbenchFilmstrip 原样保留，只加行头；拼图拖格（FEAT-276）不受影响。",
+        "真实渲染验收 28 项全过（Playwright + Tauri 桩）：结构 / 步骤条跳转 / 卡片归属 / AI 折叠默认收起 / 胶片条行头 / 出片条内容 / 网格视图切换 / 专注模式 / 窄窗无溢出 / 无 pageerror。"
+      ],
+      "tests": [
+        "node --test 前端 538/538 OK",
+        "vue-tsc --noEmit exit 0；vite build exit 0（3.2s）",
+        "node _verify_wb2.cjs（Playwright 探针，1420 dev server）28/28 ALL PASS"
+      ],
+      "related_files": [
+        "src/views/AiWorkbench.vue"
+      ],
+      "created_at": "2026-12-19T18:20:00+08:00",
+      "updated_at": "2026-12-19T18:20:00+08:00"
+    },
+    {
       "id": "FEAT-292",
       "name": "创意工坊左栏收敛：下线画质修复（只留超分）+ 光影与景深并入单步工具栏 + 搜索行合并",
       "module": "python/ai_studio/{op_catalog.json,workflows/__init__.py}、src/views/Workshop.vue、src/components/workshop/ToolIcon.vue、src/components/settings/{ModelManageSection.vue,ModelDownloadsSection.vue}、src/components/workshop/ai/AiSettingsDialog.vue、src/utils/{toolCatalog.ts,toolCatalog.test.ts,aiPresets.ts,modelOrigin.ts}",

@@ -37,7 +37,7 @@
  * 纯计算在 `utils/workbenchPlan.ts`、抽样在 `utils/samplePick.ts`、预览请求在
  * `composables/useWorkbenchPreview.ts`，对比框/胶片条/网格/微调各自一个组件。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -654,7 +654,7 @@ const currentPlanLabel = computed(() => {
     return r ? `配方 · ${r.label}` : "配方";
   }
   if (wb.engine === "ai") return "模型理解";
-  return chainOpsLabel;
+  return chainOpsLabel.value;
 });
 
 const estimateText = computed(() => {
@@ -802,7 +802,7 @@ function guardReady(): boolean {
     return false;
   }
   if (!wb.outputDir) {
-    notify.warning("还没有输出目录", "先选择结果要放在哪个文件夹（左侧「输出」）");
+    notify.warning("还没有输出目录", "先在底部「出片」条里选择结果要放在哪个文件夹");
     return false;
   }
   if (wb.engine === "chain" && !planRunnable(wb.chain)) {
@@ -1058,18 +1058,94 @@ async function ensureAlbum(): Promise<number> {
   return created.id;
 }
 
+/* ---------------- 顶部步骤条（本轮工作台改版） ---------------- */
+/**
+ * 四步不是向导 —— 页面仍是自由工作区 —— 而是「流程在哪一段」的状态摘要 + 快捷跳转。
+ * 状态全部由现有 store 派生（引擎 / 微调 / 效果图 / 完成数），不新增任何后端接口。
+ *
+ * 对应参考稿的 ①选组合 ②调参数 ③预览效果 ④导出设置；这里改用本项目语汇：
+ * 选组合 / 调参数 / 看效果 / 出片。第一个未完成的步高亮为「进行中」。
+ */
+const stepCard1 = ref<HTMLElement | null>(null);
+const stepCard2 = ref<HTMLElement | null>(null);
+const exportBar = ref<HTMLElement | null>(null);
+
+type StepState = "done" | "current" | "todo";
+interface WbStep {
+  key: "combo" | "tune" | "preview" | "export";
+  label: string;
+  state: StepState;
+  detail: string;
+}
+
+const wbSteps = computed<WbStep[]>(() => {
+  const tuneDone: StepState =
+    wb.engine === "ai"
+      ? wb.prompt.trim() || wb.styleId
+        ? "done"
+        : "todo"
+      : "done"; // 配方有基线参数即可出片；链条建链即至少一步
+  const tuneDetail =
+    wb.engine === "recipe"
+      ? tuneSummary.value || "配方级"
+      : wb.engine === "ai"
+        ? wb.prompt.trim()
+          ? "意图已写"
+          : "待写意图"
+        : `${wb.chain.filter((s) => s.enabled).length} 步`;
+  const hasEffect = Boolean(afterSrc.value) || wb.doneCount > 0;
+  const list: WbStep[] = [
+    { key: "combo", label: "选组合", state: "done", detail: currentPlanLabel.value },
+    { key: "tune", label: "调参数", state: tuneDone, detail: tuneDetail },
+    {
+      key: "preview",
+      label: "看效果",
+      state: hasEffect ? "done" : "todo",
+      detail: afterSrc.value ? (previewOn.value ? "即时预览" : "已出片") : "尚未出片",
+    },
+    {
+      key: "export",
+      label: "出片",
+      state: wb.doneCount ? "done" : busy.value || wb.samplePhase === "tuning" ? "current" : "todo",
+      detail: `${targetWord.value} ${targetCount.value} 张`,
+    },
+  ];
+  const firstTodo = list.find((x) => x.state === "todo");
+  if (firstTodo) firstTodo.state = "current";
+  return list;
+});
+
+/** 点击步骤：①/② 滚到右栏对应卡（收起时先展开），③回单张对比，④滚到底部出片条 */
+function goToStep(key: WbStep["key"]): void {
+  if (key === "preview") {
+    wb.setViewMode("loupe");
+    return;
+  }
+  if (key === "export") {
+    exportBar.value?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    return;
+  }
+  if (wb.rightHidden) wb.expandRail("right");
+  void nextTick(() => {
+    (key === "combo" ? stepCard1 : stepCard2).value?.scrollIntoView({
+      behavior: "smooth",
+      block: "start",
+    });
+  });
+}
+
 /* ---------------- 视图与选片 ---------------- */
 
 /**
- * 三栏栅格宽度（FEAT-180 / 本轮收窄）。
+ * 两栏栅格宽度（本轮改版：左栏撤除，照片选择收进底部胶片条、导入在胶片条行头、
+ * 输出设置进底部出片条 —— 对应参考稿的「无左栏，照片在底部选」）。
  *
  * 数值唯一真相点在 `utils/railLayout.ts` 的 `RAIL_WIDTHS`：视图只读常量，
  * 不要在模板或 CSS 里再写 200 / 312 这类数字（那正是宽度在三个文件里漂移的成因）。
- * 专注模式通过 getter `leftHidden/rightHidden` 参与判断 —— 视图不自己 OR。
+ * 专注模式通过 getter `rightHidden` 参与判断 —— 视图不自己 OR。
  */
 const layoutCols = computed(
   () =>
-    `${wb.leftHidden ? `${RAIL_WIDTHS.workbenchStub}px` : `${RAIL_WIDTHS.workbenchLeft}px`} ` +
     `minmax(0, 1fr) ` +
     `${wb.rightHidden ? `${RAIL_WIDTHS.workbenchStub}px` : `${RAIL_WIDTHS.workbenchRight}px`}`,
 );
@@ -1187,73 +1263,32 @@ const previewNote = computed(() => {
     </div>
 
     <div class="wb-layout" :style="{ gridTemplateColumns: layoutCols }">
-      <!-- ============ 左栏：工作集 / 导入 / 输出（可折叠） ============ -->
-      <aside class="wb-left" :class="{ collapsed: wb.leftHidden }">
-        <div v-if="!wb.leftHidden" class="rail-panel">
-          <div class="ws-head">
-            <span class="ws-num">{{ wb.total }}</span>
-            <span class="ws-unit">张 · 本次工作集</span>
-            <RailCollapseButton side="left" @collapse="wb.toggleRail('left')" />
-          </div>
-
-          <dl class="ws-stat">
-            <div><dt>已完成</dt><dd class="ok">{{ wb.doneCount }}</dd></div>
-            <div><dt>进行中</dt><dd>{{ wb.runningCount }}</dd></div>
-            <div><dt>失败</dt><dd :class="{ bad: wb.failedCount }">{{ wb.failedCount }}</dd></div>
-          </dl>
-
-          <div class="imp">
-            <button class="imp-btn primary" type="button" @click="addPhotos">＋ 添加照片</button>
-            <button class="imp-btn" type="button" @click="importFolder">⤓ 导入文件夹</button>
-            <button class="imp-btn" type="button" @click="loadFromWorkshop">⧉ 载入工坊素材</button>
-          </div>
-
-          <div class="sel-actions">
-            <button class="mini" type="button" @click="wb.selectAll()">全选</button>
-            <button class="mini" type="button" @click="wb.invertSelection()">反选</button>
-            <button class="mini danger" type="button" @click="removeSelected">删除所选</button>
-            <button class="mini" type="button" @click="wb.clearAll()">清空</button>
-          </div>
-
-          <div class="side-group">
-            <h3 class="side-h">输出</h3>
-            <div class="dir-row">
-              <span class="dir-label">目录</span>
-              <button class="dir-btn" type="button" title="选择输出目录" @click="pickOutputDir">
-                {{ wb.outputDir || "未选择" }}
-              </button>
-            </div>
-            <label class="row-check">
-              <input v-model="wb.autoImport" type="checkbox" />
-              出片后加入「创意工坊」
-            </label>
-            <p class="side-note">
-              产物写进上面这个目录，原图不动。勾选后相册「创意工坊」<b>直接指向它</b>。
-            </p>
-          </div>
-        </div>
-
-        <RailStub
-          v-else
-          side="left"
-          label="工作集"
-          :count="wb.total"
-          unit="张"
-          :title="`展开左栏（${wb.total} 张工作集）`"
-          @expand="wb.expandRail('left')"
-        />
-      </aside>
-
-      <!-- ============ 中栏：对比 / 网格 + 胶片条 ============ -->
+      <!-- ============ 中栏：步骤条 / 对比 / 网格 + 胶片条 + 出片条 ============ -->
       <section class="wb-main">
-        <div class="main-head">
-          <h2 class="main-title">工作集</h2>
-          <span class="main-counts">
-            <span>{{ wb.total }} 张</span>
-            <span v-if="wb.doneCount">· 已完成 {{ wb.doneCount }}</span>
-            <span v-if="wb.runningCount">· 进行中 {{ wb.runningCount }}</span>
-            <span v-if="wb.failedCount" class="bad">· 失败 {{ wb.failedCount }}</span>
-          </span>
+        <!--
+          顶部步骤条：四步状态摘要（选组合→调参数→看效果→出片）+ 中栏操作。
+          状态由 store 派生（见 script wbSteps），点击跳对应卡 / 单张 / 出片条；
+          中栏自身的选区与视图切换留在同一行右端，不另占一行。
+        -->
+        <div class="wb-stepper">
+          <template v-for="(st, i) in wbSteps" :key="st.key">
+            <span v-if="i" class="stp-link" aria-hidden="true"></span>
+            <button
+              class="stp"
+              :class="st.state"
+              type="button"
+              :title="
+                st.state === 'done'
+                  ? `${st.label}：${st.detail}（点击查看）`
+                  : `${st.label}：${st.detail}（点击前往）`
+              "
+              @click="goToStep(st.key)"
+            >
+              <b>{{ st.state === "done" ? "✓" : i + 1 }}</b>
+              <span class="stp-l">{{ st.label }}</span>
+              <span class="stp-d">{{ st.detail }}</span>
+            </button>
+          </template>
 
           <div class="main-actions">
             <div v-if="wb.total" class="seg2" role="group" aria-label="中栏视图">
@@ -1289,7 +1324,7 @@ const previewNote = computed(() => {
             <span v-if="wb.selectedCount" class="sel-n">{{ wb.selectedCount }} 张已选</span>
             <!--
               主 CTA 只在「有勾选」时出现在中栏（勾选 = 用户明确表态要处理哪几张）。
-              没勾选时右栏常驻条承担这个动作 —— 两处说的是同一件事，用同一个词。
+              没勾选时底部出片条承担这个动作 —— 两处说的是同一件事，用同一个词。
             -->
             <button
               v-if="wb.selectedCount"
@@ -1315,8 +1350,12 @@ const previewNote = computed(() => {
 
         <div v-if="!wb.total" class="empty-tray">
           <p class="empty-title">工作集还是空的</p>
-          <p class="dim">从左侧「添加照片 / 导入文件夹 / 载入工坊素材」放一批照片进来。</p>
-          <button class="empty-add" type="button" @click="addPhotos">＋ 添加照片</button>
+          <p class="dim">把照片放进来：单张、整个文件夹，或先去创意工坊挑好素材。</p>
+          <div class="empty-acts">
+            <button class="empty-add" type="button" @click="addPhotos">＋ 添加照片</button>
+            <button class="empty-add" type="button" @click="importFolder">⤓ 导入文件夹</button>
+            <button class="empty-add" type="button" @click="loadFromWorkshop">⧉ 载入工坊素材</button>
+          </div>
         </div>
 
         <template v-else>
@@ -1439,15 +1478,74 @@ const previewNote = computed(() => {
             @loupe="wb.setViewMode('loupe')"
           />
 
-          <WorkbenchFilmstrip
-            v-if="wb.viewMode !== 'grid'"
-            :items="thumbs"
-            :current-path="currentPath"
-            :picking="wb.samplePhase === 'picking'"
-            :draggable-cells="collageDropActive"
-            @pick="selectPhoto"
-            @toggle-select="wb.toggleSelect"
-          />
+          <!-- 照片选择收在底部（参考稿口径）：胶片条 + 行头（导入/全选/删除） -->
+          <div v-if="wb.viewMode !== 'grid'" class="film-zone">
+            <div class="film-head">
+              <span class="fh-t">照片选择</span>
+              <span class="fh-count">
+                {{ wb.total }} 张
+                <template v-if="wb.doneCount">· 完成 {{ wb.doneCount }}</template>
+                <template v-if="wb.runningCount">· 进行中 {{ wb.runningCount }}</template>
+                <template v-if="wb.failedCount">· <b class="bad">失败 {{ wb.failedCount }}</b></template>
+              </span>
+              <span class="fh-acts">
+                <button type="button" title="从文件挑选照片加入工作集" @click="addPhotos">＋ 添加</button>
+                <button type="button" title="导入一个文件夹里的全部图片（递归）" @click="importFolder">⤓ 文件夹</button>
+                <button type="button" title="把工坊素材托盘里的照片载入工作集" @click="loadFromWorkshop">⧉ 工坊素材</button>
+                <i class="fh-sep" aria-hidden="true"></i>
+                <button type="button" @click="wb.clearAll()">清空</button>
+              </span>
+            </div>
+            <WorkbenchFilmstrip
+              :items="thumbs"
+              :current-path="currentPath"
+              :picking="wb.samplePhase === 'picking'"
+              :draggable-cells="collageDropActive"
+              @pick="selectPhoto"
+              @toggle-select="wb.toggleSelect"
+            />
+          </div>
+
+          <!--
+            底部出片条（BUG-2026-1122-008 的接棒者）：主 CTA 与费用预估钉在页面底部，
+            不随右栏滚动；输出设置也从原左栏「输出」区并入这里 —— 出片前必须同屏
+            看到「写到哪、处理哪几张、大概花多少钱」。格式/尺寸是后端固定口径，
+            只作展示不作选择（适配现有接口，不虚构后端没有的设置项）。
+          -->
+          <div ref="exportBar" class="wb-exportbar">
+            <button
+              class="dir-btn"
+              type="button"
+              :title="wb.outputDir || '选择输出目录'"
+              @click="pickOutputDir"
+            >
+              📁 {{ wb.outputDir || "选择输出目录" }}
+            </button>
+            <label class="row-check" title="产物目录会建为相册「创意工坊」并自动扫入">
+              <input v-model="wb.autoImport" type="checkbox" />
+              自动入相册
+            </label>
+            <span
+              class="xb-spec"
+              :title="`格式 JPG · 品质高；尺寸${chainPlan(wb.chain).steps.some((s) => s.op === 'local_upscale') ? '按倍数放大' : '保持原图'}`"
+            >
+              JPG{{ chainPlan(wb.chain).steps.some((s) => s.op === "local_upscale") ? " · 放大" : " · 原尺寸" }}
+            </span>
+            <span class="xb-plan" :title="`当前方案：${currentPlanLabel}`">{{ currentPlanLabel }}</span>
+            <span class="xb-cost" :title="estimateText">{{ estimateText }}</span>
+            <span class="xb-cta">
+              <button v-if="busy" class="cancel-inline" type="button" @click="onCancel">取消</button>
+              <button
+                class="apply-inline"
+                type="button"
+                :disabled="busy || !wb.total"
+                :title="estimateText"
+                @click="applyBatch"
+              >
+                {{ busy ? "处理中…" : `▶ 出片 · ${targetWord} ${targetCount} 张` }}
+              </button>
+            </span>
+          </div>
         </template>
       </section>
 
@@ -1460,9 +1558,12 @@ const previewNote = computed(() => {
           </div>
 
           <div class="rail-scroll">
-            <!-- 1 怎么出片 -->
-            <section class="wb-card">
-              <div class="card-h"><span class="num">1</span><h3>怎么出片</h3></div>
+            <!-- 1 推荐组合：三条路线 + 该路线的「起点选择」（配方 / 风格意图 / 起步链） -->
+            <section ref="stepCard1" class="wb-card">
+              <div class="card-h">
+                <span class="num">1</span><h3>推荐组合</h3>
+                <span class="card-extra">{{ currentPlanLabel }}</span>
+              </div>
               <div class="seg3">
                 <button
                   v-for="m in (['recipe', 'ai', 'chain'] as WbEngine[])"
@@ -1476,59 +1577,9 @@ const previewNote = computed(() => {
                 </button>
               </div>
               <p class="side-note">{{ modeNotes[wb.engine] }}</p>
-              <!--
-                隐私提示（BUG-2026-1122-010）：「模型理解」这条路线会把照片发到
-                云端模型。费用栏写了「按调用计费」，但**没说照片会离开本机** ——
-                对在意隐私的用户，这比多少钱更该先说。
-                「创意组合」也可能含云端步，所以两条路线都要说清。
-              -->
-              <p
-                v-if="wb.engine === 'ai'"
-                class="side-note side-note-warn"
-                title="这条路线会用云端模型处理照片：照片会发到你配置的模型服务"
-              >
-                ⚠ 这条路线会用云端模型：<b>所选照片会发到你配置的模型服务</b>。
-              </p>
-              <p
-                v-else-if="wb.engine === 'chain' && chainHasCloud(wb.chain)"
-                class="side-note side-note-warn"
-                title="这条链里含云端步骤：相关照片会发到你配置的模型服务"
-              >
-                ⚠ 这条链含云端步骤：<b>相关照片会发到你配置的模型服务</b>。
-              </p>
-            </section>
-
-            <!-- 2 对应方案的细调面板 -->
-            <section class="wb-card">
-              <div class="card-h">
-                <span class="num">2</span>
-                <h3>{{ wb.engine === "chain" ? "步骤 · 按顺序执行" : wb.engine === "ai" ? "修图意图" : "配方" }}</h3>
-                <span class="card-extra">
-                  {{
-                    wb.engine === "chain"
-                      ? `${wb.chain.filter((s) => s.enabled).length} 步 · ${chainHasCloud(wb.chain) ? "含云端步" : "全本机免费"}`
-                      : wb.engine === "ai"
-                        ? "按模型计费"
-                        : tuneSummary || "配方级"
-                  }}
-                </span>
-              </div>
 
               <template v-if="wb.engine === 'recipe'">
                 <RecipePicker v-model="wb.recipeId" :disabled="busy" />
-                <WorkbenchTune
-                  v-model:open="tuneOpen"
-                  :steps="wb.tuneSteps"
-                  :base="wb.tuneBase"
-                  :off="wb.tuneOff"
-                  :changed-count="wb.tuneChangedCount"
-                  :skipped-count="wb.tuneSkippedCount"
-                  :disabled="busy"
-                  @param="wb.setTuneParam"
-                  @off="wb.setTuneOff"
-                  @reset-step="wb.resetTuneStep"
-                  @reset-all="wb.resetTune"
-                />
               </template>
 
               <template v-else-if="wb.engine === 'ai'">
@@ -1558,55 +1609,6 @@ const previewNote = computed(() => {
                 <p v-if="wb.styleId" class="side-note">
                   已把「{{ modelStyleLabel(wb.styleId) }}」的描述接在下面这段文字后面（可直接改）。
                   它描述影调与光线，不改构图与物体形状。
-                </p>
-                <div class="field">
-                  <div class="field-head"><span>强度</span><span class="field-val">{{ wb.strength }}%</span></div>
-                  <input v-model.number="wb.strength" class="strength" type="range" min="0" max="100" />
-                </div>
-
-                <!-- 文生图采样步数（FEAT-197）：不可设置时默认 1，默认档不写进请求体 -->
-                <div class="field">
-                  <div class="field-head"><span>步数</span><span class="field-val">{{ wb.renderSteps }}</span></div>
-                  <input
-                    v-model.number="wb.renderSteps"
-                    class="strength"
-                    type="range"
-                    min="1"
-                    max="30"
-                    step="1"
-                    :disabled="busy"
-                  />
-                  <p class="side-note">文生图的采样步数，越大越细但越慢越贵；默认 1。</p>
-                </div>
-
-                <label class="row-check">
-                  <input v-model="wb.upsample" type="checkbox" :disabled="busy" />
-                  上采样（出图后再放大）
-                </label>
-                <div v-if="wb.upsample" class="seg">
-                  <button
-                    v-for="s in [2, 4]"
-                    :key="s"
-                    type="button"
-                    class="seg-btn"
-                    :class="{ on: wb.upsampleScale === s }"
-                    :disabled="busy"
-                    @click="wb.upsampleScale = s"
-                  >
-                    {{ s }}×
-                  </button>
-                </div>
-                <p v-if="wb.upsample" class="side-note">
-                  默认 2×；4× 用 2× 跑两遍，细节比一次写 4× 更实，但费用也是两倍。
-                </p>
-
-                <label class="row-check" style="margin-top: 8px">
-                  <input v-model="wb.reflect" type="checkbox" :disabled="busy" />
-                  反思复核（出图后自检一轮）
-                </label>
-                <p class="side-note">
-                  这条路线只用云端模型：原图 → 短边 1080 → 语言模型规划 → 文生图执行 → 1K 出图。
-                  想用本机免费组件请切「创意组合」。
                 </p>
               </template>
 
@@ -1638,6 +1640,122 @@ const previewNote = computed(() => {
                 <p v-else-if="depthPreviewFailed" class="side-note side-note-warn" role="alert">
                   {{ preview.error.value || "未能生成光影效果，请检查下方「本地模型管理」中的深度模型。" }}
                 </p>
+              </template>
+
+              <!--
+                隐私提示（BUG-2026-1122-010）：「模型理解」这条路线会把照片发到
+                云端模型。费用栏写了「按调用计费」，但**没说照片会离开本机** ——
+                对在意隐私的用户，这比多少钱更该先说。
+                「创意组合」也可能含云端步，所以两条路线都要说清。
+              -->
+              <p
+                v-if="wb.engine === 'ai'"
+                class="side-note side-note-warn"
+                title="这条路线会用云端模型处理照片：照片会发到你配置的模型服务"
+              >
+                ⚠ 这条路线会用云端模型：<b>所选照片会发到你配置的模型服务</b>。
+              </p>
+              <p
+                v-else-if="wb.engine === 'chain' && chainHasCloud(wb.chain)"
+                class="side-note side-note-warn"
+                title="这条链里含云端步骤：相关照片会发到你配置的模型服务"
+              >
+                ⚠ 这条链含云端步骤：<b>相关照片会发到你配置的模型服务</b>。
+              </p>
+            </section>
+
+            <!-- 2 调整参数：路线定了之后的细调（配方=单步微调；组合=步骤链；AI=强度+高级选项） -->
+            <section ref="stepCard2" class="wb-card">
+              <div class="card-h">
+                <span class="num">2</span>
+                <h3>调整参数</h3>
+                <span class="card-extra">
+                  {{
+                    wb.engine === "chain"
+                      ? `${wb.chain.filter((s) => s.enabled).length} 步 · ${chainHasCloud(wb.chain) ? "含云端步" : "全本机免费"}`
+                      : wb.engine === "ai"
+                        ? "按模型计费"
+                        : tuneSummary || "配方级"
+                  }}
+                </span>
+              </div>
+
+              <template v-if="wb.engine === 'recipe'">
+                <WorkbenchTune
+                  v-model:open="tuneOpen"
+                  :steps="wb.tuneSteps"
+                  :base="wb.tuneBase"
+                  :off="wb.tuneOff"
+                  :changed-count="wb.tuneChangedCount"
+                  :skipped-count="wb.tuneSkippedCount"
+                  :disabled="busy"
+                  @param="wb.setTuneParam"
+                  @off="wb.setTuneOff"
+                  @reset-step="wb.resetTuneStep"
+                  @reset-all="wb.resetTune"
+                />
+              </template>
+
+              <template v-else-if="wb.engine === 'ai'">
+                <div class="field">
+                  <div class="field-head"><span>强度</span><span class="field-val">{{ wb.strength }}%</span></div>
+                  <input v-model.number="wb.strength" class="strength" type="range" min="0" max="100" />
+                </div>
+
+                <!-- 高级选项：低频参数折叠（参考稿的「高级选项」行）。
+                     步数/上采样/反思都影响费用与时延，默认收起不扰主路径。 -->
+                <details class="adv-fold">
+                  <summary>高级选项（步数 · 上采样 · 反思复核）</summary>
+                  <div class="adv-body">
+                    <!-- 文生图采样步数（FEAT-197）：不可设置时默认 1，默认档不写进请求体 -->
+                    <div class="field">
+                      <div class="field-head"><span>步数</span><span class="field-val">{{ wb.renderSteps }}</span></div>
+                      <input
+                        v-model.number="wb.renderSteps"
+                        class="strength"
+                        type="range"
+                        min="1"
+                        max="30"
+                        step="1"
+                        :disabled="busy"
+                      />
+                      <p class="side-note">文生图的采样步数，越大越细但越慢越贵；默认 1。</p>
+                    </div>
+
+                    <label class="row-check">
+                      <input v-model="wb.upsample" type="checkbox" :disabled="busy" />
+                      上采样（出图后再放大）
+                    </label>
+                    <div v-if="wb.upsample" class="seg">
+                      <button
+                        v-for="s in [2, 4]"
+                        :key="s"
+                        type="button"
+                        class="seg-btn"
+                        :class="{ on: wb.upsampleScale === s }"
+                        :disabled="busy"
+                        @click="wb.upsampleScale = s"
+                      >
+                        {{ s }}×
+                      </button>
+                    </div>
+                    <p v-if="wb.upsample" class="side-note">
+                      默认 2×；4× 用 2× 跑两遍，细节比一次写 4× 更实，但费用也是两倍。
+                    </p>
+
+                    <label class="row-check" style="margin-top: 8px">
+                      <input v-model="wb.reflect" type="checkbox" :disabled="busy" />
+                      反思复核（出图后自检一轮）
+                    </label>
+                    <p class="side-note">
+                      这条路线只用云端模型：原图 → 短边 1080 → 语言模型规划 → 文生图执行 → 1K 出图。
+                      想用本机免费组件请切「创意组合」。
+                    </p>
+                  </div>
+                </details>
+              </template>
+
+              <template v-else>
                 <WorkbenchSteps
                   :steps="wb.chain"
                   :disabled="busy"
@@ -1763,30 +1881,6 @@ const previewNote = computed(() => {
               </template>
             </section>
 
-            <!-- 5 导出 -->
-            <section class="wb-card">
-              <div class="card-h"><span class="num">5</span><h3>导出</h3></div>
-              <dl class="spec">
-                <div><dt>格式</dt><dd>JPG · 品质高</dd></div>
-                <div><dt>尺寸</dt><dd>{{ chainPlan(wb.chain).steps.some((s) => s.op === "local_upscale") ? "按倍数放大" : "保持原图" }}</dd></div>
-                <div><dt>加入相册</dt><dd>{{ wb.autoImport ? "「创意工坊」" : "关闭" }}</dd></div>
-                <div><dt>当前方案</dt><dd>{{ currentPlanLabel }}</dd></div>
-              </dl>
-              <button v-if="busy" class="cancel" type="button" @click="onCancel">取消</button>
-            </section>
-          </div>
-
-          <!--
-            常驻操作条（BUG-2026-1122-008）：主 CTA 从 ⑤ 导出卡里挪出来，钉在右栏底部。
-            原来它排在第 5 张卡的末尾 —— 右栏要滚到底才看得见那个按钮，
-            而"点了会花钱"的动作恰恰最不该需要滚动才能找到。
-            费用预估与张数也一起放进来：出片前必须同屏看到"多少张、大概多少钱"。
-          -->
-          <div class="rail-action">
-            <div class="cost">{{ estimateText }}</div>
-            <button class="apply" type="button" :disabled="busy || !wb.total" @click="applyBatch">
-              {{ busy ? "处理中…" : `出片 · ${targetWord} ${targetCount} 张` }}
-            </button>
           </div>
         </template>
 
@@ -1937,29 +2031,15 @@ const previewNote = computed(() => {
 }
 
 /* ---------- 侧栏通用（折叠 = 一条窄轨，整条可点展开） ---------- */
-.wb-left,
 .wb-right {
   min-width: 0;
   min-height: 0;
-}
-.wb-left {
-  overflow-y: auto;
-  scrollbar-width: thin;
-}
-/* 左栏整块是一个组件面板：底色与其他卡片一致，内容不再直接压在壁纸上
-   （填充/描边/材质已由上方 .rail-panel 共享规则统一下发，这里只留排版） */
-.rail-panel {
-  padding: 10px 10px 12px;
-  border-radius: var(--r-ui);
-}
-.wb-right {
   display: flex;
   flex-direction: column;
 }
 /* 收起态：整栏是「一条窄轨」，轨道本身（RailStub）负责撑满高度。
-   两者都必须是 flex 容器 —— RailStub 用 flex:1 拿到剩余高度；
+   必须是 flex 容器 —— RailStub 用 flex:1 拿到剩余高度；
    写 height:100% 会因为父高来自 grid 分配而退化成 min-height。 */
-.wb-left.collapsed,
 .wb-right.collapsed {
   display: flex;
   flex-direction: column;
@@ -1967,118 +2047,94 @@ const previewNote = computed(() => {
   padding-top: 0;
 }
 
-/* ---------- 左栏 ---------- */
-.ws-head {
+/* ---------- 顶部步骤条（本轮改版） ----------
+   四步状态摘要：完成 ✓ 金色、进行中实心金圆、待办灰。点击跳对应卡/视图/出片条。
+   不是向导 —— 页面仍是自由工作区，这只是「流程在哪一段」的仪表读数。 */
+.wb-stepper {
+  flex: none;
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-bottom: 10px;
-}
-.ws-num {
-  font-size: var(--fs-display);
-  font-weight: 700;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-}
-.ws-unit {
-  font-size: var(--fs-meta);
-  color: var(--fg-2);
-}
-.ws-stat {
-  display: flex;
-  gap: 14px;
-  margin: 0 0 12px;
-  padding: 9px 0;
-  border-top: 1px solid var(--c-rule);
-  border-bottom: 1px solid var(--c-rule);
-}
-.ws-stat > div {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.ws-stat dt {
-  font-size: var(--fs-meta);
-  color: var(--fg-2);
-}
-.ws-stat dd {
-  margin: 0;
-  font-size: var(--fs-body);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.ws-stat dd.ok {
-  color: var(--c-ok, #6cd48a);
-}
-.ws-stat dd.bad {
-  color: var(--c-danger, #e2706d);
-}
-
-.imp {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-.imp-btn {
-  height: 34px;
-  padding: 0 12px;
-  border-radius: var(--r-ui);
-  border: 1px solid var(--c-rule);
-  background: none;
-  color: var(--fg-2);
-  font-size: var(--fs-body);
-  text-align: left;
-  cursor: pointer;
-  transition: color var(--dur-2) var(--ease-out), border-color var(--dur-2) var(--ease-out);
-}
-.imp-btn:hover {
-  color: var(--fg);
-  border-color: color-mix(in srgb, var(--c-accent) 45%, transparent);
-}
-.imp-btn.primary {
-  color: var(--c-accent);
-  border-color: color-mix(in srgb, var(--c-accent) 40%, transparent);
-}
-
-.sel-actions {
-  display: flex;
   flex-wrap: wrap;
-  gap: 5px;
-  padding: 11px 0 0;
-  border-top: 1px solid var(--c-rule);
+  gap: 6px;
+  margin-bottom: 8px;
 }
-.mini {
-  height: 24px;
-  padding: 0 6px;
-  border-radius: 5px;
-  border: 1px solid var(--c-rule);
+.stp {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 10px 0 6px;
+  border: none;
+  border-radius: var(--r-pill);
   background: none;
-  color: var(--fg-2);
+  color: var(--fg-3, var(--fg-2));
+  font: inherit;
   font-size: var(--fs-meta);
   cursor: pointer;
+  transition: color var(--dur-2) var(--ease-out), background var(--dur-2) var(--ease-out);
 }
-.mini:hover {
+.stp:hover {
   color: var(--fg);
-  border-color: color-mix(in srgb, var(--c-accent) 45%, transparent);
+  background: var(--hover, rgba(127, 127, 127, 0.14));
 }
-.mini.danger:hover {
-  color: var(--c-danger);
-}
-
-.side-group {
-  margin-top: 14px;
-  border-top: 1px solid var(--c-rule);
-  padding-top: 12px;
-}
-.side-h {
-  margin: 0 0 8px;
-  font-size: var(--fs-label);
-  letter-spacing: 0.15em;
-  text-transform: uppercase;
+.stp b {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 10.5px;
   font-weight: 600;
+  background: var(--hover, rgba(127, 127, 127, 0.18));
   color: var(--fg-2);
 }
+.stp.done {
+  color: var(--fg-2);
+}
+.stp.done b {
+  color: var(--c-accent);
+  background: color-mix(in srgb, var(--c-accent) 18%, transparent);
+}
+.stp.current {
+  color: var(--fg);
+  font-weight: 600;
+  background: color-mix(in srgb, var(--c-accent) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-accent) 40%, transparent);
+}
+.stp.current b {
+  background: var(--c-accent);
+  color: #1a1608;
+}
+.stp-l {
+  flex: none;
+}
+.stp-d {
+  font-size: 10.5px;
+  color: var(--fg-3, var(--fg-2));
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stp.current .stp-d {
+  color: var(--fg-2);
+}
+/* 步与步之间的连线：短横线，不抢步骤本身的戏 */
+.stp-link {
+  flex: none;
+  width: 14px;
+  height: 1px;
+  background: var(--c-rule);
+}
+.main-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .side-note {
   margin: 8px 0 0;
   font-size: var(--fs-meta);
@@ -2097,35 +2153,6 @@ const previewNote = computed(() => {
 .side-note-warn b {
   color: var(--c-danger);
   font-weight: 600;
-}
-.dir-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.dir-label {
-  font-size: var(--fs-meta);
-  color: var(--fg-2);
-  flex: 0 0 auto;
-}
-.dir-btn {
-  flex: 1;
-  min-width: 0;
-  height: 26px;
-  padding: 0 8px;
-  border-radius: 6px;
-  border: 1px dashed var(--c-rule);
-  background: none;
-  color: var(--fg-2);
-  font-size: var(--fs-meta);
-  text-align: left;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.dir-btn:hover {
-  color: var(--c-accent);
 }
 .row-check {
   display: inline-flex;
@@ -2148,27 +2175,6 @@ const previewNote = computed(() => {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-}
-.main-head {
-  flex: none;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 10px;
-  margin-bottom: 8px;
-}
-.main-title {
-  margin: 0;
-  font-size: var(--fs-head);
-  font-weight: var(--fw-strong);
-}
-.main-counts {
-  font-size: var(--fs-meta);
-  color: var(--fg-2);
-  white-space: nowrap;
-}
-.main-counts .bad {
-  color: var(--c-danger);
 }
 .main-actions {
   margin-left: auto;
@@ -2402,6 +2408,13 @@ const previewNote = computed(() => {
   opacity: 0.8;
   font-size: var(--fs-meta);
 }
+.empty-acts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+}
 .empty-add {
   margin-top: 10px;
   height: 30px;
@@ -2412,6 +2425,97 @@ const previewNote = computed(() => {
   color: var(--c-accent);
   font-size: var(--fs-body);
   cursor: pointer;
+}
+
+/* ---------- 胶片条区（照片选择收在底部） ----------
+   行头：标题 + 工作集统计 + 导入/清空小钮；胶片条本体仍是 WorkbenchFilmstrip。 */
+.film-zone {
+  flex: none;
+  margin-top: 6px;
+}
+.film-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 0 6px;
+}
+.fh-t {
+  flex: none;
+  font-size: 10.5px;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  font-weight: 600;
+  color: var(--fg-2);
+}
+.fh-count {
+  font-size: var(--fs-meta);
+  color: var(--fg-3, var(--fg-2));
+  white-space: nowrap;
+}
+.fh-count .bad {
+  color: var(--c-danger);
+  font-weight: 600;
+}
+.fh-acts {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.fh-acts button {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--c-rule);
+  background: none;
+  color: var(--fg-2);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.fh-acts button:hover {
+  color: var(--fg);
+  border-color: color-mix(in srgb, var(--c-accent) 45%, transparent);
+}
+.fh-sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 3px;
+  background: var(--c-rule);
+}
+
+/* 高级选项折叠（模型理解路线的低频参数）：原生 details，样式跟卡内语汇 */
+.adv-fold {
+  margin-top: 10px;
+}
+.adv-fold summary {
+  cursor: pointer;
+  font-size: var(--fs-meta);
+  color: var(--fg-3, var(--fg-2));
+  user-select: none;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.adv-fold summary::-webkit-details-marker {
+  display: none;
+}
+.adv-fold summary::before {
+  content: "›";
+  flex: none;
+  transition: transform var(--dur-2) var(--ease-out);
+}
+.adv-fold[open] summary::before {
+  transform: rotate(90deg);
+}
+.adv-fold summary:hover {
+  color: var(--fg);
+}
+.adv-body {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--c-rule);
 }
 
 /* ---------- 右栏 ---------- */
@@ -2454,9 +2558,7 @@ const previewNote = computed(() => {
    下发令牌：液态自动带 blur(16px) + 壁厚 inset 阴影 + 湿边高光层 + 1px 棱环
    （高光/棱环由 main.css 的 body.mat-liquid .wb-card 系列规则补齐），
    普通（plain）自动回落实心、关模糊。--wb-surface 只作令牌缺失时的兜底。 */
-.wb-card,
-.rail-panel,
-.rail-action {
+.wb-card {
   position: relative;
   border: 1px solid var(--glass-border, var(--c-rule));
   background-color: var(--glass-bg, var(--wb-surface));
@@ -2467,9 +2569,7 @@ const previewNote = computed(() => {
   box-shadow: var(--shadow-1);
 }
 /* 普通材质：与 body.mat-plain .glass-surface 同一口径 —— 关掉模糊与明度位移 */
-body.mat-plain .wb-card,
-body.mat-plain .rail-panel,
-body.mat-plain .rail-action {
+body.mat-plain .wb-card {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
@@ -2856,50 +2956,98 @@ body.mat-plain .rail-action {
   line-height: 1.6;
 }
 
-.spec {
-  margin: 0;
-}
-.spec div {
+/* ---------- 底部出片条 ----------
+   主 CTA + 费用预估 + 输出设置钉在页面底部，不随右栏滚动；
+   材质与右栏卡片同源（下方共享规则统一给面）。
+   格式/尺寸是后端固定口径，只作展示不作选择（不虚构后端没有的设置项）。 */
+.wb-exportbar {
+  position: relative;
+  flex: none;
   display: flex;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 3px 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--glass-border, var(--c-rule));
+  border-radius: var(--r-ui);
+  background-color: var(--glass-bg, var(--wb-surface));
+  -webkit-backdrop-filter: blur(var(--glass-blur, 0px)) saturate(var(--glass-saturate, 1))
+    brightness(var(--glass-brightness, 1)) contrast(var(--glass-contrast, 1));
+  backdrop-filter: blur(var(--glass-blur, 0px)) saturate(var(--glass-saturate, 1))
+    brightness(var(--glass-brightness, 1)) contrast(var(--glass-contrast, 1));
+  box-shadow: var(--shadow-1);
+}
+body.mat-plain .wb-exportbar {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.wb-exportbar .dir-btn {
+  flex: 0 1 300px;
+  min-width: 140px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--r-ui);
+  border: 1px dashed var(--c-rule);
+  background: none;
+  color: var(--fg-2);
+  font-size: var(--fs-meta);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.wb-exportbar .dir-btn:hover {
+  color: var(--c-accent);
+  border-color: color-mix(in srgb, var(--c-accent) 45%, transparent);
+}
+.wb-exportbar .row-check {
+  margin-top: 0;
+  font-size: var(--fs-meta);
+  color: var(--fg-2);
+  white-space: nowrap;
+}
+.wb-exportbar .row-check:hover {
+  color: var(--fg);
+}
+.xb-spec {
+  flex: none;
+  padding: 3px 9px;
+  border-radius: var(--r-ui);
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
+  font-size: var(--fs-meta);
+  color: var(--fg-2);
+  white-space: nowrap;
+}
+.xb-plan {
+  flex: none;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--fs-meta);
   color: var(--fg-2);
 }
-.spec dd {
-  margin: 0;
-  color: var(--fg);
+.xb-cost {
+  flex: 1;
+  min-width: 120px;
+  font-size: var(--fs-meta);
+  color: var(--fg-3, var(--fg-2));
   text-align: right;
-  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.cost {
-  margin-top: 8px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--fg) 6%, transparent);
-  font-size: var(--fs-meta);
-  color: var(--fg-2);
-  line-height: 1.5;
-}
-
-/* 常驻操作条：钉在右栏底部，不随内容滚动（材质由共享规则统一下发） */
-.rail-action {
+.xb-cta {
   flex: none;
-  margin-top: 10px;
-  padding: 10px 12px 12px;
-  border-radius: var(--r-ui);
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
-.rail-action .cost {
-  margin-top: 0;
-}
-.apply {
-  width: 100%;
+.apply-inline {
   height: 34px;
-  margin-top: 9px;
+  padding: 0 18px;
   border: none;
   border-radius: var(--r-ui);
   background: var(--c-accent);
@@ -2908,14 +3056,13 @@ body.mat-plain .rail-action {
   font-weight: 650;
   cursor: pointer;
 }
-.apply:disabled {
+.apply-inline:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
-.cancel {
-  width: 100%;
-  height: 30px;
-  margin-top: 8px;
+.cancel-inline {
+  height: 34px;
+  padding: 0 14px;
   border: 1px solid var(--c-danger);
   border-radius: var(--r-ui);
   background: none;
@@ -2924,7 +3071,7 @@ body.mat-plain .rail-action {
   cursor: pointer;
 }
 
-/* ---------- 窄窗：回退为整页滚动，三栏折成一栏 ---------- */
+/* ---------- 窄窗：回退为整页滚动，右栏折到下方 ---------- */
 @media (max-width: 1180px) {
   .wb-page {
     height: auto;
@@ -2935,12 +3082,11 @@ body.mat-plain .rail-action {
     display: block;
     padding: 12px var(--sp-5) 96px;
   }
-  .wb-left,
   .wb-right {
     position: static;
     max-height: none;
     overflow: visible;
-    margin-bottom: 14px;
+    margin-top: 14px;
   }
   .wb-right {
     display: block;
@@ -2961,7 +3107,6 @@ body.mat-plain .rail-action {
   }
   /* 窄窗没有「剩余高度」可分：收起态改回一条横排小条（竖排标签在横条里读不出来） */
   .rail-mini,
-  .wb-left.collapsed,
   .wb-right.collapsed {
     flex-direction: row;
     align-items: center;
@@ -2969,7 +3114,6 @@ body.mat-plain .rail-action {
     gap: 8px;
     padding: 4px 0;
   }
-  .wb-left.collapsed :deep(.rail-stub),
   .wb-right.collapsed :deep(.rail-stub) {
     flex: none;
     flex-direction: row;
@@ -2978,10 +3122,13 @@ body.mat-plain .rail-action {
     padding: 0 12px;
     gap: 7px;
   }
-  .wb-left.collapsed :deep(.stub-label),
   .wb-right.collapsed :deep(.stub-label) {
     writing-mode: horizontal-tb;
     letter-spacing: 0.08em;
+  }
+  /* 窄窗下步骤条的详情摘要不再挤在同行（保留步号与步名） */
+  .stp-d {
+    display: none;
   }
   .crumb-hint {
     display: none;
