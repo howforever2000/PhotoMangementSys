@@ -3,7 +3,7 @@
 ## 上手
 
 1. 在「创意工坊 → 影调与滤镜」打开「场景重打光」或「景深虚化」，加入 JPEG。首次使用要先下载 **Depth Anything V2 Small 深度估计**：统一在创意工坊的公共模型下载页「⚙ 模型设置 → 本地增强模型」里下载（工作台右侧「本地模型管理」展开后就是同一份列表，缺模型时会自动展开）。两个工具共用该文件，无需配置云端密钥。
-2. 试打侧光时先设方位 90°、仰角 30°、强度 0.8、色温 5500 K。切换到 270° 比较左右受光面，原有明暗很强时试用「减弱原光」。强度为 0 时整步旁路。
+2. 试打侧光时先设方位 90°、仰角 30°、强度 0.8、色温 5500 K。切换到 270° 比较左右受光面，原有明暗很强时试用「减弱原光」。强度为 0 时整步旁路。展开这一步会看到 **3D 太阳光工作台**：太阳球绕当前照片的 2.5D 深度曲面转，拖太阳就是改方位/仰角（可绕到主体背后打逆光），拖空白转视角，双击复位；下面的滑杆与 7 个布光预设是同一组参数的另一条路，三者任选。
 3. 试人像虚化时先用 f/2.8 和圆形，调「相对对焦距离」直到主体最清晰，再调光圈和强度。0% 指向图中最近处，100% 指向最远处。不同照片的 30% 可能对应不同实际距离。想观察光斑差异，可选焦外有点光源的照片切换到六边形。
 4. 两步可以独立用，也可以在创意组合中先重打光再虚化。预览长边上限为 1024 像素，即使选了原图预览也适用。单独使用这两步时，正式出片按原始像素尺寸另存 JPEG 副本。组合其他改变画布的工具时，输出尺寸由组合决定。
 
@@ -98,6 +98,7 @@ python python/bench/bench_depth_preview.py covers/cover.jpg --runs 20
 ## 代码入口
 
 - [工具目录和参数](../python/ai_studio/op_catalog.json)、[工作台预览与计时](../src/views/AiWorkbench.vue)、[预览调度](../src/composables/useWorkbenchPreview.ts)
+- [3D 太阳光工作台](../src/components/workshop/ai/RelightStage.vue)、[打光台几何/投影约定](../src/utils/relightStage.ts)
 - [Rust 模型下载与校验](../src-tauri/src/model_dl.rs)、[Tauri 调用](../src-tauri/src/ai_studio.rs)
 - [Python 预览](../python/ai_studio/preview.py)、[深度估计与缓存](../python/ai_studio/depth.py)、[光影与虚化](../python/ai_studio/depth_effects.py)
 - [效果测试](../python/tests/test_depth_effects.py)、[预览与导出测试](../python/tests/test_depth_pipeline.py)、[性能脚本](../python/bench/bench_depth_preview.py)

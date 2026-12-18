@@ -11911,7 +11911,55 @@
       ],
       "created_at": "2026-12-20T11:00:00+08:00",
       "updated_at": "2026-12-20T11:00:00+08:00"
+    },
+    {
+      "id": "FEAT-290",
+      "name": "光影与景深优化：模型下载统一到创意工坊公共下载页 + 3D 太阳光工作台（2.5D 深度曲面）",
+      "module": "src/components/workshop/ai/RelightStage.vue、src/utils/relightStage.ts、src/utils/modelCatalog.ts、python/ai_studio/depth.py（/depth-map）",
+      "status": "done",
+      "purpose": "1) 深度模型的下载入口不再单独特判，统一走创意工坊公共模型下载列表；2) scene_relight 从「只能拖滑杆」升级为可拖太阳的 3D 打光台，参考 flash-photo-skill 打光台与 FEAT-287 原型，但只驱动现有 5 个参数（方位/仰角/强度/色温/减弱原光），不动后端算法。",
+      "implementation": {
+        "模型下载统一": "modelCatalog.PYTHON_MODEL_DOWNLOAD 成为 Python id → Rust 下载名的唯一映射（含 depth_v2_small → local-depth-v2-small），新增 downloadNameOf/downloadNamesOf；LocalModelHint 不传 ids = 创意工坊公共全量列表；工作台缺模型判定改由 chainModelIds→映射推导（不再写死深度模型），提示行「缺少 N 个本地模型 / ✓ 已就绪」+ 去下载/管理就地展开公共列表（缺模型自动展开）；面板未挂载时由页面主动 listModelDownloads 拉一次（否则「面板没挂→列表没拉→判不出缺失」的鸡生蛋）。",
+        "深度网格接口": "POST /depth-map（DepthMapRequest{path,maxEdge}）→ depth.mesh(path)：preview.load_draft（JPEG draft ≤1024，EXIF 摆正）→ estimate 共享深度 LRU 缓存 → 长边 36 格 INTER_AREA 粗网格，near 量化 0..1000；模型未就绪/读图失败 400；Rust 命令 ai_depth_map（不取 provider、不落盘、60s 超时）。",
+        "3D 打光台": "RelightStage.vue：Canvas 2D 画 2.5D 深度曲面（按相机深度排序 + 朗伯明暗 + 色温冷暖）、地面网格、三条空间环绕大圆、轴心十字与太阳→轴心虚线、太阳球；拖太阳改 az/el（dragSunToPointer：指针射线∩太阳当前相机深度平面→投回球面，前后半球连续可达，解决绝对球面求交拖不到逆光与「往右拖往左走」）；拖空白轨道转视角、滚轮缩放、双击复位、方向键 ±5° 可达；7 个布光预设（正面/左/右/逆光/顶光/暖调侧逆光/冷调夜景）；深度缺失退回「球体与地面」演示网格。",
+        "接入": "WorkbenchSteps 的 scene_relight 展开区顶层渲染 RelightStage，photoPath 由 AiWorkbench 传 currentPath；参数仍写回同一步的 azimuth/elevation/intensity/kelvin（沿用既有防抖预览链路）。"
+      },
+      "highlights": [
+        "拖太阳走「指针深度平面求交再投回球面」，逆光可拖到、不会往右拖往左走",
+        "3D 台与滑杆/预设共用同 4 个参数，没有新状态；读写都走既有 chain param 事件",
+        "深度网格与预览重打光共享同一张深度图缓存，同图命中不多跑一次模型",
+        "缺模型提示不再写死某个模型名，统一由 requires.models → PYTHON_MODEL_DOWNLOAD 推导"
+      ],
+      "tests": [
+        "node --test src/utils/relightStage.test.ts：13 项（az/el 往返、相机/投影、拖指针往返与方向性、背面可达、参数域夹取、预设命中、键盘步进）",
+        "npm test 537 passed；npm run test:types；npm run build 通过",
+        "pytest（.venv-vcr）587 passed（新增 test_depth_mesh_grid_for_stage / test_depth_mesh_needs_model）",
+        "cargo test 317 passed",
+        "Playwright 真渲染探针 .visual/probe-relight-stage.cjs：3D 台出现、方向键 45→50/35→40、拖太阳 50→80（仰角 40→46）、逆光预设命中、拖空白转视角、0 console error；缺模型 mock 下显示「缺少 1 个本地模型」并展开公共列表（esrgan + depth 两行）"
+      ],
+      "related_files": [
+        "src/components/workshop/ai/RelightStage.vue",
+        "src/utils/relightStage.ts",
+        "src/utils/modelCatalog.ts",
+        "python/ai_studio/depth.py",
+        "python/ai_studio/preview.py",
+        "docs/JPEG光影与景深.md"
+      ],
+      "keywords": [
+        "3D 打光台",
+        "太阳光工作台",
+        "relight",
+        "scene_relight",
+        "深度网格",
+        "depth map",
+        "公共模型下载",
+        "PYTHON_MODEL_DOWNLOAD",
+        "轨道相机",
+        "布光预设"
+      ],
+      "created_at": "2026-12-18T10:55:00+08:00",
+      "updated_at": "2026-12-18T10:55:00+08:00"
     }
   ],
-  "updated": "2026-12-20T11:00:00+08:00"
+  "updated": "2026-12-18T10:55:00+08:00"
 }
