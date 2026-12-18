@@ -76,6 +76,8 @@ fn http_client() -> reqwest::Client {
     AI_HTTP
         .get_or_init(|| {
             reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(5))
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new())
@@ -223,6 +225,7 @@ fn spawn(app: &tauri::AppHandle, port: u16) -> Result<u32, String> {
     // 子进程输出转存 app_data_dir/ai_studio_service.log（启动失败靠它定位依赖缺失）
     let mut log_path = None;
     if let Ok(dir) = app.path().app_data_dir() {
+        cmd.env("LUMA_PREVIEW_CACHE_DIR", dir.join("workshop-previews"));
         let p = dir.join("ai_studio_service.log");
         if let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
             if let Ok(f2) = file.try_clone() {

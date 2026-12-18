@@ -41,7 +41,7 @@ from dataclasses import replace
 from io import BytesIO
 from typing import Any, Dict, List, Tuple
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 from . import catalog, facewarp, landmark, localmodels, lutexport, ops_local, pipeline
 from . import previewcache, recipecatalog, srccache
@@ -274,10 +274,18 @@ def _file_data_url(path: str) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii")
 
 
-def _load_source(path: str) -> Image.Image:
+def _load_source(path: str, draft_edge: int = 0) -> Image.Image:
     """读原图（EXIF 摆正 + RGB），并把 IO/解码异常转成可读中文。"""
     try:
-        img = read_image(path)
+        if draft_edge > 0:
+            with Image.open(path) as source:
+                if source.format == "JPEG" and max(source.size) > draft_edge:
+                    scale = draft_edge / max(source.size)
+                    target = tuple(max(1, round(d * scale)) for d in source.size)
+                    source.draft("RGB", target)
+                img = ImageOps.exif_transpose(source).convert("RGB")
+        else:
+            img = read_image(path)
     except FileNotFoundError:
         raise PreviewError(f"照片不存在: {path}") from None
     except Exception as e:  # 损坏文件 / 不支持的编码 / 权限
@@ -330,6 +338,10 @@ def render(
     if not src_path:
         raise PreviewError("缺少照片路径")
     edge = _clamp_edge(max_edge)
+    plan_in = _plan_from_request(plan, recipe_id, params_override)
+    depth_preview = any(st["op"] in pipeline.DEPTH_OPS for st in plan_in["steps"])
+    if depth_preview:
+        edge = min(1024, edge or 1024)
     log(
         f"预览开始 path={src_path} recipe={recipe_id or '-'} "
         f"plan={'yes' if plan is not None else 'no'} "
@@ -337,7 +349,6 @@ def render(
         f"maxEdge={'full' if edge <= 0 else edge}"
     )
 
-    plan_in = _plan_from_request(plan, recipe_id, params_override)
     local_plan, dropped, warnings = _local_only(plan_in)
 
     ready_plan, unready_warnings, unready_ops = recipecatalog.drop_unready(local_plan)
@@ -385,7 +396,8 @@ def render(
                 "cached": True,
             }
 
-    # 降采样优先：无人脸/绝对像素闸门算子时先缩到目标口径再执行（省大图逐像素/邻域开销）；
+    # 景深/重打光预览输出长边限制为 1024，和人像组合时仍要按原图检查脸宽。
+    # 降采样优先：无人脸/绝对像素闸门算子时先缩到目标口径再执行；
     # 有人脸类算子时**先在原图上量一次脸宽**再决定 —— 脸宽 × 缩放系数仍过闸门就整条链
     # 降采样执行（实测 24MP 人像：修脸配方 16.5s → 1.2s），否则保持原分辨率
     # （见 `_requires_full_res` / `_gates_are_face_only` / `_faces_survive_downscale`）。
@@ -393,10 +405,12 @@ def render(
     # 解码 / 缩放结果按「源文件指纹 + 长边」缓存（srccache）：同一张图反复拖滑杆时，
     # 每次重解码 24MP 原图（~0.5s）与 LANCZOS 缩图（~0.33s）是纯重复劳动。
     # 缓存命中后 1280 预览单帧可从 ~1.8s 降到 ~0.4s（算子链与查表本身不变）。
-    def _load() -> Image.Image:
-        return _load_source(src_path)
-
     full_res = _requires_full_res(ready_plan, edge)
+    draft = depth_preview and not full_res and any(st["op"] in pipeline.DEPTH_OPS for st in ready_plan["steps"])
+
+    def _load() -> Image.Image:
+        return _load_source(src_path, edge) if draft else _load_source(src_path)
+
     src_full: Image.Image | None = None
     # edge<=0（原图口径）本来就该原分辨率执行，不必为了问一句「能不能降采样」白跑一次 24MP 检测
     if full_res and edge > 0 and _gates_are_face_only(ready_plan):
@@ -411,7 +425,7 @@ def render(
         # 已解码过原图时把它交给 fitted 当 loader，省掉一次重复解码（fitted 仍按
         # 「源文件指纹 + 长边」落缓存，下一帧直接命中）。
         loader = (lambda: src_full) if src_full is not None else _load
-        exec_src = srccache.fitted(src_path, edge, loader, _fit_long_edge)
+        exec_src = srccache.fitted(src_path, edge, loader, _fit_long_edge, draft=draft)
         if src_full is not None:
             res_scale = max(exec_src.size) / float(max(src_full.size))
 
@@ -456,7 +470,10 @@ def render(
         photo_table=photo_table or None,
         preview_max_edge=edge if edge and edge > 0 else 0,
     )
-    out = pipeline.execute_plan(exec_src, ready_plan, None, on_step=events.append, ctx=ctx, log_tag=None)
+    try:
+        out = pipeline.execute_plan(exec_src, ready_plan, None, on_step=events.append, ctx=ctx, log_tag=None)
+    except RuntimeError as exc:
+        raise PreviewError(str(exc)) from exc
     warnings = warnings + _step_warnings(events)
 
     # 降采样分支下 exec_src 已是目标口径，输出就是最终尺寸，无需再缩一次。

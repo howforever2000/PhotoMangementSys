@@ -26,6 +26,8 @@ export interface ParamSpec {
   min?: number;
   max?: number;
   step?: number;
+  /** 有单位时直接使用参数的物理值与步长，避免角度、色温等在百分比换算中丢失精度。 */
+  unit?: string;
   values?: Array<string | number>;
   /** 契约保留但界面不渲染（FEAT-220：参考图调色的旧参数只留兼容，不再暴露滑条）。 */
   hidden?: boolean;

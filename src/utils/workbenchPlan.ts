@@ -56,7 +56,7 @@ function nextUid(op: string): string {
   return `${op}#${uidSeq}`;
 }
 
-/** 参数在界面上的形态：range 统一折成 0~100 的整数滑杆 */
+/** 有明确单位的参数按实际值呈现，其他滑杆保留 0~100 的百分比。 */
 export interface ChainParamView {
   key: string;
   label: string;
@@ -65,9 +65,10 @@ export interface ChainParamView {
    * 头行只显示摘要，正文给一个「回调加边框工具改」的按钮。
    */
   kind: "range" | "select" | "reference" | "layout";
-  /** range：0~100 */
+  /** range */
   min: number;
   max: number;
+  step?: number;
   slider: number;
   /** select 的可选项与当前值（字符串化，便于 v-model） */
   options: { value: string; label: string }[];
@@ -237,6 +238,12 @@ const FILM_LUTS: { value: string; label: string; sub: string }[] = [
 
 /** 枚举标签：复用 aiPresets 的既有表，不另抄一份 */
 function enumOptions(op: string, key: string): { value: string; label: string }[] {
+  if (op === "scene_relight" && key === "remove_original") {
+    return [{ value: "off", label: "保留原光" }, { value: "on", label: "减弱原光" }];
+  }
+  if (op === "depth_bokeh" && key === "shape") {
+    return [{ value: "circle", label: "圆形" }, { value: "hexagon", label: "六边形" }];
+  }
   if (op === "local_film" && key === "lut") {
     return FILM_LUTS.map((o) => ({ value: o.value, label: o.label }));
   }
@@ -282,6 +289,7 @@ function enumOptions(op: string, key: string): { value: string; label: string }[
  */
 function rawToSlider(spec: ParamSpec, raw: unknown): number {
   const n = typeof raw === "number" ? raw : Number(raw);
+  if (spec.unit) return Number.isFinite(n) ? n : Number(spec.default);
   if (!Number.isFinite(n)) return 100;
   const min = spec.min ?? 0;
   const max = spec.max ?? RANGE_MAX_RAW;
@@ -292,6 +300,7 @@ function rawToSlider(spec: ParamSpec, raw: unknown): number {
 function sliderToRaw(spec: ParamSpec, slider: number): number {
   const min = spec.min ?? 0;
   const max = spec.max ?? RANGE_MAX_RAW;
+  if (spec.unit) return Math.max(min, Math.min(max, slider));
   const span = max - min || 1;
   const v = min + (Math.max(0, Math.min(100, slider)) / 100) * span;
   return Math.round(v * 1000) / 1000;
@@ -354,11 +363,12 @@ export function paramViews(step: WbChainStep): ChainParamView[] {
         key,
         label: p.label,
         kind: "range" as const,
-        min: 0,
-        max: 100,
+        min: p.unit ? p.min ?? 0 : 0,
+        max: p.unit ? p.max ?? RANGE_MAX_RAW : 100,
+        step: p.unit ? p.step : 1,
         slider: rawToSlider(p, step.params[key] ?? p.default),
         options: [],
-        value: "",
+        value: rangeText(step, key),
       };
     }
     // 参考图路径：界面上渲染成「选择参考图」按钮，不是只读文本
@@ -388,7 +398,7 @@ export function paramViews(step: WbChainStep): ChainParamView[] {
   });
 }
 
-/** 滑杆值 → 写回参数（0~100 → catalog 值域） */
+/** 滑杆值 → 写回参数（有单位时直接按实际值写回） */
 export function applySlider(step: WbChainStep, key: string, slider: number): WbChainStep["params"] {
   const spec = opById(step.op)?.params[key];
   if (!spec) return step.params;
@@ -400,6 +410,13 @@ export function sliderOf(step: WbChainStep, key: string): number {
   const spec = opById(step.op)?.params[key];
   if (!spec) return 0;
   return rawToSlider(spec, step.params[key] ?? spec.default);
+}
+
+/** 面板和步骤摘要使用相同读数，光圈按摄影习惯把 f/ 放在数字前面。 */
+function rangeText(step: WbChainStep, key: string): string {
+  const unit = opById(step.op)?.params[key]?.unit ?? "%";
+  const value = sliderOf(step, key);
+  return unit === "f/" ? `f/${value}` : `${value}${unit}`;
 }
 
 /**
@@ -441,7 +458,7 @@ export function stepSummary(step: WbChainStep): string {
     }
     if (p.hidden) continue;
     if (p.type === "range" && parts.length < 2) {
-      parts.push(`${p.label} ${sliderOf(step, key)}%`);
+      parts.push(`${p.label} ${rangeText(step, key)}`);
     }
   }
   return parts.join(" · ");

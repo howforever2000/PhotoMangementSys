@@ -243,6 +243,9 @@ def _resolve(op_id: str) -> Callable[..., Image.Image] | None:
     if spec is None:
         return None
     mod = spec.get("module", "")
+    if mod == "ai_studio.depth":
+        from .depth import OPERATORS
+        return OPERATORS.get(op_id)
     if mod == "ai_studio.ops_local":
         from . import ops_local  # 惰性导入：避免 server import 期拉起 onnxruntime
         return ops_local.OPS_LOCAL.get(op_id)
@@ -261,6 +264,7 @@ def _paddleocr_rec_ready() -> bool:
 
 # 清单用模型 id 声明依赖，这里把 id 映射到就绪判定（onnxruntime 在 localmodels 里惰性导入）
 _MODEL_READY = {
+    "depth_v2_small": lambda: config.local_model_ready("depth_anything_v2_small.onnx"),
     "det_10g": localmodels.face_det_ready,
     "real_esrgan_x4": localmodels.esrgan_ready,
     "face_parsing_r34": faceparse.ready,

@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   previewSchedulePlan,
+  requestedPreviewEdge,
   PREVIEW_MAX_EDGE,
   DEBOUNCE_MS,
   TIER_MS,
@@ -9,6 +10,20 @@ import {
   DRAFT_MS,
   FULL_SETTLE_MS,
 } from "./previewSchedule.ts";
+
+test("重打光与景深虚化都限制预览长边，覆盖切图直发、默认及原图档", () => {
+  for (const op of ["scene_relight", "depth_bokeh"]) {
+    const steps = [{ op: "auto_grade" }, { op }];
+    for (const edge of [undefined, -1, 0, 1280, 4096]) {
+      const limited = requestedPreviewEdge(edge, steps);
+      assert.equal(limited, 1024);
+      assert.equal(previewSchedulePlan(limited).full, null);
+    }
+    assert.equal(requestedPreviewEdge(640, steps), 640);
+  }
+  assert.equal(requestedPreviewEdge(0, [{ op: "auto_grade" }]), 0);
+  assert.equal(requestedPreviewEdge(undefined), PREVIEW_MAX_EDGE);
+});
 
 test("常态（长边 1280）：只排交互档，无草稿档、无精细档", () => {
   const p = previewSchedulePlan(PREVIEW_MAX_EDGE);

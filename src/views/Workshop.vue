@@ -66,7 +66,8 @@ import { useCompressTaskStore } from "../stores/compressTask";
 import { useAiStudioStore } from "../stores/aiStudio";
 import { dedupePhotoPaths, splitPhotoPaths, workbenchRouteTarget } from "../utils/workshopHandoff";
 import { originOfRecipeSet, originOfTool, type OriginInfo } from "../utils/modelOrigin";
-import { RECIPES, chainableOps } from "../utils/workbenchPlan";
+import { RECIPES, chainableOps, opLabel } from "../utils/workbenchPlan";
+import { DEPTH_OPS } from "../utils/previewSchedule";
 import "../assets/ai-tool.css";
 
 const route = useRoute();
@@ -75,6 +76,15 @@ const router = useRouter();
 /** 进入 ② 工作台（独立视图：三条路线 + 前后对比 + 批量出片） */
 function goWorkbench() {
   router.push("/workshop/workbench");
+}
+
+function openDepthEffect(op: (typeof DEPTH_OPS)[number]) {
+  const target = workbenchRouteTarget(tray.value, { engine: "chain", op });
+  if (!target) return;
+  // 跨页首帧计时也包含路由与工作台加载时间。
+  performance.clearMarks("workshop-depth-open");
+  performance.mark("workshop-depth-open");
+  router.push(target);
 }
 
 /**
@@ -355,6 +365,9 @@ onMounted(() => {
   // 「模型设置」时所有云端工具会一直停在「配置未载入」的兜底文案。
   // 失败静默：标注只是提示，不该因读设置失败而挡住工坊。
   void aiStore.loadSettings().catch(() => undefined);
+  // 提前拉起本机工坊服务并校验已安装的模型，避免打包版首次解压占用预览时间。
+  // 只查询本机状态，不下载模型，也不发送照片。
+  void aiStore.localModels().catch(() => undefined);
 });
 
 async function addPhotos() {
@@ -429,6 +442,13 @@ function selectTool(t: CatalogToolDef) {
           <span class="rail-sep" aria-hidden="true" />
 
           <button
+            v-for="op in DEPTH_OPS" :key="op" type="button" class="rail-item"
+            :title="opLabel(op)" :aria-label="opLabel(op)" @click="openDepthEffect(op)"
+          >
+            <ToolIcon :name="op" :size="17" />
+          </button>
+
+          <button
             v-for="t in railTools"
             :key="t.id"
             class="rail-item"
@@ -466,6 +486,18 @@ function selectTool(t: CatalogToolDef) {
           >
             <span class="side-ico"><ToolIcon name="workbench" :size="15" /></span>
             <span class="side-name">工作台</span>
+            <span class="side-arrow" aria-hidden="true">↗</span>
+          </button>
+        </div>
+
+        <div class="side-group" v-if="!ui.navCollapsed">
+          <h3 class="side-h">光影与景深</h3>
+          <button
+            v-for="op in DEPTH_OPS" :key="op" type="button" class="side-item"
+            :title="`带入当前素材，在工作台单独调整${opLabel(op)}`" @click="openDepthEffect(op)"
+          >
+            <span class="side-ico"><ToolIcon :name="op" :size="15" /></span>
+            <span class="side-name">{{ opLabel(op) }}</span>
             <span class="side-arrow" aria-hidden="true">↗</span>
           </button>
         </div>

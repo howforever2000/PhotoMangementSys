@@ -59,7 +59,12 @@ const props = withDefaults(
 const emit = defineEmits<{
   "update:pos": [value: number];
   "update:zoom": [value: number];
+  afterLoad: [image: HTMLImageElement];
 }>();
+
+function onEffectLoad(event: Event) {
+  emit("afterLoad", event.target as HTMLImageElement);
+}
 
 const frame = ref<HTMLElement | null>(null);
 const box = ref<HTMLElement | null>(null);
@@ -262,6 +267,7 @@ function onKey(e: KeyboardEvent): void {
         v-if="effectOnly && hasSplit"
         class="wbc-img after"
         :src="afterSrc"
+        @load="onEffectLoad"
         alt="效果"
         draggable="false"
       />
@@ -272,7 +278,7 @@ function onKey(e: KeyboardEvent): void {
           <span class="wbc-pane-tag">原图</span>
         </div>
         <div v-if="hasSplit" class="wbc-pane">
-          <img class="wbc-img after" :src="afterSrc" alt="效果" draggable="false" />
+          <img class="wbc-img after" :src="afterSrc" @load="onEffectLoad" alt="效果" draggable="false" />
           <span class="wbc-pane-tag">效果</span>
         </div>
       </div>
@@ -282,6 +288,7 @@ function onKey(e: KeyboardEvent): void {
           v-if="hasSplit"
           class="wbc-img after"
           :src="afterSrc"
+          @load="onEffectLoad"
           alt="效果"
           draggable="false"
           :style="{ clipPath: `inset(0 0 0 ${pos}%)` }"

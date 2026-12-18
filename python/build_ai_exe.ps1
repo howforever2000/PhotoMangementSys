@@ -3,7 +3,7 @@
 # 产物：python/dist/ai-server.exe（含 Python 运行时 + fastapi/uvicorn/requests/Pillow）
 #
 # 与 build_vcr_exe.ps1 同构，差别：
-#   - 独立 venv（.venv-ai），只装 AI 创作服务所需的轻依赖（不含 onnx/cv2/numpy）
+#   - 独立 venv（.venv-ai），包含 ONNX Runtime、NumPy 和无界面的 OpenCV
 #   - 只清理旧的 ai-server.exe / build\ai-studio，**不清空整个 dist**
 #     （dist 里还有 vcr-server.exe，不能被顺手删掉）
 #

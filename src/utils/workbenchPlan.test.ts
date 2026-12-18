@@ -190,6 +190,50 @@ test("没有启用的步时不可提交", () => {
 
 /* ---------------- 参数视图与滑杆换算 ---------------- */
 
+test("光影步骤共用深度模型，按重打光、虚化、加边框的顺序预览和导出", () => {
+  const ops = chainableOps();
+  for (const id of ["scene_relight", "depth_bokeh"]) {
+    const spec = ops.find((o) => o.id === id);
+    assert.equal(spec?.backend, "local");
+    assert.deepEqual(spec?.requires.models, ["depth_v2_small"]);
+  }
+  const steps = ["frame", "depth_bokeh", "scene_relight"].map(defaultStep);
+  const plan = chainPlan(steps);
+  assert.deepEqual(plan.steps.map((s) => s.op), ["scene_relight", "depth_bokeh", "frame"]);
+  assert.deepEqual(plan.steps[0].params, {
+    azimuth: 45, elevation: 35, intensity: 0.8, kelvin: 5500, remove_original: "off",
+  });
+  assert.deepEqual(plan.steps[1].params, {
+    aperture: 2.8, focus: 30, strength: 1, shape: "circle",
+  });
+  assert.deepEqual(orderIssues(sortChain(steps)), []);
+  assert.equal(chainHasCloud(steps), false);
+});
+
+test("光影滑杆显示真实单位、支持精确角度和光圈，枚举值按后端契约传递", () => {
+  const light = defaultStep("scene_relight");
+  const bokeh = defaultStep("depth_bokeh");
+  const views = [...paramViews(light), ...paramViews(bokeh)];
+  const field = (key: string) => views.find((p) => p.key === key)!;
+  assert.equal(field("azimuth").value, "45°");
+  assert.equal(field("azimuth").max, 360);
+  assert.equal(field("elevation").value, "35°");
+  assert.equal(field("kelvin").value, "5500K");
+  assert.equal(field("focus").value, "30%");
+  assert.equal(field("aperture").value, "f/2.8");
+  assert.equal(field("aperture").step, 0.1);
+  assert.equal(applySlider(light, "azimuth", 270).azimuth, 270);
+  assert.equal(applySlider(light, "kelvin", 10000).kelvin, 9000);
+  assert.equal(applySlider(bokeh, "aperture", 1.4).aperture, 1.4);
+  assert.equal(applySlider(bokeh, "strength", 1.55).strength, 1.55);
+  assert.deepEqual(field("shape").options.map((o) => o.value), ["circle", "hexagon"]);
+  assert.deepEqual(field("remove_original").options.map((o) => o.value), ["off", "on"]);
+  assert.equal(enumText(bokeh, "shape"), "圆形");
+  const modified = setParam([bokeh], bokeh.uid, "shape", "hexagon");
+  assert.equal(chainPlan(modified).steps[0].params.shape, "hexagon");
+  assert.equal(enumText(modified[0], "shape"), "六边形");
+});
+
 test("滑杆与值域互转：slim 上限 0.8 → 滑杆 80", () => {
   let s = insertOp([], "face_reshape");
   s = setParam(s, s[0].uid, "slim", 0.8);

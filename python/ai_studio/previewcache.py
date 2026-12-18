@@ -6,8 +6,7 @@
 为什么单独成文件：
   - 预览主流程（`preview.py`）只负责「选计划 → 执行 → 输出」；落盘是另一件事，
     混进去会让 preview.py 同时承担「计算」和「IO 生命周期」，违反单文件单职责。
-  - 缓存目录用系统临时目录下 `lumaperch_preview_cache/`：本项目纪律是「不搬移、不污染
-    用户照片目录」，预览缓存属于派生数据，放系统临时区 + LRU 清理最干净。
+  - 桌面端指定应用私有目录下的 workshop-previews/，独立开发时回退到临时目录。
 
 键 = 源文件路径 + mtime_ns/size + recipeId + 已解析计划 + 输出口径 + 质量。
 源文件被改/换（mtime 或大小变）→ 键变 → 自然失效，无需手动删。
@@ -40,7 +39,7 @@ def cache_dir() -> str:
     d = os.environ.get("LUMA_PREVIEW_CACHE_DIR") or os.path.join(
         tempfile.gettempdir(), _DEFAULT_DIRNAME
     )
-    os.makedirs(d, exist_ok=True)
+    os.makedirs(d, mode=0o700, exist_ok=True)
     return d
 
 
@@ -81,11 +80,20 @@ def cache_key(
 
 
 def lookup(key: str) -> Optional[str]:
-    """命中返回缓存文件绝对路径；未命中/文件为空返回 None。"""
+    """缓存由本模块写成 JPEG。残缺的文件视为未命中，不阻塞重新渲染。"""
     p = os.path.join(cache_dir(), key + ".jpg")
     try:
-        return p if os.path.isfile(p) and os.path.getsize(p) > 0 else None
-    except OSError:
+        if os.path.islink(p):
+            return None
+        with open(p, "rb") as f:
+            f.seek(-2, os.SEEK_END)
+            if f.read(2) != b"\xff\xd9":
+                return None
+            f.seek(0)
+            with Image.open(f, formats=["JPEG"]) as im:
+                im.verify()
+        return p
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
         return None
 
 
@@ -93,9 +101,15 @@ def store(img: Image.Image, key: str, quality: int = 88) -> str:
     """原子写入：先写 .tmp 再 os.replace，避免并发读到半截文件。返回最终路径。"""
     d = cache_dir()
     final = os.path.join(d, key + ".jpg")
-    tmp = final + ".tmp"
-    img.convert("RGB").save(tmp, "JPEG", quality=quality)
-    os.replace(tmp, final)
+    # 相同计划可能被两个工作线程同时预览，不能共享一个临时文件。
+    fp = tempfile.NamedTemporaryFile(dir=d, suffix=".tmp", delete=False)
+    try:
+        with fp:
+            img.convert("RGB").save(fp, "JPEG", quality=quality)
+        os.replace(fp.name, final)
+    finally:
+        if os.path.exists(fp.name):
+            os.unlink(fp.name)
     return final
 
 

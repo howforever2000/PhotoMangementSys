@@ -17,7 +17,14 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
+
+/// Hugging Face 的 Git 版本和 LFS 原文件摘要（不是 Xet 分块哈希）。
+struct HfPin {
+    revision: &'static str,
+    sha256: &'static str,
+}
 
 /// 一个待下载文件（FEAT-114：从「单主文件」扩展为多文件）
 ///
@@ -30,8 +37,40 @@ struct DlFile {
     local: &'static str,
     /// 非 HF 的绝对 URL（modelscope 等）；Some 时忽略 repo/remote
     abs_url: Option<&'static str>,
-    /// FEAT-061：体积下限（字节）——识别 HTML 错误页 / 半包文件
+    /// 体积下限（字节）。有固定版本时同时作为精确长度。
     expect_min: u64,
+    pin: Option<HfPin>,
+}
+
+impl DlFile {
+    fn installed(&self, path: &Path) -> bool {
+        let Some(pin) = &self.pin else {
+            return path.is_file();
+        };
+        let Ok(meta) = path.metadata() else { return false };
+        if !meta.is_file() || meta.len() != self.expect_min {
+            return false;
+        }
+        // 设置页与工坊共用状态查询，只有文件变动时才重新读盘。下载临时文件始终全量校验。
+        type Stamp = (PathBuf, std::time::SystemTime, &'static str);
+        static VERIFIED: Mutex<Option<Stamp>> = Mutex::new(None);
+        let Ok(modified) = meta.modified() else {
+            return validate_model_file(path, self).is_ok();
+        };
+        // 粗粒度文件系统上连续覆盖可能复用时间戳。刚写入的模型不缓存。
+        if modified.elapsed().map_or(true, |age| age < Duration::from_secs(2)) {
+            return validate_model_file(path, self).is_ok();
+        }
+        let stamp = (path.to_path_buf(), modified, pin.sha256);
+        if VERIFIED.lock().unwrap_or_else(|e| e.into_inner()).as_ref() == Some(&stamp) {
+            return true;
+        }
+        if validate_model_file(path, self).is_err() {
+            return false;
+        }
+        *VERIFIED.lock().unwrap_or_else(|e| e.into_inner()) = Some(stamp);
+        true
+    }
 }
 
 /// 模型注册表白名单
@@ -69,7 +108,7 @@ impl DlSpec {
     fn main_file(&self) -> &'static DlFile {
         &self.files[0]
     }
-    /// 主文件**本地**相对路径（相对 python/models；存在即视为已下载）
+    /// 主文件**本地**相对路径（相对 python/models）
     fn rel_file(&self) -> String {
         self.main_file().local.to_string()
     }
@@ -90,12 +129,25 @@ impl DlSpec {
     /// 直链（`abs_url`），单源路径下「双路竞速」根本不生效，340MB 的 GFPGAN 要下 90 分钟。
     fn file_urls(&self, f: &DlFile) -> Vec<String> {
         let Some(u) = f.abs_url else {
-            return source_templates()
-                .iter()
-                .map(|t| fill_source(t, self.repo, f.remote))
-                .collect();
+            let mut templates = source_templates();
+            if f.pin.is_some() {
+                templates.push("https://huggingface.co/{repo}/resolve/main/{path}".into());
+            }
+            return dedup_urls(templates.iter().filter_map(|t| self.hf_url(t, f)).collect());
         };
         expand_github_mirrors(u)
+    }
+    fn hf_url(&self, template: &str, file: &DlFile) -> Option<String> {
+        let mut url = fill_source(template, self.repo, file.remote);
+        if let Some(pin) = &file.pin {
+            // 镜像与自定义源也必须指向同一提交。无法指定版本的模板不参与分段混用。
+            let revision = format!("/resolve/{}/", pin.revision);
+            url = url.replace("/resolve/main/", &revision);
+            if !url.contains(&revision) {
+                return None;
+            }
+        }
+        Some(url)
     }
     /// 主文件官方地址（测试与自检用）
     #[cfg(test)]
@@ -125,18 +177,21 @@ fn specs() -> Vec<DlSpec> {
             local: "chinese-clip-fp32/onnx/model.onnx",
             abs_url: None,
             expect_min: 100_000_000,
+            pin: None,
         },
         DlFile {
             remote: "tokenizer.json",
             local: "chinese-clip-fp32/tokenizer.json",
             abs_url: None,
             expect_min: 1_000,
+            pin: None,
         },
         DlFile {
             remote: "vocab.txt",
             local: "chinese-clip-fp32/vocab.txt",
             abs_url: None,
             expect_min: 100,
+            pin: None,
         },
     ];
     // buffalo_l 仓内是 detection/model.onnx + recognition/model.onnx，
@@ -147,12 +202,14 @@ fn specs() -> Vec<DlSpec> {
             local: "det_10g.onnx",
             abs_url: None,
             expect_min: 8_000_000,
+            pin: None,
         },
         DlFile {
             remote: "recognition/model.onnx",
             local: "w600k_r50.onnx",
             abs_url: None,
             expect_min: 50_000_000,
+            pin: None,
         },
     ];
     const FACE_LIGHT: &[DlFile] = &[
@@ -161,12 +218,14 @@ fn specs() -> Vec<DlSpec> {
             local: "det_500m.onnx",
             abs_url: None,
             expect_min: 1_000_000,
+            pin: None,
         },
         DlFile {
             remote: "w600k_mbf.onnx",
             local: "w600k_mbf.onnx",
             abs_url: None,
             expect_min: 5_000_000,
+            pin: None,
         },
     ];
     const OCR: &[DlFile] = &[DlFile {
@@ -176,6 +235,7 @@ fn specs() -> Vec<DlSpec> {
             "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/master/onnx/PP-OCRv4/det/ch_PP-OCRv4_det_mobile.onnx",
         ),
         expect_min: 3_000_000,
+        pin: None,
     }];
     // FEAT-136：OpenVINO 裁剪运行时 —— **可选组件**，不是模型。
     //
@@ -203,12 +263,14 @@ fn specs() -> Vec<DlSpec> {
             "https://github.com/howforever2000/PhotoMangementSys/releases/download/v5.1.0/openvino-npu-win-x64.zip",
         ),
         expect_min: 5_000_000,
+        pin: None,
     }];
     const PERSON_DET: &[DlFile] = &[DlFile {
         remote: "yolov8n-onnx-web/yolov8n.onnx",
         local: "yolov8n-det.onnx",
         abs_url: None,
         expect_min: 11_000_000,
+        pin: None,
     }];
 
     // 本地增强大模型（FEAT-164）：创意工坊「工具」组的画质修复 + AI 智能修图的
@@ -229,6 +291,7 @@ fn specs() -> Vec<DlSpec> {
             "https://github.com/facefusion/facefusion-assets/releases/download/models-3.0.0/real_esrgan_x4.onnx",
         ),
         expect_min: 60_000_000,
+        pin: None,
     }];
     const LOCAL_GFPGAN: &[DlFile] = &[DlFile {
         remote: "",
@@ -237,6 +300,7 @@ fn specs() -> Vec<DlSpec> {
             "https://github.com/facefusion/facefusion-assets/releases/download/models-3.0.0/gfpgan_1.4.onnx",
         ),
         expect_min: 250_000_000,
+        pin: None,
     }];
     // 本地美颜（FEAT-165）：BiSeNet ResNet-34 十九类人脸解析。
     // 源为 yakhyo/face-parsing 的 weights tag（MIT，与 facefusion 的
@@ -248,6 +312,7 @@ fn specs() -> Vec<DlSpec> {
             "https://github.com/yakhyo/face-parsing/releases/download/weights/resnet34.onnx",
         ),
         expect_min: 80_000_000,
+        pin: None,
     }];
     // 本地形变（FEAT-167）：peppa_wutz 68 点人脸关键点。
     // 与 python/ai_studio/config.py 的 LOCAL_MODELS 条目一一对应（落位同为 local/）。
@@ -258,6 +323,18 @@ fn specs() -> Vec<DlSpec> {
             "https://github.com/facefusion/facefusion-assets/releases/download/models-3.0.0/peppa_wutz.onnx",
         ),
         expect_min: 12_000_000,
+        pin: None,
+    }];
+    // Depth Anything V2 Small（Apache-2.0）。FP32 与量化版本的文件名、摘要不同。
+    const LOCAL_DEPTH: &[DlFile] = &[DlFile {
+        remote: "onnx/model.onnx",
+        local: "local/depth_anything_v2_small.onnx",
+        abs_url: None,
+        expect_min: 99_060_839,
+        pin: Some(HfPin {
+            revision: "4472b7362082ad9968fee890ca0f1e5aca36b93d",
+            sha256: "afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c",
+        }),
     }];
     // 文字提取（FEAT-171）：PP-OCRv4 识别小模型（工坊区，local- 前缀）。
     // CTC 字典 ppocr_keys_v1.txt 随包内置不下载（换字典是漂移源）；
@@ -269,6 +346,7 @@ fn specs() -> Vec<DlSpec> {
             "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/master/onnx/PP-OCRv4/rec/ch_PP-OCRv4_rec_mobile.onnx",
         ),
         expect_min: 9_000_000,
+        pin: None,
     }];
     // FEAT-237：闭眼检测小模型（扫描区，废片识别「人物闭眼」规则用）。
     // OpenVINO Model Zoo 原始 ONNX（Apache-2.0），仅 46KB，输入 (1,3,32,32) BGR
@@ -280,6 +358,7 @@ fn specs() -> Vec<DlSpec> {
             "https://storage.openvinotoolkit.org/repositories/open_model_zoo/public/2022.1/open-closed-eye-0001/open_closed_eye.onnx",
         ),
         expect_min: 30_000,
+        pin: None,
     }];
 
     vec![
@@ -375,6 +454,15 @@ fn specs() -> Vec<DlSpec> {
             files: LOCAL_LANDMARK,
             required: false,
             expect_bytes: 13_755_190,
+        },
+        DlSpec {
+            name: "local-depth-v2-small",
+            label: "深度估计 · Depth Anything V2 Small",
+            note: "99.1MB · 本机估计相对深度，用于重新布光与景深虚化（FP32）",
+            repo: "onnx-community/depth-anything-v2-small",
+            files: LOCAL_DEPTH,
+            required: false,
+            expect_bytes: LOCAL_DEPTH[0].expect_min,
         },
         // 文字提取（FEAT-171）：工坊区识别小模型（det 在扫描区，模型管理下载）
         DlSpec {
@@ -512,7 +600,7 @@ pub async fn start(app: &AppHandle, name: &str) -> Result<(), String> {
     if spec
         .files
         .iter()
-        .all(|f| dir.join(f.local).is_file())
+        .all(|f| f.installed(&dir.join(f.local)))
     {
         return Err(format!("{} 已全部存在", spec.label));
     }
@@ -575,17 +663,25 @@ pub fn cancel(name: &str) {
 /// 全部模型下载状态（含未启动 idle）
 pub fn list() -> Vec<ModelDlStatus> {
     let dir = models_dir();
-    let st = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    // 文件校验期间不持下载进度锁，手工替换 / 删除文件后也能刷新完成状态。
+    let statuses = STORE.lock().unwrap_or_else(|e| e.into_inner()).status.clone();
     specs()
         .into_iter()
         .map(|s| {
-            let exists = s.files.iter().all(|f| dir.join(f.local).is_file());
-            st.status.get(s.name).cloned().unwrap_or_else(|| ModelDlStatus {
+            let status = statuses.get(s.name);
+            if let Some(active) = status.filter(|st| st.running) {
+                return active.clone();
+            }
+            let exists = s.files.iter().all(|f| f.installed(&dir.join(f.local)));
+            if let Some(previous) = status.filter(|st| st.done == exists) {
+                return previous.clone();
+            }
+            ModelDlStatus {
                 done: exists,
                 stage: if exists { "done".into() } else { "idle".into() },
                 total: s.expect_bytes,
                 ..ModelDlStatus::skeleton(&s)
-            })
+            }
         })
         .collect()
 }
@@ -606,7 +702,7 @@ async fn run(app: &AppHandle, spec: &DlSpec) -> Result<(), String> {
     let mut completed = 0u64;
     for (idx, file) in spec.files.iter().enumerate() {
         let dest = dir.join(file.local);
-        if dest.is_file() {
+        if file.installed(&dest) {
             completed += std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
             continue;
         }
@@ -618,7 +714,7 @@ async fn run(app: &AppHandle, spec: &DlSpec) -> Result<(), String> {
         let winner =
             download_first_wins(app, spec, idx, file, &dir, &client, completed).await?;
         // FEAT-061：落地前做基本校验（服务端可能返回 HTML 错误页 / 半包文件）
-        if let Err(e) = validate_model_file(&winner, file.expect_min) {
+        if let Err(e) = validate_model_file(&winner, file) {
             let _ = std::fs::remove_file(&winner);
             // 坏文件对应的分片不能留（否则下次续传会接着拼坏字节）
             cleanup_partials(&dir, &part_key(spec.name, idx));
@@ -1161,9 +1257,22 @@ fn source_templates() -> Vec<String> {
     out
 }
 
-/// 下载结果校验：体积下限 + 首字节不是 HTML（避免把错误页/半包当成模型）
-fn validate_model_file(path: &Path, expect_min: u64) -> Result<(), String> {
+/// 分段、单流和续传均在重命名前校验最终内容，避免混合镜像拼出同尺寸错误权重。
+fn validate_model_file(path: &Path, file: &DlFile) -> Result<(), String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("读取下载文件失败: {e}"))?;
+    let expect_min = file.expect_min;
+    if let Some(pin) = &file.pin {
+        if meta.len() != expect_min {
+            return Err(format!("模型长度不符，预期 {expect_min} 字节，实际 {} 字节", meta.len()));
+        }
+        let mut f = std::fs::File::open(path).map_err(|e| format!("打开模型文件失败: {e}"))?;
+        let mut sha = Sha256::new();
+        std::io::copy(&mut f, &mut sha).map_err(|e| format!("读取模型文件失败: {e}"))?;
+        if format!("{:x}", sha.finalize()) != pin.sha256 {
+            return Err("模型 SHA-256 校验失败，请更换下载源后重试".into());
+        }
+        return Ok(());
+    }
     if meta.len() < expect_min {
         return Err(format!(
             "下载文件仅 {} 字节，低于预期下限 {} 字节（疑似错误页或半包），已丢弃",
@@ -1236,12 +1345,15 @@ pub async fn probe_sources(name: &str) -> Result<Vec<SourceProbe>, String> {
     let probes: Vec<(String, bool)> = if file.abs_url.is_some() {
         vec![(file.abs_url.unwrap().to_string(), true)]
     } else {
-        let custom = load_custom_sources();
-        source_templates()
+        let custom: Vec<_> = load_custom_sources()
+            .iter()
+            .filter_map(|tpl| spec.hf_url(tpl, file))
+            .collect();
+        spec.file_urls(file)
             .into_iter()
-            .map(|tpl| {
-                let builtin = !custom.contains(&tpl);
-                (fill_source(&tpl, spec.repo, file.remote), builtin)
+            .map(|url| {
+                let builtin = !custom.contains(&url);
+                (url, builtin)
             })
             .collect()
     };
@@ -1370,8 +1482,10 @@ pub async fn start_model_download(name: String, app: tauri::AppHandle) -> Result
 
 /// FEAT-052：模型下载状态列表
 #[tauri::command]
-pub fn list_model_downloads() -> Vec<crate::model_dl::ModelDlStatus> {
-    crate::model_dl::list()
+pub async fn list_model_downloads() -> Result<Vec<crate::model_dl::ModelDlStatus>, String> {
+    tauri::async_runtime::spawn_blocking(crate::model_dl::list)
+        .await
+        .map_err(|e| format!("读取模型状态失败: {e}"))
 }
 
 
@@ -1582,6 +1696,54 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn depth_fp32_sources_and_python_pin_match() {
+        let spec = specs().into_iter().find(|s| s.name == "local-depth-v2-small").unwrap();
+        let file = spec.main_file();
+        let pin = file.pin.as_ref().unwrap();
+        assert!(!spec.required);
+        assert_eq!(file.local, "local/depth_anything_v2_small.onnx");
+        assert_eq!(spec.expect_bytes, 99_060_839);
+        assert_eq!(pin.revision.len(), 40);
+        assert_eq!(pin.sha256.len(), 64);
+        let urls = spec.file_urls(file);
+        assert!(urls.iter().any(|url| url.starts_with("https://huggingface.co/")));
+        let suffix = format!("/{}/resolve/{}/onnx/model.onnx", spec.repo, pin.revision);
+        assert!(urls.iter().all(|url| url.contains(&suffix)), "{urls:?}");
+        assert!(spec.hf_url("https://example.org/{repo}/latest/{path}", file).is_none());
+        let py = local_models_block(&ai_studio_config_py());
+        assert!(py.contains("\"id\": \"depth_v2_small\""));
+        assert!(py.contains(pin.revision) && py.contains(pin.sha256));
+        assert!(py.contains(&format!("\"expectedBytes\": {}", spec.expect_bytes)));
+    }
+
+    #[test]
+    fn pinned_model_rejects_truncation_padding_and_same_size_corruption() {
+        let file = DlFile {
+            remote: "",
+            local: "fixture.onnx",
+            abs_url: None,
+            expect_min: 3,
+            pin: Some(HfPin {
+                revision: "fixture",
+                sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            }),
+        };
+        let path = std::env::temp_dir().join(format!("model-dl-pin-{}.onnx", std::process::id()));
+        for data in ["ab", "abcd", "xyz"] {
+            std::fs::write(&path, data).unwrap();
+            assert!(validate_model_file(&path, &file).is_err());
+            assert!(!file.installed(&path));
+        }
+        std::fs::write(&path, "abc").unwrap();
+        validate_model_file(&path, &file).unwrap();
+        assert!(file.installed(&path));
+        std::fs::write(&path, "xyz").unwrap();
+        assert!(!file.installed(&path));
+        std::fs::remove_file(&path).unwrap();
+        assert!(!file.installed(&path));
     }
 
     /// FEAT-137：向量空间标签（单档 fp32）必须与 python 侧逐字一致。

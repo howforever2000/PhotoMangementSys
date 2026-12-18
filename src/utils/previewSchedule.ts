@@ -20,6 +20,19 @@
  * 即可在任意入口（滑杆 / 输入框 / 选择器）得到同样体感，且只改一处。
  */
 export const PREVIEW_MAX_EDGE = 1280;
+export const DEPTH_PREVIEW_MAX_EDGE = 1024;
+export const DEPTH_OPS = ["scene_relight", "depth_bokeh"] as const;
+
+export function isDepthEffect(op: string): boolean {
+  return DEPTH_OPS.some((id) => id === op);
+}
+
+/** 切图直发、滑杆防抖和缓存键共用同一个上限。0 表示原图，仅普通步骤可以使用。 */
+export function requestedPreviewEdge(edge?: number, steps?: readonly { op: string }[]): number {
+  const requested = edge ?? PREVIEW_MAX_EDGE;
+  if (!steps?.some((s) => isDepthEffect(s.op))) return requested;
+  return requested > 0 ? Math.min(requested, DEPTH_PREVIEW_MAX_EDGE) : DEPTH_PREVIEW_MAX_EDGE;
+}
 /** 交互档防抖：停手 220ms 发一次 1280 */
 export const DEBOUNCE_MS = 220;
 /** 三档模式下的交互档防抖：比常态更短，尽量跟手 */

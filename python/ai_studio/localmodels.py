@@ -56,6 +56,10 @@ def _session_options(ort, intra: int | None = None) -> "object":
     so = ort.SessionOptions()
     so.intra_op_num_threads = int(intra) if intra and intra > 0 else config.ONNX_INTRA_OP
     so.inter_op_num_threads = 1
+    # DirectML requires sequential execution with memory patterns disabled.
+    if "DmlExecutionProvider" in ort.get_available_providers():
+        so.enable_mem_pattern = False
+        so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     return so
 
 

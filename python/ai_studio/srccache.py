@@ -3,7 +3,7 @@
 为什么单独一个模块：
   `preview.render()` 每次滑杆请求都会 `_load_source`（解码 24MP JPEG ~0.5s）与
   `_fit_long_edge`（LANCZOS 缩到 1280 ~0.33s）。这两步只跟**源文件**（路径 +
-  mtime_ns + size）和**输出长边**有关，与调色参数无关 —— 同一张图反复拖滑杆时
+  mtime_ns + size）、解码方式和**输出长边**有关，与调色参数无关 —— 同一张图反复拖滑杆时
   完全是重复劳动。把这两步的结果缓存起来，1280 预览的单帧耗时可以从 ~1.8s 降到
   ~0.4s（真正的算子与查表部分不变）。
 
@@ -75,13 +75,15 @@ def decoded(path: str, loader: Callable[[], Image.Image]) -> Image.Image:
 
 
 def fitted(path: str, edge: int, loader: Callable[[], Image.Image],
-           fit: Optional[Callable[[Image.Image, int], Image.Image]] = None) -> Image.Image:
-    """解码并缩到长边 `edge` 的结果（按源文件指纹 + 长边缓存）。返回副本。
+           fit: Optional[Callable[[Image.Image, int], Image.Image]] = None, *,
+           draft: bool = False) -> Image.Image:
+    """解码并缩到长边 `edge` 的结果（按源文件指纹、长边和解码方式缓存）。返回副本。
 
-    `loader` 负责返回**全分辨率**解码图；`fit(img, edge)` 负责缩放（缺省用
+    `loader` 默认返回全分辨率解码图，使用 JPEG 草稿解码时传 draft=True 隔离缓存。
+    `fit(img, edge)` 负责缩放（缺省用
     `preview._fit_long_edge` 的等价实现）。`edge <= 0` 时不做缩放（等价 decoded）。
     """
-    key = (os.path.abspath(path), _stamp(path), int(edge))
+    key = (os.path.abspath(path), _stamp(path), int(edge), draft)
     if int(edge) <= 0:
         return decoded(path, loader)
 

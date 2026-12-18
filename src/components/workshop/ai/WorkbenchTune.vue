@@ -28,7 +28,6 @@ import {
   enumText,
   opLabel,
   paramViews,
-  sliderOf,
   stepSummary,
   tuneOffKey,
   type TuneOff,
@@ -213,7 +212,7 @@ function onSelect(step: WbChainStep, key: string, e: Event): void {
                       ? isOff(step.uid, p.key)
                         ? "不处理"
                         : enumText(step, p.key)
-                      : `${sliderOf(step, p.key)}%`
+                      : p.value
                   }}
                 </span>
               </div>
@@ -232,9 +231,12 @@ function onSelect(step: WbChainStep, key: string, e: Event): void {
                 v-else-if="p.kind === 'range'"
                 class="wt-range"
                 type="range"
-                min="0"
-                max="100"
-                :value="sliderOf(step, p.key)"
+                :min="p.min"
+                :max="p.max"
+                :step="p.step"
+                :value="p.slider"
+                :aria-label="p.label"
+                :aria-valuetext="p.value"
                 :disabled="disabled || stepOff(step)"
                 @input="onRange(step, p.key, $event)"
               />
