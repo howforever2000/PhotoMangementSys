@@ -1,12 +1,13 @@
 """画质增强工作流（FEAT-152 → 切本机）：每张图 → Real-ESRGAN 超分 → 落盘。
 
-历史上这条链路走云端 provider（提示词超分）；现在与「画质修复」同一本机链路
-（`localmodels.run_esrgan`）：纯本机 Real-ESRGAN 超分放大 + 去噪，输出高清 JPG 副本。
-（GFPGAN 人脸修复已下线，两条链路都不再做脸部重绘。）
+历史上这条链路走云端 provider（提示词超分）；现在与已下线的「画质修复」共用
+同一条本机链路（`localmodels.run_esrgan`）：纯本机 Real-ESRGAN 超分放大 + 去噪，
+输出高清 JPG 副本。（GFPGAN 人脸修复已下线，不再做脸部重绘。）
 纯本机、零付费、照片不出本机。模型缺失时明确报错，不假跑。
 
-性能纪律与 `workflows/restore.py` 同一口径：超大图先按长边 2000 缩，
-tile=256 是 DML 最优单块尺寸（实测 512 反而更慢），不要动。
+性能纪律：超大图先按长边 2000 缩，tile=256 是 DML 最优单块尺寸
+（实测 512 反而更慢），不要动。ESRGAN 每张要跑几十次 `gpu_lock`
+（DML 设备级串行，硬约束），照片级并行提速有限，不要指望并行调参。
 """
 from __future__ import annotations
 

@@ -12,7 +12,7 @@
 #
 # 为什么必须打包 numpy / onnxruntime（曾经的 excludes 是错的）：
 #   `server.py` → `jobs.py` → `workflows/__init__.py` 在 import 阶段就无条件加载
-#   film_sim / restore，而它们直接 `import numpy`（film_sim.py）与惰性 import
+#   film_sim / upscale，而它们直接 `import numpy`（film_sim.py）与惰性 import
 #   onnxruntime（localmodels.py）。把 numpy 放进 excludes 的结果不是「本地增强不可用」，
 #   而是**整个 ai-server.exe 在 import 阶段就崩**，云端工具也一起不可用。
 #   发布版要做到「下载即用」，这两个包必须随包分发。

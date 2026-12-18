@@ -3,6 +3,38 @@
   "description": "重点功能记录档案：记录功能的目的、实现方式和技术亮点，供项目发展与参考",
   "features": [
     {
+      "id": "FEAT-292",
+      "name": "创意工坊左栏收敛：下线画质修复（只留超分）+ 光影与景深并入单步工具栏 + 搜索行合并",
+      "module": "python/ai_studio/{op_catalog.json,workflows/__init__.py}、src/views/Workshop.vue、src/components/workshop/ToolIcon.vue、src/components/settings/{ModelManageSection.vue,ModelDownloadsSection.vue}、src/components/workshop/ai/AiSettingsDialog.vue、src/utils/{toolCatalog.ts,toolCatalog.test.ts,aiPresets.ts,modelOrigin.ts}",
+      "status": "done",
+      "purpose": "用户需求（截图+文字）：① 画质修复功能去除，只留超分；② 小功能点重新布局，简约优雅但保留必要说明提示；③ 光影与景深放到小组件（单步工具）栏目。",
+      "implementation": {
+        "R1下线画质修复": "restore 与 upscale 共用同一条 Real-ESRGAN 链路（localmodels.run_esrgan），功能完全重合。op_catalog.json 删 tools.restore（唯一真相源：前端/工作台/Rust 白名单/spec hiddenimports 自动收敛）；删 workflows/restore.py + REGISTRY 条目（upscale.py docstring 并入性能纪律：tile=256 DML 最优、gpu_lock 串行）；删 RestoreTool.vue / RESTORE_SCALES / ToolIcon restore 分支；注释与文案口径统一改「画质增强」（AiSettingsDialog / ModelManageSection / ModelDownloadsSection / model_dl.rs / ai_service.rs / modelOrigin / workbenchPlan / main.css）。",
+        "R2光影与景深并入": "op_catalog.json groups 新增 light「光影与景深」组（紧跟 tone），scene_relight / depth_bokeh 算子 group: tone→light；工坊左栏顶层独立分区删除（含收起图标轨独立段），两个算子作为 light 组条目渲染进单步工具手风琴，点击仍带素材跳工作台（openDepthEffect），条目带 ↗ 区分「离开本页」与「在本页开面板」。Workshop.vue 左栏条目收敛为 NavItem union（tool | depth）：navGroups 按 GROUPS 重建 + depth 伪条目注入（singleToolsByGroup 会滤空组），展开态/收起轨/搜索共用同一份条目模型与顺序。",
+        "R3布局收敛": "单步工具区搜索框与「全部展开/折叠」合并为同行（.side-searchrow），折叠钮从独占一行改为搜索行右侧 28px 方钮；左栏顶层分区 3→2（快速出图 / 单步工具），单步工具分组 5→6（影调与滤镜 / 光影与景深 / 人像 / 画质 / 创作 / 处理），画质组只剩画质增强 1 项。必要提示全保留：搜索、来源角标、悬停 title、全部展开/折叠、运行中圆点。",
+        "守卫测试": "toolCatalog.test.ts 新增「画质修复已下线」断言：TOOLS 无 restore、local_upscale 只允许 upscale 一个工具入口、groups 声明 light、两个深度算子 group=light。"
+      },
+      "highlights": [
+        "删工具只改 op_catalog.json 一处：Workshop 左栏、工作台候选、Rust tool_policy 白名单、spec hiddenimports 全部自动收敛，测试双向核对兜住。",
+        "光影与景深走「组注入」而不是「改成工具」：算子没有面板组件、点击是路由跳转，强改成工具会引入假面板；NavItem union 让同栏两种落点共享一套交互语法。",
+        "搜索行合并后省下的行高正好抵消新增 light 组带来的变高，左栏总高基本不变。"
+      ],
+      "tests": [
+        "node --test 前端 538/538 OK（含新断言）",
+        "vue-tsc --noEmit exit 0；vite build exit 0（2.77s）",
+        "python pytest test_catalog_registry/test_catalog_norm/test_ai_studio_jobs 12 passed",
+        "python REGISTRY 导入检查：restore 不在 REGISTRY、14 个工作流齐"
+      ],
+      "related_files": [
+        "python/ai_studio/op_catalog.json",
+        "src/views/Workshop.vue",
+        "src/utils/toolCatalog.test.ts",
+        "src/components/workshop/ai/UpscaleTool.vue"
+      ],
+      "created_at": "2026-12-19T16:40:00+08:00",
+      "updated_at": "2026-12-19T16:40:00+08:00"
+    },
+    {
       "id": "FEAT-274",
       "name": "创意工坊三项优化：创意组合加「拼图」组件 / 渲染过程只显示总耗时+进度条+每步速度 / 工作台新增左右并排对比",
       "module": "python/ai_studio/{op_catalog.json,ops_local.py,frame_render.py,renderopts.py,workflows/recipe.py,preview.py,previewcache.py,schemas.py,server.py,jobs.py}、src-tauri/src/ai_studio.rs、src/utils/{workbenchPlan.ts,workshopUi.ts,previewCache.ts}、src/components/workshop/{FrameTool.vue,CollageTool.vue}、src/components/workshop/ai/{WorkbenchSteps.vue,WorkbenchCompare.vue,JobStepsPanel.vue}、src/views/{Workshop.vue,AiWorkbench.vue}",

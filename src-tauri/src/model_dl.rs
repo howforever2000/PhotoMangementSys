@@ -273,7 +273,7 @@ fn specs() -> Vec<DlSpec> {
         pin: None,
     }];
 
-    // 本地增强大模型（FEAT-164）：创意工坊「工具」组的画质修复 + AI 智能修图的
+    // 本地增强大模型（FEAT-164）：创意工坊「工具」组的画质增强 + AI 智能修图的
     // 本地组件共用同一批权重。
     //
     // 为什么进本表而不是继续「给外链让用户放文件」：
@@ -415,11 +415,11 @@ fn specs() -> Vec<DlSpec> {
             required: false,
             expect_bytes: 15_000_000,
         },
-        // 本地增强：创意工坊「工具」组画质修复与 AI 本地组件共用（FEAT-164）
+        // 本地增强：创意工坊「工具」组画质增强与 AI 本地组件共用（FEAT-164）
         DlSpec {
             name: "local-esrgan",
             label: "本地增强 · Real-ESRGAN ×4 超分",
-            note: "69MB · 本机超分（画质修复 / AI 本地组件），无需联网、免费",
+            note: "69MB · 本机超分（画质增强 / AI 本地组件），无需联网、免费",
             repo: "",
             files: LOCAL_ESRGAN,
             required: false,

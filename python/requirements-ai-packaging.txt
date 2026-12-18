@@ -6,7 +6,7 @@
 #
 # numpy and onnxruntime are REQUIRED (not optional):
 #   jobs.py imports workflows/__init__.py at startup, which imports film_sim
-#   (imports numpy) and restore (lazy-imports onnxruntime). Without them the
+#   (imports numpy) and upscale (lazy-imports onnxruntime). Without them the
 #   whole ai-server.exe dies on import, taking the cloud tools down with it.
 #
 # onnxruntime pin rationale: matches the VCR side (onnxruntime-directml==1.24.4)

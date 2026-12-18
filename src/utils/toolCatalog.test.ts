@@ -137,6 +137,21 @@ describe("前端适配层", () => {
     assert.equal(OPS.find((x) => x.id === "ocr"), undefined);
   });
 
+  test("画质修复已下线：只剩画质增强（超分）一个入口，共用 local_upscale 算子", () => {
+    assert.equal(TOOLS.find((x) => x.id === "restore"), undefined);
+    // 算子保留：upscale（画质增强）继续走同一条 Real-ESRGAN 链路
+    const up = OPS.find((x) => x.id === "local_upscale");
+    assert.ok(up, "local_upscale 算子必须保留");
+    const upscale = TOOLS.filter((x) => x.op === "local_upscale");
+    assert.equal(upscale.length, 1, "local_upscale 只允许一个工具入口");
+    assert.equal(upscale[0].id, "upscale");
+    // 光影与景深分组已声明，且两个深度算子归入 light 组（不再是顶层独立分区）
+    assert.ok(GROUPS.find((g) => g.id === "light"), "groups 必须声明 light 组");
+    for (const id of ["scene_relight", "depth_bokeh"]) {
+      assert.equal(OPS.find((x) => x.id === id)?.group, "light");
+    }
+  });
+
   test("defaultParams / toolLabel 由 catalog 派生", () => {
     const op = OPS.find((o) => o.id === "face_reshape")!;
     assert.deepEqual(defaultParams(op), { slim: 0.15, eyes: 0.2, eye_bright: 0.1, nose: 0 });

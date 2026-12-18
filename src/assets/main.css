@@ -258,7 +258,7 @@ body.theme-on-image .pm-reading-surface {
 
 /* 工具面板里的独立长说明（.ai-note-block）：
    与 .pm-reading-surface 同一套承载面。实测这类说明在星空壁纸上的 p05 最低到
-   3.86:1（ocr / restore / local_beauty 的「下载完成后立即可用…」段）——
+   3.86:1（ocr / upscale / local_beauty 的「下载完成后立即可用…」段）——
    注意它们虽然写在 .ai-panel 里，但 .ai-panel 的底色只有 6% 灰（--hover），
    几乎等于没有承载，所以仍要单独给一层。
    行内小注（带内联 style 的 .ai-note）不加 —— 它们是参数旁的补充，

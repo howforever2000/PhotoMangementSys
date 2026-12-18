@@ -113,7 +113,7 @@ export function opStage(op: string): number {
 /**
  * 算子在界面上的名字。
  * 优先取「映射到这个算子的工具名」——用户认识的是工坊里那个入口（智能调色 / 胶片模拟 /
- * 本地美颜 / 画质修复），不是算子内部名（自适应调色 / 分区磨皮 / 本机超分）。
+ * 本地美颜 / 画质增强），不是算子内部名（自适应调色 / 分区磨皮 / 本机超分）。
  */
 export function opLabel(op: string): string {
   const tool = TOOLS.find((t) => t.op === op);

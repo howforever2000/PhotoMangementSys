@@ -8,6 +8,11 @@
       "desc": "只改颜色与质感，构图与物体形状保持不变"
     },
     {
+      "id": "light",
+      "label": "光影与景深",
+      "desc": "重打光与虚化：按场景深度调整光照或焦外"
+    },
+    {
       "id": "portrait",
       "label": "人像",
       "desc": "人脸与皮肤；默认只动皮肤质感，不动脸型"
@@ -369,7 +374,7 @@
       "desc": "用场景深度估计表面朝向，调整光源方位、高度、强度和色温。",
       "backend": "local",
       "stage": 8,
-      "group": "tone",
+      "group": "light",
       "module": "ai_studio.depth",
       "params": {
         "azimuth": {
@@ -424,7 +429,7 @@
       "desc": "选择相对对焦距离，通过模拟光圈控制焦外虚化和光斑形状。",
       "backend": "local",
       "stage": 9,
-      "group": "tone",
+      "group": "light",
       "module": "ai_studio.depth",
       "params": {
         "aperture": {
@@ -854,22 +859,6 @@
       "surface": "single",
       "group": "tone",
       "order": 30,
-      "ready": true,
-      "providerPolicy": "none"
-    },
-    {
-      "id": "restore",
-      "label": "画质修复",
-      "desc": "Real-ESRGAN 2×/4× 超分，输出高清 JPG 副本（本机、免费）",
-      "icon": "restore",
-      "runtime": "python",
-      "backend": "local",
-      "module": "ai_studio.workflows.restore",
-      "op": "local_upscale",
-      "costModel": "local-free",
-      "surface": "single",
-      "group": "quality",
-      "order": 40,
       "ready": true,
       "providerPolicy": "none"
     },

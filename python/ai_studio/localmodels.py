@@ -1,6 +1,6 @@
 """本地 ONNX 模型推理（Real-ESRGAN 超分 / SCRFD 人脸检测 / 模型就绪判定）。
 
-只做「模型会话管理 + 前向推理」这一件事，供 restore / upscale 工作流复用：
+只做「模型会话管理 + 前向推理」这一件事，供 upscale 工作流复用：
   - get_session    按路径缓存 onnxruntime 会话，优先 DirectML，失败回落 CPU
   - run_esrgan     分块超分（4× 模型），避免大图一次性占满内存
   - detect_faces   交给 facedetect 做 SCRFD 检测

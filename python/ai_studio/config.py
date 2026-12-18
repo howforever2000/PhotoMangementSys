@@ -56,7 +56,7 @@ def port() -> int:
 # 三类工具都跑在 ai_studio 进程内、纯本机、免费：
 #   film_sim       .cube 3D LUT（随包内置，体积小）
 #   color_transfer 纯算法（无模型）
-#   restore        onnxruntime 本地模型（体积大，由用户在工坊内按链接下载）
+#   upscale        onnxruntime 本地模型（体积大，由用户在工坊内按链接下载）
 # ---------------------------------------------------------------------------
 
 _HERE = os.path.dirname(os.path.abspath(__file__))

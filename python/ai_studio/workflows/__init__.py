@@ -1,7 +1,7 @@
 """工作流注册表（FEAT-152 / FEAT-163 / FEAT-169）：tool 名 → run 函数。
 
 云端四工具（journal/beauty/style_transfer/upscale/smart_edit）共用 provider 原语；
-本地工具（film_sim/color_transfer/restore/auto_grade/local_beauty/face_reshape）
+本地工具（film_sim/color_transfer/auto_grade/local_beauty/face_reshape）
 纯本机、零付费，只在这里做分发。
 """
 from . import (
@@ -15,7 +15,6 @@ from . import (
     local_beauty,
     reshape,
     recipe,
-    restore,
     smart_edit,
     split,
     style_transfer,
@@ -33,7 +32,6 @@ REGISTRY = {
     # 本地增强（FEAT-163）
     "film_sim": film_sim.run,
     "color_transfer": color_transfer.run,
-    "restore": restore.run,
     # 本地增强二期（FEAT-165）：零模型自适应调色 + 分区磨皮
     "auto_grade": auto_grade.run,
     "local_beauty": local_beauty.run,

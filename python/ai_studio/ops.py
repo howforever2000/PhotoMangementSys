@@ -31,7 +31,7 @@ from .providers import openai_compat as oc
 from .renderopts import EMPTY as EMPTY_CTX, RunContext
 from .workflows.base import edit_input_bytes, to_image
 
-# 本地超分输入的长边上限：与 workflows/restore.py 同一口径，避免几百 MP 的内存峰值
+# 本地超分输入的长边上限：与 workflows/upscale.py 同一口径，避免几百 MP 的内存峰值
 _LOCAL_UP_MAX_LONG = 2000
 
 

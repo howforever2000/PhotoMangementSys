@@ -1,7 +1,7 @@
 """SCRFD 人脸检测（纯 numpy + Pillow，无 cv2 依赖）。
 
-只做「给一张图，返回人脸框 + 5 点关键点」这一件事，供 restore 工作流在贴回
-GFPGAN 修复结果前定位人脸。SCRFD 输出为 stride 8/16/32 三档、每格 2 锚点，
+只做「给一张图，返回人脸框 + 5 点关键点」这一件事，供 localmodels（超分 / 磨皮前的
+人脸定位与分块保护）等本地链路复用。SCRFD 输出为 stride 8/16/32 三档、每格 2 锚点，
 需 distance2bbox 解码；支持 2D 扁平式（本项目 det_10g.onnx）与 4D 通道式两种导出。
 
 解码逻辑源自 python/vcr/services/face_service.py 的向量化实现；这里做的是

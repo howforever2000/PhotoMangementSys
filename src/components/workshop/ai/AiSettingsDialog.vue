@@ -344,7 +344,7 @@ async function openModelsDir() {
       modelsDir.value = await inv<string>("model_dir");
     }
     if (!modelsDir.value) {
-      notify.info("模型目录未知", "下载任一本地模型后可再次尝试；也可在创意工坊的画质修复里查看目录");
+      notify.info("模型目录未知", "下载任一本地模型后可再次尝试；也可在创意工坊的画质增强里查看目录");
       return;
     }
     await invoke("open_folder", { path: modelsDir.value });
@@ -481,7 +481,7 @@ async function openModelsDir() {
               <span class="asd-card-need">本机推理 · 免费 · 离线</span>
             </div>
             <p class="asd-billing-note">
-              「工具」组的画质修复与 AI 智能修图的本地组件共用这两个模型：应用内直接下载（多镜像 /
+              「工具」组的画质增强与 AI 智能修图的本地组件共用这两个模型：应用内直接下载（多镜像 /
               断点续传 / 可取消 / 一键补全），下完即用。不下载也能用胶片模拟与参考图调色
               （内置 LUT + 纯算法，不依赖任何模型）。
             </p>

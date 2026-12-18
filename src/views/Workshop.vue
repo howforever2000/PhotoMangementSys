@@ -13,8 +13,9 @@
  *   ① 一键出片（默认落地页）：选图 → 选配方 → 出片，不暴露任何单算子
  *   ② 工作台：独立路由 /workshop/workbench，进入时**默认载入本页素材托盘**；
  *      三条路线（配方 / 模型理解 / 创意组合）+ 前后对比 + 批量出片
- *   ③ 单步工具：默认折叠，按**类型**分组（影调与滤镜 / 人像 / 画质 / 创作 / 处理），
- *      规划中项沉底
+ *   ③ 单步工具：默认折叠，按**类型**分组（影调与滤镜 / 光影与景深 / 人像 / 画质 /
+ *      创作 / 处理），规划中项沉底；光影与景深（场景重建光 / 景深虚化）不是工具
+ *      而是带素材跳工作台的算子入口，在栏里与工具同构展示（↗ 区分）
  *
  * FEAT-197 把 ② 从「批量套用」改名为「工作台」：它已经不是「把某个配方套到一批图」
  * 的单向动作，而是一个能看前后对比、能选三条路线、能自己拼组件的工作空间。
@@ -41,7 +42,6 @@ import UpscaleTool from "../components/workshop/ai/UpscaleTool.vue";
 import SmartEditTool from "../components/workshop/ai/SmartEditTool.vue";
 import FilmSimTool from "../components/workshop/ai/FilmSimTool.vue";
 import ColorTransferTool from "../components/workshop/ai/ColorTransferTool.vue";
-import RestoreTool from "../components/workshop/ai/RestoreTool.vue";
 import AutoGradeTool from "../components/workshop/ai/AutoGradeTool.vue";
 import LocalBeautyTool from "../components/workshop/ai/LocalBeautyTool.vue";
 import LocalReshapeTool from "../components/workshop/ai/LocalReshapeTool.vue";
@@ -50,10 +50,12 @@ import CollageTool from "../components/workshop/CollageTool.vue";
 import OriginTag from "../components/workshop/ai/OriginTag.vue";
 import { pickPhotos } from "../composables/useOpenDialog";
 import {
+  GROUPS,
   primaryTool,
   singleToolsByGroup,
   toolById,
   TOOLS,
+  type GroupDef,
   type ToolDef as CatalogToolDef,
 } from "../utils/toolCatalog";
 import { isWorkshopTool, type WorkshopToolId } from "../stores/workshopUi";
@@ -132,7 +134,6 @@ const TOOL_COMPONENTS: Record<string, unknown> = {
   frame: FrameTool,
   collage: CollageTool,
   color_transfer: ColorTransferTool,
-  restore: RestoreTool,
   auto_grade: AutoGradeTool,
   local_beauty: LocalBeautyTool,
   face_reshape: LocalReshapeTool,
@@ -142,15 +143,76 @@ const primary = primaryTool();
 const grouped = singleToolsByGroup();
 const singleOpen = ref(false);
 
+/* ---------------- 左栏条目模型：单步工具 + 光影与景深（同一形状） ----------------
+
+「光影与景深」不再是顶层独立分区：场景重建光 / 景深虚化作为 light 组的两个条目
+渲染进单步工具手风琴。它们不是工具（没有面板组件，点击后带素材跳工作台），
+所以左栏条目用一个小 union 统一形状 —— 同栏同构，不搞两套交互语法。
+注入是纯展示口径：不改工具归属、不改后端能力（FEAT-169 的同一纪律）。 */
+
+type NavItem =
+  | { kind: "tool"; tool: CatalogToolDef; icon: string }
+  | { kind: "depth"; op: (typeof DEPTH_OPS)[number]; label: string; icon: string; desc: string };
+
+const depthItems: NavItem[] = DEPTH_OPS.map((op) => ({
+  kind: "depth",
+  op,
+  label: opLabel(op),
+  icon: op,
+  desc: `带入当前素材，在工作台单独调整${opLabel(op)}`,
+}));
+
+const toolItem = (t: CatalogToolDef): NavItem => ({ kind: "tool", tool: t, icon: t.icon });
+
 /**
- * 收起态图标轨的工具顺序：把所有分组摊平，按原有 order 排。
+ * 左栏分组（展开态与收起轨共用一份顺序）：catalog groups 顺序 + light 组注入深度算子。
+ * light 组在 catalog 里没有工具（scene_relight / depth_bokeh 是算子不是工具），
+ * singleToolsByGroup 会滤掉空组 —— 所以这里按 GROUPS 重建，把 depth 伪条目补回去。
+ */
+const navGroups = computed<Array<GroupDef & { items: NavItem[] }>>(() => {
+  const byId = new Map(grouped.map((g) => [g.id, g.items]));
+  const out: Array<GroupDef & { items: NavItem[] }> = [];
+  for (const g of GROUPS) {
+    const items: NavItem[] = g.id === "light" ? [...depthItems] : [];
+    items.push(...(byId.get(g.id) ?? []).map(toolItem));
+    if (items.length) out.push({ ...g, items });
+  }
+  return out;
+});
+
+/**
+ * 收起态图标轨的条目顺序：把所有分组摊平。
  *
  * 摊平而不是保留分组 —— 40px 宽的轨里放不下分组头，而收起态的目的是
  * 「快速换工具」，需要的是**一列可直接点的图标**，不是再来一层折叠。
- * 顺序沿用分组顺序（grouped 已按 catalog 的 groups 顺序与 order 排好），
+ * 顺序沿用分组顺序（navGroups 已按 catalog 的 groups 顺序排好），
  * 所以展开 / 收起两次看到的相对次序一致，不会让人觉得「换了地方」。
  */
-const railTools = computed<CatalogToolDef[]>(() => grouped.flatMap((g) => g.items));
+const railTools = computed<NavItem[]>(() => navGroups.value.flatMap((g) => g.items));
+
+function itemKey(it: NavItem): string {
+  return it.kind === "tool" ? it.tool.id : `op:${it.op}`;
+}
+function itemLabel(it: NavItem): string {
+  return it.kind === "tool" ? it.tool.label : it.label;
+}
+function itemDesc(it: NavItem): string {
+  return it.kind === "tool" ? it.tool.desc : it.desc;
+}
+function itemReady(it: NavItem): boolean {
+  return it.kind !== "tool" || it.tool.ready;
+}
+function itemBusy(it: NavItem): boolean {
+  return it.kind === "tool" && toolBusy(it.tool.id);
+}
+function itemActive(it: NavItem): boolean {
+  return it.kind === "tool" && active.value === it.tool.id;
+}
+/** 条目点击：工具走 selectTool，光影与景深走工作台跳转（同栏两种落点） */
+function activateItem(it: NavItem): void {
+  if (it.kind === "depth") openDepthEffect(it.op);
+  else selectTool(it.tool);
+}
 
 /* ---------------- 单步工具：分组手风琴 + 搜索（BUG-2026-1122-009） ---------------- */
 
@@ -188,23 +250,21 @@ function ensureGroupVisible(groupId: string) {
 
 /**
  * 按搜索词过滤后的分组列表。
- * 搜到工具名、描述或分组名都算命中 —— 分组名命中时整组都留下，
+ * 搜到条目名、描述或分组名都算命中 —— 分组名命中时整组都留下，
  * 否则搜「人像」会把「人像」组里的工具全滤掉，用户以为没搜到。
  */
 const filteredGroups = computed(() => {
   const q = toolQuery.value.trim().toLowerCase();
-  if (!q) return grouped;
-  const out: typeof grouped = [];
-  for (const g of grouped) {
+  if (!q) return navGroups.value;
+  const hit = (it: NavItem) =>
+    itemLabel(it).toLowerCase().includes(q) || itemDesc(it).toLowerCase().includes(q) ||
+    (it.kind === "tool" && it.tool.id.toLowerCase().includes(q));
+  const out: typeof navGroups.value = [];
+  for (const g of navGroups.value) {
     const groupHit = g.label.toLowerCase().includes(q);
     const items = groupHit
       ? g.items
-      : g.items.filter(
-          (t) =>
-            t.label.toLowerCase().includes(q) ||
-            t.desc.toLowerCase().includes(q) ||
-            t.id.toLowerCase().includes(q),
-        );
+      : g.items.filter(hit);
     if (items.length) out.push({ ...g, items });
   }
   return out;
@@ -435,25 +495,19 @@ function selectTool(t: CatalogToolDef) {
           <span class="rail-sep" aria-hidden="true" />
 
           <button
-            v-for="op in DEPTH_OPS" :key="op" type="button" class="rail-item"
-            :title="opLabel(op)" :aria-label="opLabel(op)" @click="openDepthEffect(op)"
-          >
-            <ToolIcon :name="op" :size="17" />
-          </button>
-
-          <button
-            v-for="t in railTools"
-            :key="t.id"
+            v-for="it in railTools"
+            :key="itemKey(it)"
             class="rail-item"
-            :class="{ on: active === t.id, planned: !t.ready }"
+            :class="{ on: itemActive(it), planned: !itemReady(it) }"
             type="button"
-            :title="t.ready ? `${t.label} · ${t.desc}` : `${t.label}（规划中）`"
-            :aria-label="t.label"
-            @click="selectTool(t)"
+            :title="itemReady(it) ? `${itemLabel(it)} · ${itemDesc(it)}` : `${itemLabel(it)}（规划中）`"
+            :aria-label="itemLabel(it)"
+            @click="activateItem(it)"
           >
-            <ToolIcon :name="t.icon" :size="17" />
-            <span v-if="toolBusy(t.id)" class="side-dot" aria-hidden="true" />
-            <span v-else-if="!t.ready" class="rail-plan" aria-hidden="true" />
+            <ToolIcon :name="it.icon" :size="17" />
+            <span v-if="itemBusy(it)" class="side-dot" aria-hidden="true" />
+            <span v-else-if="!itemReady(it)" class="rail-plan" aria-hidden="true" />
+            <span v-else-if="it.kind === 'depth'" class="rail-arrow" aria-hidden="true">↗</span>
           </button>
         </div>
 
@@ -484,18 +538,6 @@ function selectTool(t: CatalogToolDef) {
         </div>
 
         <div class="side-group" v-if="!ui.navCollapsed">
-          <h3 class="side-h">光影与景深</h3>
-          <button
-            v-for="op in DEPTH_OPS" :key="op" type="button" class="side-item"
-            :title="`带入当前素材，在工作台单独调整${opLabel(op)}`" @click="openDepthEffect(op)"
-          >
-            <span class="side-ico"><ToolIcon :name="op" :size="15" /></span>
-            <span class="side-name">{{ opLabel(op) }}</span>
-            <span class="side-arrow" aria-hidden="true">↗</span>
-          </button>
-        </div>
-
-        <div class="side-group" v-if="!ui.navCollapsed">
           <button class="side-toggle" type="button" :aria-expanded="singleOpen" @click="singleOpen = !singleOpen">
             <h3 class="side-h">单步工具</h3>
             <span class="side-chevron" :class="{ open: singleOpen }" aria-hidden="true">›</span>
@@ -503,27 +545,28 @@ function selectTool(t: CatalogToolDef) {
 
           <template v-if="singleOpen">
             <!--
-              工具搜索（BUG-2026-1122-009）：14 个工具不再靠扫读。
-              放在分组之上 —— 搜索是"跨分组找"的入口，位置必须在所有分组之上。
+              工具搜索（BUG-2026-1122-009）：15 个条目不再靠扫读。
+              放在分组之上 —— 搜索是“跨分组找”的入口，位置必须在所有分组之上。
+              搜索框与「全部展开/折叠」同行：折叠按钮是低频旁路，不配独占一行。
             -->
-            <label class="side-search">
-              <svg viewBox="0 0 16 16" aria-hidden="true">
-                <circle cx="7" cy="7" r="4.2" />
-                <path d="M10 10l3.5 3.5" />
-              </svg>
-              <input
-                v-model="toolQuery"
-                type="search"
-                placeholder="搜工具"
-                aria-label="搜索单步工具"
-                @keydown.esc="toolQuery = ''"
-              />
-            </label>
+            <div class="side-searchrow">
+              <label class="side-search">
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <circle cx="7" cy="7" r="4.2" />
+                  <path d="M10 10l3.5 3.5" />
+                </svg>
+                <input
+                  v-model="toolQuery"
+                  type="search"
+                  placeholder="搜工具"
+                  aria-label="搜索单步工具"
+                  @keydown.esc="toolQuery = ''"
+                />
+              </label>
 
-            <!-- 全部展开 / 全部折叠：作用于当前可见分组（搜索时只影响命中的组）。
-                 用双箭头图标而不是四个字：左栏只有 168px，一行文字会把搜索框与分组头
-                 挤在一起；图标 + title 既占得少，语义也直（向下=摊开，向上=收起）。 -->
-            <div class="side-acts">
+              <!-- 全部展开 / 全部折叠：作用于当前可见分组（搜索时只影响命中的组）。
+                   图标 + title：左栏只有 168px，一行文字会把搜索框与分组头
+                   挤在一起；图标既占得少，语义也直（向下=摊开，向上=收起）。 -->
               <button
                 class="side-act"
                 type="button"
@@ -573,22 +616,24 @@ function selectTool(t: CatalogToolDef) {
 
               <div v-show="groupOpen(g.id)" class="side-sub-items">
                 <button
-                  v-for="t in g.items"
-                  :key="t.id"
+                  v-for="it in g.items"
+                  :key="itemKey(it)"
                   class="side-item"
-                  :class="{ on: active === t.id }"
+                  :class="{ on: itemActive(it) }"
                   type="button"
-                  :title="t.ready ? t.desc : `${t.desc}（规划中）`"
-                  @click="selectTool(t)"
+                  :title="itemDesc(it)"
+                  @click="activateItem(it)"
                 >
-                  <span class="side-ico"><ToolIcon :name="t.icon" :size="15" /></span>
-                  <span class="side-name">{{ t.label }}</span>
-                  <span v-if="toolBusy(t.id)" class="side-dot" title="任务运行中" aria-label="任务运行中" />
-                  <span v-else-if="!t.ready" class="side-tag">规划</span>
+                  <span class="side-ico"><ToolIcon :name="it.icon" :size="15" /></span>
+                  <span class="side-name">{{ itemLabel(it) }}</span>
+                  <span v-if="itemBusy(it)" class="side-dot" title="任务运行中" aria-label="任务运行中" />
+                  <span v-else-if="!itemReady(it)" class="side-tag">规划</span>
+                  <!-- 光影与景深：不在工坊内开面板，带素材跳工作台，用 ↗ 与工具区分 -->
+                  <span v-else-if="it.kind === 'depth'" class="side-arrow" aria-hidden="true">↗</span>
                   <!-- 来源角标（FEAT-199）：本机算法 / 本机模型 / API 模型·本地 / API 模型·云端 / 未配置。
                        左栏窄，用 short 形态（本机 / 本地 API / 云端 API）；完整标签在标题行。
                        悬停说明由 OriginTag 自带。 -->
-                  <OriginTag v-else :info="originTag(t.id)" variant="short" />
+                  <OriginTag v-else :info="originTag(it.tool.id)" variant="short" />
                 </button>
               </div>
             </template>
@@ -750,7 +795,7 @@ function selectTool(t: CatalogToolDef) {
 /* 收起态图标轨：一列可直接点的图标。
    40px 宽下每项 30px 见方，图标 17px —— 命中区比展开态的行高（27px）还大一点，
    收起不是「变得更难点」，而是「少看了字、少了可点面积上的歧义」。
-   图标轨比展开态高（16 项 × 33px ≈ 528px），矮窗口（本项目最小 600px 高）会溢出
+   图标轨比展开态高（15 项 × 33px ≈ 495px），矮窗口（本项目最小 600px 高）会溢出
    视口 —— 所以它自己滚，而不是把页面撑长（.ws-side 是 sticky，撑长后底部永远够不着）。 */
 .side-rail {
   display: flex;
@@ -922,13 +967,21 @@ function selectTool(t: CatalogToolDef) {
 }
 
 /* 工具搜索框：跨分组找工具的入口，位置在所有分组之上。
-   高度 28px：与 .side-item 同档，别做成一条缝。 */
+   与右侧「全部展开/折叠」同行（.side-searchrow）：折叠是低频旁路，
+   不配独占一行 —— 省下的行高正好抵消新增 light 组带来的变高。 */
+.side-searchrow {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 8px;
+}
 .side-search {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex: 1;
+  min-width: 0;
   height: 28px;
-  margin: 8px 0 2px;
   padding: 0 9px;
   border-radius: var(--r-ui);
   background: var(--slip-fill, rgba(255, 255, 255, 0.034));
@@ -968,24 +1021,22 @@ function selectTool(t: CatalogToolDef) {
   color: var(--fg-2);
 }
 
-/* 全部展开 / 全部折叠：与分组头左缘对齐的一个图标按钮。
+/* 全部展开 / 全部折叠：与搜索框同行的一个图标按钮（宽度同 .side-collapse，
+   顶栏两个 22px 方钮左右呼应）。
    不做成主按钮 —— 它是「看全部」的旁路入口，不是默认路径。 */
-.side-acts {
-  display: flex;
-  gap: 4px;
-  margin: 6px 0 0 9px;
-}
 .side-act {
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
+  width: 28px;
+  height: 28px;
+  margin: 0;
   padding: 0;
   border: 1px solid var(--c-rule);
-  border-radius: 5px;
+  border-radius: var(--r-ui);
   background: none;
   color: var(--fg-2);
   cursor: pointer;
+  flex-shrink: 0;
   transition:
     color var(--dur-2) var(--ease-out),
     border-color var(--dur-2) var(--ease-out);
@@ -1016,6 +1067,18 @@ function selectTool(t: CatalogToolDef) {
 .side-arrow {
   font-size: var(--fs-meta);
   color: var(--fg-2);
+}
+
+/* 光影与景深组条目：与工具项同形（同一 .side-item），仅多一个 ↗ ——
+   语义是「带你离开本页去工作台」，不是「在本页开面板」。
+   悬停时箭头跟文字一起提亮，与「工作台」入口（.side-arrow）同一套语言。 */
+.side-item .side-arrow {
+  flex-shrink: 0;
+  transition: color var(--dur-2) var(--ease-out);
+}
+.side-item:hover .side-arrow,
+.side-item.on .side-arrow {
+  color: var(--fg);
 }
 
 /* 分组小标：与全站小标同一字阶（9.5px / .15em / 600 / --fg-2） */

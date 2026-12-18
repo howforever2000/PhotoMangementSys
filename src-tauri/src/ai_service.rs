@@ -218,7 +218,7 @@ fn spawn(app: &tauri::AppHandle, port: u16) -> Result<u32, String> {
     //
     // 不注入的话 Python 侧按 `python/models` 自行推算：开发态恰好相同，打包态
     // （ai-server.exe 单文件解包到临时目录）会算到临时目录，表现为「设置里下载完成，
-    // 画质修复仍说模型未就绪」（BUG-2026-1112-005）。
+    // 画质增强仍说模型未就绪」（BUG-2026-1112-005）。
     cmd.env("AI_STUDIO_MODELS_DIR", crate::model_dl::models_dir().to_string_lossy().to_string());
     cmd.stdin(Stdio::null());
 

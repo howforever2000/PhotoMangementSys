@@ -72,12 +72,6 @@ export const CT_METHODS: AiOption[] = [
   { value: "histogram", label: "强匹配", hint: "逐通道直方图匹配；仅兼容旧档，界面已不再提供" },
 ];
 
-/** 画质修复（本地）：放大倍数（模型固定 4× 推理，2× 会再缩到目标） */
-export const RESTORE_SCALES: AiOption[] = [
-  { value: "2", label: "2×" },
-  { value: "4", label: "4×" },
-];
-
 /** 智能调色（本地）：风格。key 与 Python `autograde.STYLES` 一一对应 */
 export const AUTOGRADE_STYLES: AiOption[] = [
   { value: "natural", label: "自然", hint: "收一点对比与饱和，尽量不改变画面气质" },
