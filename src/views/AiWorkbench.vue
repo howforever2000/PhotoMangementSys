@@ -1633,6 +1633,7 @@ const previewNote = computed(() => {
                 <WorkbenchSteps
                   :steps="wb.chain"
                   :disabled="busy"
+                  :photo-path="currentPath"
                   @add="addStep"
                   @remove="wb.removeChainOp"
                   @toggle="wb.toggleChainOp"

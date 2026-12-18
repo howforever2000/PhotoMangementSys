@@ -29,6 +29,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
 import { GROUPS, localToolDefs } from "../../../utils/toolCatalog";
 import { isDepthEffect } from "../../../utils/previewSchedule";
+import RelightStage from "./RelightStage.vue";
 import { originOfOp, type OriginInfo } from "../../../utils/modelOrigin";
 import type { AiSettings } from "../../../types/ai";
 import { useNotify } from "../../../composables/useNotify";
@@ -50,6 +51,8 @@ import {
 const props = defineProps<{
   steps: WbChainStep[];
   disabled?: boolean;
+  /** 当前照片路径：传给 3D 太阳光工作台取深度网格（空 = 演示球体） */
+  photoPath?: string;
   /** 已绑定的供应商（FEAT-199）：用于判「云端步」到底是云端 API 还是本机服务 */
   settings?: AiSettings | null;
 }>();
@@ -183,6 +186,12 @@ function addOp(op: string): void {
   emit("add", op);
 }
 
+/** 读一个数值参数（建链时 `defaultStep` 已铺过默认值，缺键回落 0） */
+function numParam(step: WbChainStep, key: string): number {
+  const v = Number(step.params[key] ?? 0);
+  return Number.isFinite(v) ? v : 0;
+}
+
 /** 参考图按钮里只显示文件名（完整路径放 title 提示） */
 function fileNameOf(path: string): string {
   const i = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
@@ -235,6 +244,18 @@ function fileNameOf(path: string): string {
           </div>
 
           <div v-if="openUid === step.uid" class="wbs-params">
+            <!-- 3D 太阳光工作台：拖太阳 = 改方位/仰角，预设一键布光；参数仍写回下面同一组滑杆。
+                 深度模型未就绪/读图失败时组件自己退回演示球体，不阻断调参。 -->
+            <RelightStage
+              v-if="step.op === 'scene_relight'"
+              :photo-path="photoPath"
+              :azimuth="numParam(step, 'azimuth')"
+              :elevation="numParam(step, 'elevation')"
+              :intensity="numParam(step, 'intensity')"
+              :kelvin="numParam(step, 'kelvin')"
+              :disabled="disabled"
+              @param="(key, value) => emit('param', step.uid, key, value)"
+            />
             <p v-if="step.op === 'scene_relight'" class="wbs-tip">
               方位从正前方 0° 起，90° 在右侧，180° 在背后，270° 在左侧。仰角 90° 为顶光。
             </p>
