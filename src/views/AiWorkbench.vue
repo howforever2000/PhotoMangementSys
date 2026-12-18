@@ -67,7 +67,7 @@ import { useNotify } from "../composables/useNotify";
 import { useAiBilling } from "../composables/useAiBilling";
 import { useWorkbenchPreview } from "../composables/useWorkbenchPreview";
 import { DEPTH_OPS, DEPTH_PREVIEW_MAX_EDGE, isDepthEffect } from "../utils/previewSchedule";
-import { DEPTH_MODEL_DOWNLOAD } from "../utils/modelCatalog";
+import { DEPTH_MODEL_DOWNLOAD, downloadNamesOf } from "../utils/modelCatalog";
 import { usePhotoSrcMap } from "../composables/usePhotoSrcMap";
 import { useWorkbenchThumbs } from "../composables/useWorkbenchThumbs";
 import { baseName } from "../utils/pathParts";
@@ -248,9 +248,29 @@ const currentVerdict = computed(() => {
  * 且解码后内存翻十倍），只该在用户明确要看细节时打开。
  */
 const previewFullRes = ref(false);
-const depthMissing = computed(() =>
-  hasDepth.value && contentStore.modelDownloads.find((m) => m.name === DEPTH_MODEL_DOWNLOAD)?.done === false,
+/**
+ * 本链需要的本地模型里还没下载的（下载项 `done=false`）。
+ * 判定与「本地模型管理」列表读同一份 `PYTHON_MODEL_DOWNLOAD` 映射，不写死某个模型名；
+ * 列表未加载（`modelDownloads` 为空）时不当成缺失，避免刚进页就误报。
+ */
+const missingDownloads = computed(() => {
+  const names = downloadNamesOf(chainModelIds.value);
+  return names.filter((n) => contentStore.modelDownloads.find((m) => m.name === n)?.done === false);
+});
+const missingLabels = computed(() => {
+  const list = contentStore.modelDownloads;
+  return missingDownloads.value.map((n) => list.find((m) => m.name === n)?.label || n).join("、");
+});
+/** 本地模型面板（创意工坊公共下载列表）是否展开：缺模型时自动展开 */
+const modelPanelOpen = ref(false);
+watch(
+  missingDownloads,
+  (names) => {
+    if (names.length) modelPanelOpen.value = true;
+  },
+  { immediate: true },
 );
+const depthMissing = computed(() => hasDepth.value && missingDownloads.value.includes(DEPTH_MODEL_DOWNLOAD));
 const depthPreviewFailed = computed(() =>
   hasDepth.value && !!(preview.error.value || preview.dropped.value.some(isDepthEffect)),
 );
@@ -1306,7 +1326,7 @@ const previewNote = computed(() => {
                 @after-load="onEffectLoad"
               >
                 <template #empty>
-                  <span v-if="depthMissing">请先在右侧「本地模型管理」下载深度模型</span>
+                  <span v-if="depthMissing">缺少深度模型 · 在右侧「本地模型管理」下载</span>
                   <span v-else-if="depthPreviewFailed">光影预览失败，请查看右侧提示</span>
                   <span v-else-if="hasDepth && previewOn">正在生成光影预览…</span>
                   <span v-else>尚未出片 · 先跑样片，或直接批量套用</span>
@@ -1605,7 +1625,7 @@ const previewNote = computed(() => {
                   </button>
                 </div>
                 <p v-if="depthMissing" class="side-note side-note-warn" role="status">
-                  请在下方「本地模型管理」下载深度模型。下载完成后自动刷新预览。
+                  缺少深度模型：在下方「本地模型管理」下载，完成后自动刷新预览。
                 </p>
                 <p v-else-if="depthPreviewFailed" class="side-note side-note-warn" role="alert">
                   {{ preview.error.value || "未能生成光影效果，请检查下方「本地模型管理」中的深度模型。" }}
@@ -1620,7 +1640,26 @@ const previewNote = computed(() => {
                   @edit-frame="openLayoutTool"
                 />
                 <div v-if="chainModelIds.length" class="model-hint">
-                  <LocalModelHint :ids="chainModelIds" />
+                  <div class="model-hint-row">
+                    <span :class="{ warn: missingDownloads.length }">
+                      {{
+                        missingDownloads.length
+                          ? `缺少 ${missingDownloads.length} 个本地模型：${missingLabels}`
+                          : "✓ 本地模型已就绪"
+                      }}
+                    </span>
+                    <button
+                      type="button"
+                      class="ai-ghost"
+                      :aria-expanded="modelPanelOpen"
+                      @click="modelPanelOpen = !modelPanelOpen"
+                    >
+                      {{ modelPanelOpen ? "收起" : missingDownloads.length ? "去下载" : "管理" }}
+                    </button>
+                  </div>
+                  <!-- 不传 ids = 创意工坊公共模型下载列表（全部 local-* 本地增强模型），
+                       不再按本链只列一个模型。 -->
+                  <LocalModelHint v-if="modelPanelOpen" />
                 </div>
               </template>
 
@@ -2605,6 +2644,19 @@ body.mat-plain .rail-action {
 }
 .model-hint {
   margin-top: 10px;
+}
+/* 本地模型入口：一行状态 + 展开/收起公共下载列表（缺模型时自动展开） */
+.model-hint-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--color-text-2);
+}
+.model-hint-row .warn {
+  color: var(--color-warn, #d8a657);
 }
 
 .s-row {

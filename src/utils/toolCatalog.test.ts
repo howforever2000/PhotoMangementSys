@@ -169,21 +169,26 @@ describe("跨语言注册点（含 LocalModelHint 第三处）", () => {
     assert.ok(spec.includes("op_catalog.json") && spec.includes("recipes.json"));
   });
 
-  test("本地模型三处同步：config.py ↔ model_dl.rs ↔ LocalModelHint.vue（补第三处）", () => {
+  test("本地模型三处同步：config.py ↔ model_dl.rs ↔ modelCatalog.ts（映射集中处）", () => {
     const c = json("python/ai_studio/op_catalog.json");
     const modelIds = new Set<string>();
     for (const o of c.ops) for (const m of o.requires?.models ?? []) modelIds.add(m);
     const py = read("python/ai_studio/config.py");
     const rs = read("src-tauri/src/model_dl.rs");
-    const vue = read("src/components/workshop/ai/LocalModelHint.vue");
-    // DL_NAMES 是 JS 对象字面量，合法标识符常写成不带引号的 key
-    // （face_landmark_68: "local-landmark"），所以按「key + 冒号」匹配。
-    const hasVueKey = (id: string) => new RegExp(`(?:^|[\\s{])(?:"${id}"|${id})\\s*:`, "m").test(vue);
+    // 映射从 LocalModelHint.vue 的 DL_NAMES 集中到 modelCatalog.ts 的 PYTHON_MODEL_DOWNLOAD：
+    // 工作台的「缺本地模型」判定与下载列表读同一份，不再各抄一遍。
+    const map = read("src/utils/modelCatalog.ts");
+    // JS 对象字面量里合法标识符常写成不带引号的 key（face_landmark_68: "local-landmark"），
+    // 所以按「key + 冒号」匹配。
+    const hasMapKey = (id: string) =>
+      new RegExp(`(?:^|[\\s{])(?:"${id}"|${id})\\s*:`, "m").test(map);
     for (const id of modelIds) {
       if (id === "det_10g") continue; // 扫描侧共用，不在工坊下载表
       assert.ok(py.includes(`"${id}"`), `config.py 漏了模型 ${id}`);
-      assert.ok(hasVueKey(id), `LocalModelHint.DL_NAMES 漏了模型 ${id}`);
+      assert.ok(hasMapKey(id), `modelCatalog.PYTHON_MODEL_DOWNLOAD 漏了模型 ${id}`);
     }
+    // 创意工坊本地模型只能在 Rust 下载表里（否则列表里有、下载时找不到）
+    assert.ok(rs.includes("local-depth-v2-small"), "model_dl.rs 漏了深度模型");
   });
 
   test("前端 types/ai.ts 不再硬编码工具 id 联合", () => {

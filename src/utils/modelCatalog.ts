@@ -21,7 +21,40 @@ export type ModelArea = "scan" | "workshop";
 
 /** 创意工坊本地增强模型的注册名前缀（与 `model_dl.rs` 的 `local-*` 一致） */
 export const WORKSHOP_MODEL_PREFIX = "local-";
-export const DEPTH_MODEL_DOWNLOAD = "local-depth-v2-small";
+
+/**
+ * Python 侧模型 id → Rust 下载表注册名（同一批模型两套命名，FEAT-165 遗留）。
+ *
+ * 集中在这一处：`LocalModelHint`（下载行）、工作台「缺本地模型」判定、跨语言同步测试
+ * 都读它。以前映射写死在 `LocalModelHint.vue` 的 `DL_NAMES` 里，别处要用就得再抄一份
+ * 或者硬编码某个模型名（如深度模型），抄歪了就是「列表里有、判定里没有」。
+ */
+export const PYTHON_MODEL_DOWNLOAD: Readonly<Record<string, string>> = {
+  real_esrgan_x4: "local-esrgan",
+  "gfpgan_1.4": "local-gfpgan",
+  face_parsing_r34: "local-faceparse",
+  face_landmark_68: "local-landmark",
+  paddleocr_rec: "local-ocr-rec",
+  depth_v2_small: "local-depth-v2-small",
+};
+
+/** 深度模型（场景重打光 / 景深虚化共用）在 Rust 下载表里的注册名 */
+export const DEPTH_MODEL_DOWNLOAD = PYTHON_MODEL_DOWNLOAD.depth_v2_small;
+
+/** Python 模型 id → 下载项注册名；未登记的 id 返回 undefined（调用方跳过即可，不编一个假名字）。 */
+export function downloadNameOf(modelId: string): string | undefined {
+  return PYTHON_MODEL_DOWNLOAD[modelId];
+}
+
+/** 一组 Python 模型 id → 去重且保序的下载项注册名（未登记的 id 自动跳过）。 */
+export function downloadNamesOf(modelIds: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const id of modelIds) {
+    const name = downloadNameOf(id);
+    if (name && !out.includes(name)) out.push(name);
+  }
+  return out;
+}
 
 /**
  * 运行时组件：不是模型，只有在「加速分配」分区里才谈得上开关与下载。

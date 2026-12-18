@@ -7,7 +7,15 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
-import { isRuntimeComponent, isWorkshopModel, modelsInArea } from "./modelCatalog.ts";
+import {
+  DEPTH_MODEL_DOWNLOAD,
+  downloadNameOf,
+  downloadNamesOf,
+  PYTHON_MODEL_DOWNLOAD,
+  isRuntimeComponent,
+  isWorkshopModel,
+  modelsInArea,
+} from "./modelCatalog.ts";
 
 const LIST = [
   { name: "person-det" },
@@ -67,5 +75,34 @@ describe("modelsInArea", () => {
     assert.deepEqual(modelsInArea([{ name: "local-esrgan" }, { name: "ocr" }], "scan"), [
       { name: "ocr" },
     ]);
+  });
+});
+
+describe("PYTHON_MODEL_DOWNLOAD（Python id → Rust 下载注册名）", () => {
+  test("每个映射值都是创意工坊分区的 local-* 注册名", () => {
+    for (const name of Object.values(PYTHON_MODEL_DOWNLOAD)) {
+      assert.equal(isWorkshopModel(name), true, `${name} 应该落在创意工坊分区`);
+    }
+  });
+
+  test("深度模型（重打光 / 景深虚化共用）有登记", () => {
+    assert.equal(downloadNameOf("depth_v2_small"), "local-depth-v2-small");
+    assert.equal(DEPTH_MODEL_DOWNLOAD, "local-depth-v2-small");
+    // 常量与映射同源：改映射不会让工作台的缺模型判定指向一个旧名字
+    assert.equal(PYTHON_MODEL_DOWNLOAD.depth_v2_small, DEPTH_MODEL_DOWNLOAD);
+  });
+
+  test("未登记的 id 返回 undefined，不编假的下载名", () => {
+    assert.equal(downloadNameOf("det_10g"), undefined);
+    assert.equal(downloadNameOf(""), undefined);
+  });
+
+  test("downloadNamesOf 去重且保序，跳过未登记项", () => {
+    assert.deepEqual(downloadNamesOf(["depth_v2_small", "real_esrgan_x4", "depth_v2_small"]), [
+      "local-depth-v2-small",
+      "local-esrgan",
+    ]);
+    assert.deepEqual(downloadNamesOf(["det_10g", "face_parsing_r34"]), ["local-faceparse"]);
+    assert.deepEqual(downloadNamesOf([]), []);
   });
 });
