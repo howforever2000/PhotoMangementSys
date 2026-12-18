@@ -84,7 +84,6 @@ async function loadThumbsForVisible(paths: string[]) {
   }
 }
 
-const listEl = ref<HTMLElement | null>(null);
 let io: IntersectionObserver | null = null;
 /** 已挂上观察器的**节点**：函数式 ref 每次重渲染都会重跑，不拦就是每帧几千次 observe。
  *  按节点（而非路径）去重：列表重建后新节点仍会被观察到，不会漏加载缩略图。 */
@@ -568,7 +567,7 @@ watch(
           </button>
         </div>
 
-        <div ref="listEl" class="hit-grid" :style="{ gridTemplateColumns: `repeat(auto-fill, minmax(${cellSize}px, 1fr))` }" @wheel="onGridWheel">
+        <div class="hit-grid" :style="{ gridTemplateColumns: `repeat(auto-fill, minmax(${cellSize}px, 1fr))` }" @wheel="onGridWheel">
           <div
             v-for="h in shownHits"
             :key="h.path"

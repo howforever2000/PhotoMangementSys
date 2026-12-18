@@ -162,10 +162,8 @@ impl<'a> OwnerMatcher<'a> {
 
     /// 文件所属的相册 id（可能多个：嵌套相册时父子都算）
     fn owners_of_file(&mut self, path: &str) -> Vec<i64> {
-        let dir = std::path::Path::new(path)
-            .parent()
-            .and_then(|p| p.to_str())
-            .unwrap_or("");
+        // 数据库可能从 Windows 迁入，不能依赖当前平台 Path 的分隔符规则。
+        let dir = path.rsplit_once(['/', '\\']).map_or("", |(dir, _)| dir);
         if let Some(hit) = self.cache.get(dir) {
             return hit.clone();
         }

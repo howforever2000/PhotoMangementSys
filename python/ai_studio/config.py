@@ -3,8 +3,11 @@
 服务是**无状态**的：模型配置（baseUrl/apiKey/model）由 Rust 在每次作业请求里附带，
 Python 侧绝不落盘 api_key。这里只放进程级常量与端口解析。
 """
+import hashlib
 import os
 import sys
+import time
+from functools import lru_cache
 
 from . import cputopo
 
@@ -158,6 +161,20 @@ LOCAL_MODELS = [
         "required": False,
     },
     {
+        # Depth Anything V2 Small 的 FP32 导出。固定与 Rust 下载器相同的 Git 版本和 LFS 内容。
+        "id": "depth_v2_small",
+        "name": "Depth Anything V2 Small 深度估计",
+        "file": "depth_anything_v2_small.onnx",
+        "sizeMb": 99,
+        "expectedBytes": 99060839,
+        "sha256": "afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c",
+        "url": (
+            "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/"
+            "4472b7362082ad9968fee890ca0f1e5aca36b93d/onnx/model.onnx"
+        ),
+        "required": False,
+    },
+    {
         # 文字提取用：PP-OCRv4 识别小模型（FEAT-171）。
         # ModelScope RapidAI/RapidOCR（Apache-2.0）与扫描侧 det 同一条源；
         # 10.4MB 纯推理权重，CTC 字典随包内置不在此列（换字典是漂移源）。
@@ -180,3 +197,37 @@ LOCAL_MODELS = [
 
 def local_model_path(file_name: str) -> str:
     return os.path.join(LOCAL_MODELS_DIR, file_name)
+
+
+def _read_sha256(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fp:
+        for chunk in iter(lambda: fp.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+@lru_cache(maxsize=8)
+def _model_sha256(path: str, mtime_ns: int, ctime_ns: int, inode: int) -> str:
+    # 状态查询和批处理都会复用同一权重。文件被替换或修改后才重新读盘。
+    return _read_sha256(path)
+
+
+def local_model_ready(file_name: str) -> bool:
+    """检查本地模型，手动放入目录的权重也需通过清单声明的完整性校验。"""
+    path = local_model_path(file_name)
+    if not os.path.isfile(path):
+        return False
+    model = next((m for m in LOCAL_MODELS if m["file"] == file_name), None)
+    if not model or "sha256" not in model:
+        return True
+    try:
+        st = os.stat(path)
+        if st.st_size != model["expectedBytes"]:
+            return False
+        # 文件系统时间戳的粒度可能粗至两秒，短时间内连续写入同样大小的文件不能复用摘要。
+        if time.time_ns() - max(st.st_mtime_ns, st.st_ctime_ns) < 2_000_000_000:
+            return _read_sha256(path) == model["sha256"]
+        return _model_sha256(path, st.st_mtime_ns, st.st_ctime_ns, st.st_ino) == model["sha256"]
+    except OSError:
+        return False

@@ -41,6 +41,7 @@ from .workflows.base import check_cancel, parse_json_loose, understand_bytes
 _SUPERRES_OPS = frozenset({"upscale", "local_upscale"})
 _MAX_SUPERRES = 2
 MAX_STEPS = 10  # 创意组合的上限（FEAT-197：与前端 stepper 上限同一口径）
+DEPTH_OPS = frozenset({"scene_relight", "depth_bokeh"})
 
 StepEvent = Callable[[Dict[str, Any]], None]
 
@@ -289,6 +290,11 @@ def execute_plan(
         if log_tag is not None:
             tail = f" | {'；'.join(issues)}" if issues else ""
             log(f"step {idx}/{total} {prefix}op={op}（{label}） {status} | {ms}ms{tail}")
+        if status == "failed" and op in DEPTH_OPS:
+            # Never cache or export an unedited JPEG as a successful depth edit.
+            raise RuntimeError(f"「{label}」处理失败：{'；'.join(issues)}")
+        if op not in ops.LOCAL_OPS or op in {"frame", "collage", "face_reshape", "local_upscale"}:
+            context.scratch.pop("depth", None)
         i += 1
     return cur
 

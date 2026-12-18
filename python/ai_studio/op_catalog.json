@@ -356,6 +356,107 @@
       "requiresBefore": []
     },
     {
+      "id": "scene_relight",
+      "label": "场景重打光",
+      "desc": "用场景深度估计表面朝向，调整光源方位、高度、强度和色温。",
+      "backend": "local",
+      "stage": 8,
+      "group": "tone",
+      "module": "ai_studio.depth",
+      "params": {
+        "azimuth": {
+          "type": "range",
+          "min": 0,
+          "max": 360,
+          "default": 45,
+          "step": 1,
+          "unit": "°",
+          "label": "光源方位"
+        },
+        "elevation": {
+          "type": "range",
+          "min": 0,
+          "max": 90,
+          "default": 35,
+          "step": 1,
+          "unit": "°",
+          "label": "光源仰角"
+        },
+        "intensity": {
+          "type": "range",
+          "min": 0,
+          "max": 2,
+          "default": 0.8,
+          "step": 0.01,
+          "unit": "×",
+          "label": "光照强度"
+        },
+        "kelvin": {
+          "type": "range",
+          "min": 2500,
+          "max": 9000,
+          "default": 5500,
+          "step": 50,
+          "unit": "K",
+          "label": "色温"
+        },
+        "remove_original": {
+          "type": "enum",
+          "values": ["off", "on"],
+          "default": "off",
+          "label": "原有光照"
+        }
+      },
+      "requires": { "models": ["depth_v2_small"] },
+      "requiresBefore": []
+    },
+    {
+      "id": "depth_bokeh",
+      "label": "景深虚化",
+      "desc": "选择相对对焦距离，通过模拟光圈控制焦外虚化和光斑形状。",
+      "backend": "local",
+      "stage": 9,
+      "group": "tone",
+      "module": "ai_studio.depth",
+      "params": {
+        "aperture": {
+          "type": "range",
+          "min": 1.2,
+          "max": 22,
+          "default": 2.8,
+          "step": 0.1,
+          "unit": "f/",
+          "label": "模拟光圈"
+        },
+        "focus": {
+          "type": "range",
+          "min": 0,
+          "max": 100,
+          "default": 30,
+          "step": 1,
+          "unit": "%",
+          "label": "相对对焦距离"
+        },
+        "strength": {
+          "type": "range",
+          "min": 0,
+          "max": 2,
+          "default": 1,
+          "step": 0.01,
+          "unit": "×",
+          "label": "虚化强度"
+        },
+        "shape": {
+          "type": "enum",
+          "values": ["circle", "hexagon"],
+          "default": "circle",
+          "label": "光斑形状"
+        }
+      },
+      "requires": { "models": ["depth_v2_small"] },
+      "requiresBefore": ["scene_relight"]
+    },
+    {
       "id": "local_upscale",
       "label": "本机超分",
       "desc": "Real-ESRGAN 2×/4×，最贵，放链路最后避免前面都跑在高分辨率上",

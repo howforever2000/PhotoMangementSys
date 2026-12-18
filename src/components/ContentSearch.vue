@@ -136,11 +136,6 @@ const shownFilterHits = computed(() =>
   contentFilterHits.value.slice(0, filterReveal.shown.value),
 );
 
-/* 哨兵元素用具名模板 ref 绑定：**不在渲染期写 ref.value** ——
-   渲染函数里改响应式状态会在同一帧触发观察器重算，Vue 也会告警。 */
-const keywordSentinel = keywordReveal.sentinelEl;
-const filterSentinel = filterReveal.sentinelEl;
-
 /* 换了一批结果（新关键词 / 新过滤条件）→ 必须 reset，
    否则累计的 shown 会停在旧的大数值上，新结果一进来就整屏铺开。 */
 watch(contentHits, () => keywordReveal.reset());
@@ -439,7 +434,7 @@ const toneLabelMap: Record<string, string> = {
            由 composable 自己判断 hasMore，不必在这里加条件。 -->
       <div
         v-if="keywordReveal.hasMore.value"
-        ref="keywordSentinel"
+        :ref="keywordReveal.sentinelEl"
         class="cs-sentinel"
         aria-hidden="true"
       >
@@ -481,7 +476,7 @@ const toneLabelMap: Record<string, string> = {
       </div>
       <div
         v-if="filterReveal.hasMore.value"
-        ref="filterSentinel"
+        :ref="filterReveal.sentinelEl"
         class="cs-sentinel"
         aria-hidden="true"
       >

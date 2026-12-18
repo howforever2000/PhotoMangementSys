@@ -116,7 +116,7 @@ a = Analysis(
     hooksconfig={},
     runtime_hooks=[],
     # 只排除确实用不到的重型包；numpy / onnxruntime 必须保留（见文件头说明）
-    excludes=['tkinter', 'matplotlib', 'pytest', 'cv2', 'onnx', 'tokenizers', 'scipy'],
+    excludes=['tkinter', 'matplotlib', 'pytest', 'onnx', 'tokenizers', 'scipy'],
     noarchive=False,
     optimize=0,
 )

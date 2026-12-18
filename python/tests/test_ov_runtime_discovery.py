@@ -4,14 +4,17 @@
 
 1. **放错位置就静默**：zip 只在 `<模型目录>/_runtime` 被认，用户按 README 里
    `model.zip`「解压到安装根目录」的思路，把组件放到了 `<安装根目录>/_runtime`
-   （差两级）→ 一句「NPU 不可用」，没有任何线索。现在顺着 MODEL_DIR 往上三层都认。
+   （差两级）→ 一句「NPU 不可用」，没有任何线索。仅对旧安装布局向上兼容两级。
 2. **半成品目录被当成可用**：删除/杀毒打断过的 `ovrt` 仍会让
    `import openvino` "成功"（拿到 namespace package），直到 `ov.Core()` 才报
    `AttributeError: module 'openvino' has no attribute 'Core'`。
-   现在用 `openvino/__init__.py` 当哨兵，不完整就重新解压。
+   现在检查 `openvino/__init__.py` 和原生扩展，不完整就重新解压。
 """
 
 import os
+import stat
+import sys
+import types
 import zipfile
 
 import pytest
@@ -38,6 +41,9 @@ def install(tmp_path, monkeypatch):
     monkeypatch.setattr(ovb, "_OV_ERROR", "")
     monkeypatch.setattr(ovb, "_OV_SOURCE", "")
     monkeypatch.setattr(ovb, "_DEVINFO", None)
+    # 不依赖测试机是否装有 OpenVINO，也不加载测试机额外指定的组件。
+    monkeypatch.delenv("VCR_OV_PATH", raising=False)
+    monkeypatch.setitem(sys.modules, "openvino", None)
     return tmp_path / "install"
 
 
@@ -87,3 +93,83 @@ def test_no_zip_error_message_names_the_exact_path(install):
     assert ov is None and src == ""
     assert ovb.ZIP_NAME in err
     assert os.path.normcase(os.path.join(str(install), "vcr", "models", "_runtime")) in os.path.normcase(err)
+
+
+def test_app_data_layout_never_searches_parent_dirs(install, monkeypatch):
+    models = install / "vcr-models"
+    models.mkdir()
+    monkeypatch.setattr(config, "MODEL_DIR", str(models))
+    _make_zip(str(install / "_runtime" / ovb.ZIP_NAME))
+    assert ovb._runtime_search_roots() == [str(models / "_runtime")]
+    assert ovb.ensure_runtime_extracted() == ""
+
+
+def test_namespace_and_loose_parent_packages_are_not_imported(install, monkeypatch):
+    fake = types.ModuleType("openvino")
+    monkeypatch.setitem(sys.modules, "openvino", fake)
+    loose = install / "_runtime" / "ovrt" / "openvino"
+    loose.mkdir(parents=True)
+    (loose / "__init__.py").write_text("# fake")
+    (loose / "_pyopenvino.pyd").write_bytes(b"fixture")
+    before = sys.path.copy()
+    assert ovb.load_runtime()[0] is None
+    assert sys.path == before
+
+
+@pytest.mark.parametrize("invalid", [
+    "../outside.txt", "openvino/../../outside.txt", r"openvino\..\..\outside.txt",
+    "/openvino/absolute.txt", "openvino/C:/bad.txt", "openvino/file:stream",
+    "other_package/__init__.py", "openvino/NUL.txt", "openvino/.. /bad.txt",
+])
+def test_reject_unsafe_members_without_partial_install(install, invalid):
+    root = install / "vcr" / "models" / "_runtime"
+    path = root / ovb.ZIP_NAME
+    _make_zip(str(path))
+    with zipfile.ZipFile(path, "a") as zf:
+        zf.writestr(invalid, "x")
+    assert ovb.ensure_runtime_extracted() == ""
+    assert list(root.iterdir()) == [path]
+    assert not list(install.rglob("outside.txt"))
+
+
+def test_reject_link_entry_and_empty_bindings(install):
+    path = install / "_runtime" / ovb.ZIP_NAME
+    _make_zip(str(path))
+    with zipfile.ZipFile(path, "a") as zf:
+        info = zipfile.ZipInfo("openvino/fake-link")
+        info.external_attr = (stat.S_IFLNK | 0o777) << 16
+        zf.writestr(info, "../../")
+    assert ovb.ensure_runtime_extracted() == ""
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("openvino/__init__.py", "# fixture")
+        zf.writestr("openvino/_pyopenvino.pyd", "")
+    assert ovb.ensure_runtime_extracted() == ""
+
+
+def test_corrupt_zip_never_replaces_old_files_and_next_valid_zip_repairs(install):
+    root = install / "vcr" / "models" / "_runtime"
+    marker = root / "ovrt" / "openvino" / "__init__.py"
+    marker.parent.mkdir(parents=True)
+    marker.write_bytes(b"# incomplete")
+    archive = root / ovb.ZIP_NAME
+    _make_zip(str(archive))
+    archive.write_bytes(archive.read_bytes().replace(b"fake-pyd", b"bad-data"))
+    assert ovb.ensure_runtime_extracted() == ""
+    assert marker.read_bytes() == b"# incomplete"
+    assert not list(root.glob("*.partial-*"))
+    _make_zip(str(install / "vcr" / "_runtime" / ovb.ZIP_NAME))
+    assert ovb.ensure_runtime_extracted() == str(root / "ovrt")
+    assert marker.read_bytes() == b"# fake\n"
+
+
+def test_never_extract_through_linked_root(install):
+    outside = install / "external"
+    outside.mkdir()
+    root = install / "vcr" / "models" / "_runtime"
+    try:
+        root.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("创建符号链接需要额外权限")
+    _make_zip(str(install / "_runtime" / ovb.ZIP_NAME))
+    assert ovb.ensure_runtime_extracted() == ""
+    assert list(outside.iterdir()) == []

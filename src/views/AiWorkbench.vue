@@ -66,6 +66,8 @@ import { useContentStore } from "../stores/content";
 import { useNotify } from "../composables/useNotify";
 import { useAiBilling } from "../composables/useAiBilling";
 import { useWorkbenchPreview } from "../composables/useWorkbenchPreview";
+import { DEPTH_OPS, DEPTH_PREVIEW_MAX_EDGE, isDepthEffect } from "../utils/previewSchedule";
+import { DEPTH_MODEL_DOWNLOAD } from "../utils/modelCatalog";
 import { usePhotoSrcMap } from "../composables/usePhotoSrcMap";
 import { useWorkbenchThumbs } from "../composables/useWorkbenchThumbs";
 import { baseName } from "../utils/pathParts";
@@ -91,6 +93,7 @@ import {
   chainPlan,
   chainSummary,
   chainableOps,
+  canAddOp,
   isCloudOp,
   opLabel,
   planRunnable,
@@ -118,12 +121,17 @@ const billing = useAiBilling();
 const preview = useWorkbenchPreview();
 
 /* ---------------- 缩略图 ---------------- */
-// 两套地址表，用途完全不同：
-//   - srcMap      → **原图**：对比框「原图」层要看清细节，只有它该用原图；
+//   - srcMap      → 原图或导出产物，光影交互预览单独限制对照图长边；
 //   - thumbSrcMap → **≤384px 缩略图**：胶片条（96×64）与网格（148px）用。
 // 过去三者共用 srcMap，等于让 96px 的格子去解码 24MP 原图（一屏 10~18 次）。
 const { srcMap, ensureSrc, prune } = usePhotoSrcMap();
 const { srcMap: thumbSrcMap, ensure: ensureThumb, prune: pruneThumbs } = useWorkbenchThumbs();
+const depthBefore = useWorkbenchThumbs(DEPTH_PREVIEW_MAX_EDGE);
+const previewReady = ref(false);
+const previewOn = ref(true);
+const hasDepth = computed(() =>
+  wb.engine === "chain" && wb.chain.some((s) => s.enabled && isDepthEffect(s.op)),
+);
 const neededPaths = computed(() => {
   const s = new Set<string>();
   for (const it of wb.items) {
@@ -184,7 +192,22 @@ watch(
   { immediate: true },
 );
 const current = computed(() => wb.items.find((i) => i.path === currentPath.value) ?? null);
-const beforeSrc = computed(() => (current.value ? srcMap.value[current.value.path] ?? "" : ""));
+// 光影模式只为当前比较图取一张 ≤1024px 的缓存图，等待时先用胶片条缩略图。
+const depthBeforePath = computed(() =>
+  previewReady.value && previewOn.value && hasDepth.value && wb.viewMode === "loupe" ? currentPath.value : "",
+);
+watch(depthBeforePath, (path) => {
+  depthBefore.prune(path ? [path] : []);
+  if (path) depthBefore.ensure(path);
+});
+const beforeSrc = computed(() => {
+  if (!previewReady.value || !current.value) return "";
+  const path = current.value.path;
+  if (previewOn.value && hasDepth.value) {
+    return depthBefore.srcMap.value[path] || thumbSrcMap.value[path] || "";
+  }
+  return srcMap.value[path] ?? "";
+});
 
 /** 对比框按当前照片真实宽高比排版（3:2 / 4:5 都不裁切） */
 const aspect = ref(16 / 9);
@@ -217,7 +240,6 @@ const currentVerdict = computed(() => {
 });
 
 /* ---------------- 即时预览（本机算子才开） ---------------- */
-const previewOn = ref(true);
 /**
  * 预览是否按**原图分辨率**算（默认关 = 长边 1280，速度与内存都友好）。
  * 为什么要这个开关：1280px 在缩略/适应窗口下够看，但用户想在对比框里放大看
@@ -226,6 +248,12 @@ const previewOn = ref(true);
  * 且解码后内存翻十倍），只该在用户明确要看细节时打开。
  */
 const previewFullRes = ref(false);
+const depthMissing = computed(() =>
+  hasDepth.value && contentStore.modelDownloads.find((m) => m.name === DEPTH_MODEL_DOWNLOAD)?.done === false,
+);
+const depthPreviewFailed = computed(() =>
+  hasDepth.value && !!(preview.error.value || preview.dropped.value.some(isDepthEffect)),
+);
 
 /**
  * 本次出片的参数载体（预览 / 样片 / 全量共用一处，避免三处各拼一份）：
@@ -279,14 +307,15 @@ function photoTableForCollage(): string[] {
 
 const previewReq = computed(() => {
   const p = current.value?.path;
-  if (!p || wb.engine === "ai" || !previewOn.value) return null;
+  if (!previewReady.value || !p || wb.engine === "ai" || !previewOn.value || depthMissing.value) return null;
+  if (hasDepth.value && wb.viewMode !== "loupe") return null;
   const opts = editOptions.value;
   // 所有步都不处理 → 没有可执行计划，交给空态而不是让后端报「计划为空」
   if ("plan" in opts && !opts.plan.steps.length) return null;
   // 预览只跑本机算子，`steps`（文生图步数）在预览链路里没有消费者，不往请求里塞。
   // `maxEdge`：0 = 原图分辨率，undefined = 走默认长边 1280（见 useWorkbenchPreview）。
   // 两条分支都要带上，否则「配方 + 覆盖参数」分支打开开关后仍是 1280。
-  const maxEdge = previewFullRes.value ? 0 : undefined;
+  const maxEdge = hasDepth.value ? DEPTH_PREVIEW_MAX_EDGE : previewFullRes.value ? 0 : undefined;
   // 拼图素材表随预览一并下发（仅拼图链）：预览与出片必须同一份口径（FEAT-274）
   const table = "plan" in opts && opts.photoTable ? opts.photoTable : undefined;
   if ("plan" in opts) return { path: p, plan: opts.plan, maxEdge, photoTable: table };
@@ -299,6 +328,9 @@ const productSrc = computed(() =>
 );
 /** 效果图：优先即时预览（反映当前参数），否则用批量产物 */
 const afterSrc = computed(() => {
+  if (previewOn.value && hasDepth.value) {
+    return depthMissing.value || depthPreviewFailed.value ? "" : preview.src.value ?? "";
+  }
   if (previewOn.value && preview.src.value) return preview.src.value;
   return productSrc.value;
 });
@@ -413,6 +445,8 @@ onMounted(async () => {
   // 交接只能取一次：先取出来再判条件。如果等到「engine=chain 且不 busy」才取，
   // 作业跑着时进页会把一份旧版式留在 store 里（下次进工作台莫名多盖一个）。
   const handoff = ui.takeChainHandoff();
+  const depthClick = performance.getEntriesByName("workshop-depth-open", "mark")[0];
+  performance.clearMarks("workshop-depth-open");
 
   // 落地协议：engine=chain + 可选 op（合法性这里校验，拼装在 workshopHandoff）
   if (q.engine === "chain" && !wb.busy) {
@@ -428,6 +462,12 @@ onMounted(async () => {
       // 但带上刚在面板里调好的参数（**设置**要记住）。
       wb.engine = "chain";
       wb.resetChainToOp(op, handoff && handoff.op === op ? handoff.params : {});
+      if (isDepthEffect(op)) {
+        if (incoming.length) currentPath.value = incoming[0];
+        wb.setViewMode("loupe");
+        if (wb.rightHidden) wb.expandRail("right");
+        if (wb.total) firstDepthClick = depthClick?.startTime;
+      }
       notify.info("已进入创意组合", `步骤链只有「${opLabel(op)}」，可继续添加组件`);
     } else if (!op) {
       wb.engine = "chain";
@@ -439,6 +479,8 @@ onMounted(async () => {
   // 表现就是「工作台参数不对，回到面板又对了」。这里只同步已存在的那一步，
   // 不凭空新增步骤，且按 draft 来源工具写回对应算子（加边框/拼图各回各的步）。
   syncFrameFromDraft();
+  // 上一次工作台方案可能还在 store 中。等路由交接完成再允许首帧，避免旧任务占住单飞队列。
+  previewReady.value = true;
   watch(
     () => ui.frameDraft,
     () => syncFrameFromDraft(),
@@ -704,10 +746,14 @@ async function startPickedSample() {
     notify.warning("还没选样片", "在中栏点缩略图勾选，想选几张都行");
     return;
   }
-  await submitSample([...wb.samplePaths], false);
+  if (guardReady()) await submitSample([...wb.samplePaths], false);
 }
 
 function guardReady(): boolean {
+  if (depthMissing.value) {
+    notify.warning("请先下载深度模型", "在步骤下方的「本地模型管理」下载，完成后会自动刷新预览。");
+    return false;
+  }
   if (!wb.total) {
     notify.warning("还没有照片", "先导入一批照片");
     return false;
@@ -787,6 +833,14 @@ function loadRecipeIntoChain(id: string) {
   notify.info(`已载入「${recipeById(id)?.label}」`, `${chainFromRecipe(id).length} 步，可继续增减`);
 }
 
+function addStep(op: string) {
+  if (isDepthEffect(op)) {
+    wb.setViewMode("loupe");
+    previewOn.value = true;
+  }
+  wb.addChainOp(op);
+}
+
 /**
  * 选中一款影调风格（FEAT-198）：把它的中文原文接在用户描述后面，界面可见可编辑。
  * 再点同一款 = 取消（摘回那段原文；用户已手改过则原样保留，不擅自删他的字）。
@@ -864,25 +918,54 @@ async function applyBatch(): Promise<boolean> {
   return true;
 }
 
+// 从触发预览算到效果图解码后的下一次绘制机会，包含排队、防抖和图像传输。
+// 计时对象与图片地址双重校验，旧图的 load 或切换对比方式都不能覆盖新一轮计时。
+let firstDepthClick: number | undefined;
+let depthTiming: { start: number; previous: string | null } | null = null;
+const depthElapsed = ref<number | null>(null);
+async function onEffectLoad(image: HTMLImageElement) {
+  const timing = depthTiming;
+  const src = image.currentSrc;
+  if (!timing || src !== preview.src.value || src === timing.previous) return;
+  try {
+    await image.decode();
+  } catch {
+    return;
+  }
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (timing !== depthTiming || src !== preview.src.value || !image.isConnected) return;
+    depthElapsed.value = Math.round(performance.now() - timing.start);
+    depthTiming = null;
+  }));
+}
+
 /* 预览触发：参数/方案/当前图任一变化就重算（防抖在 composable 里）。
    `previewReq` 已经把「步骤链 / 配方 / 引擎 / 当前图 / 预览开关」全部读进依赖，
    不再额外拼 `JSON.stringify(wb.chain)` 当 watch 源（每次改参数都做一次全链序列化）。
    放在这里而不是文件靠前位置 —— 这里所有被依赖的 computed 都已定义。 */
 watch(
   previewReq,
-  (req) => {
-    if (req) preview.schedule(req);
-    else preview.reset();
+  (req, previous) => {
+    depthElapsed.value = null;
+    depthTiming = req && hasDepth.value
+      ? { start: firstDepthClick ?? performance.now(), previous: preview.src.value }
+      : null;
+    firstDepthClick = undefined;
+    if (!req) {
+      preview.reset();
+      return;
+    }
+    const enteringDepth = hasDepth.value && !previous?.plan?.steps.some((s) => isDepthEffect(s.op));
+    if (enteringDepth || (previous && previous.path !== req.path)) {
+      // 首次加入光影效果或切图直接发请求，丢弃上一张或之前原图分辨率的预览。
+      preview.reset();
+      void preview.run(req);
+    } else {
+      preview.schedule(req);
+    }
   },
   { immediate: true },
 );
-
-/** 切图：先丢掉上一张的预览图（否则新照片会先显示旧照片的效果），再立刻算一次 */
-watch(currentPath, () => {
-  preview.reset();
-  const req = previewReq.value;
-  if (req) void preview.run(req);
-});
 
 function onCancel() {
   const id = ai.activeJobId(activeTool.value);
@@ -1031,10 +1114,11 @@ function setMode(m: WbEngine) {
 const previewNote = computed(() => {
   if (!afterSrc.value) return "";
   if (!(wb.engine !== "ai" && previewOn.value && preview.src.value)) return "";
-  // 标实际尺寸而不是写死 1280：打开「原图分辨率」后这里会变成原图宽度，
+  // 标实际长边而不是写死 1280：打开「原图分辨率」后这里会变成原图长边，
   // 用户一眼就能确认开关真的生效了。`size` 未知（缓存命中/刚 reset）时只写「即时预览」。
   const w = preview.size.value;
-  return w > 0 ? `即时预览 · ${w}px` : "即时预览";
+  const elapsed = depthElapsed.value === null ? "" : ` · ${depthElapsed.value} ms`;
+  return w > 0 ? `即时预览 · ${w}px${elapsed}` : "即时预览";
 });
 </script>
 
@@ -1219,8 +1303,14 @@ const previewNote = computed(() => {
                 :previewing="preview.previewing.value"
                 :preview-note="previewNote"
                 :mode="viewerMode"
+                @after-load="onEffectLoad"
               >
-                <template #empty>尚未出片 · 先跑样片，或直接批量套用</template>
+                <template #empty>
+                  <span v-if="depthMissing">请先在右侧「本地模型管理」下载深度模型</span>
+                  <span v-else-if="depthPreviewFailed">光影预览失败，请查看右侧提示</span>
+                  <span v-else-if="hasDepth && previewOn">正在生成光影预览…</span>
+                  <span v-else>尚未出片 · 先跑样片，或直接批量套用</span>
+                </template>
                 <template v-if="collageDropActive && collageDropLayout" #overlay>
                   <WorkbenchCollageDrop
                     :cells="collageDropLayout.cells"
@@ -1289,8 +1379,9 @@ const previewNote = computed(() => {
                 </label>
                 <!-- 原图分辨率：只在「即时预览」打开时有意义（关掉预览就没有请求可放大），
                      所以一并置灰，而不是让它看起来能点却什么也不发生。 -->
+                <span v-if="hasDepth" title="限即时预览，导出仍使用原图">长边 ≤ {{ DEPTH_PREVIEW_MAX_EDGE }}px</span>
                 <label
-                  v-if="wb.engine !== 'ai'"
+                  v-else-if="wb.engine !== 'ai'"
                   class="pv-toggle"
                   title="改用原图尺寸重算预览（更清晰，但更慢、占用内存更多）"
                 >
@@ -1504,10 +1595,25 @@ const previewNote = computed(() => {
                     {{ r.label }}
                   </button>
                 </div>
+                <div class="from-recipe">
+                  <span>光影与景深</span>
+                  <button
+                    v-for="op in DEPTH_OPS" :key="op" type="button"
+                    :disabled="busy || !canAddOp(wb.chain)" @click="addStep(op)"
+                  >
+                    ＋ {{ opLabel(op) }}
+                  </button>
+                </div>
+                <p v-if="depthMissing" class="side-note side-note-warn" role="status">
+                  请在下方「本地模型管理」下载深度模型。下载完成后自动刷新预览。
+                </p>
+                <p v-else-if="depthPreviewFailed" class="side-note side-note-warn" role="alert">
+                  {{ preview.error.value || "未能生成光影效果，请检查下方「本地模型管理」中的深度模型。" }}
+                </p>
                 <WorkbenchSteps
                   :steps="wb.chain"
                   :disabled="busy"
-                  @add="wb.addChainOp"
+                  @add="addStep"
                   @remove="wb.removeChainOp"
                   @toggle="wb.toggleChainOp"
                   @param="wb.setChainParam"

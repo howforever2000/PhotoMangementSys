@@ -23,6 +23,23 @@ use serde_json::Value as JsonValue;
 /// 白名单、provider 策略都不再手抄：新增工具只改那一份 JSON。
 const OP_CATALOG_JSON: &str = include_str!("../../python/ai_studio/op_catalog.json");
 
+/// 纯本机创意组合不需要解密密钥，也不将其传给 Python 进程。
+fn is_local_recipe(tool: &str, options: &JsonValue) -> bool {
+    if tool != "recipe" {
+        return false;
+    }
+    let Some(steps) = options.pointer("/plan/steps").and_then(JsonValue::as_array) else {
+        return false;
+    };
+    let Ok(catalog) = serde_json::from_str::<JsonValue>(OP_CATALOG_JSON) else {
+        return false;
+    };
+    let Some(ops) = catalog["ops"].as_array() else { return false };
+    !steps.is_empty() && steps.iter().all(|step| {
+        ops.iter().any(|op| op["id"] == step["op"] && op["backend"] == "local")
+    })
+}
+
 /// 查工具的 provider 策略；清单解析失败按「未知工具」处理（.fail closed，不放行）。
 fn tool_policy(tool: &str) -> Option<String> {
     let data: JsonValue = serde_json::from_str(OP_CATALOG_JSON).ok()?;
@@ -103,6 +120,8 @@ fn http_client() -> reqwest::Client {
     AI_HTTP
         .get_or_init(|| {
             reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(10))
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new())
@@ -152,7 +171,9 @@ async fn run_job_inner(
     }
 
     // 取 provider（解密）——锁只在同步块内持有，等待前释放
-    let (vision, edit, upscale) = {
+    let (vision, edit, upscale) = if is_local_recipe(&req.tool, &req.options) {
+        (None, None, None)
+    } else {
         let db = state.0.lock().map_err(|e| e.to_string())?;
         (
             provider_for(&db, uid, "vision")?,
@@ -363,7 +384,10 @@ async fn test_provider_inner(
     };
     // 密钥：空或掩码 → 沿用已存密钥；新建供应商（pid 空）则用界面值
     let key_in = api_key.unwrap_or_default().trim().to_string();
-    let keep_old = key_in.is_empty() || key_in.contains('…') || key_in.contains("****");
+    let keep_old = crate::ai_settings::provider_key_unchanged(
+        &key_in, &chosen_base,
+        saved.as_ref().filter(|(_, k)| !k.is_empty()).map(|(b, _)| b.as_str()),
+    )?;
     let chosen_key = if keep_old {
         saved.as_ref().map(|(_, k)| k.clone()).unwrap_or_default()
     } else {
@@ -378,7 +402,7 @@ async fn test_provider_inner(
         return Err("请先填写模型名".to_string());
     }
     crate::logger::log_info(&format!(
-        "[ai-studio] 连通性测试 provider={pid} model={chosen_model} base={chosen_base}"
+        "[ai-studio] 连通性测试 provider={pid} model={chosen_model}"
     ));
 
     let base = ai_service::ensure_ready(&app).await?;
@@ -527,4 +551,25 @@ async fn preview_inner(
         t0.elapsed().as_millis()
     ));
     Ok(v)
+}
+
+#[cfg(test)]
+mod depth_job_tests {
+    use super::*;
+
+    #[test]
+    fn local_plan_does_not_request_provider_secrets() {
+        let plan = serde_json::json!({"plan": {"steps": [
+            {"op": "scene_relight"}, {"op": "depth_bokeh"}
+        ]}});
+        assert!(is_local_recipe("recipe", &plan));
+        assert!(!is_local_recipe("journal", &plan));
+        for next in ["beauty", "unknown", "style_transfer"] {
+            let mixed = serde_json::json!({"plan": {"steps": [
+                {"op": "depth_bokeh"}, {"op": next}
+            ]}});
+            assert!(!is_local_recipe("recipe", &mixed));
+        }
+        assert!(!is_local_recipe("recipe", &serde_json::json!({"plan":{"steps":[]}})));
+    }
 }

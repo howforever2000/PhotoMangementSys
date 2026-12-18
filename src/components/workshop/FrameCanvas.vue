@@ -52,7 +52,6 @@ const emit = defineEmits<{
   (e: "photo-drop", elementId: string, photoIndex: number): void;
 }>();
 
-const stage = ref<HTMLElement | null>(null);
 const canvasBox = ref<HTMLElement | null>(null);
 const canvasW = ref(0);
 const canvasH = ref(0);
@@ -310,7 +309,7 @@ defineExpose({ outSize });
 </script>
 
 <template>
-  <div ref="stage" class="fr-stage">
+  <div class="fr-stage">
     <div
       ref="canvasBox"
       class="fr-canvas"

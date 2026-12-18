@@ -21,6 +21,7 @@ export type ModelArea = "scan" | "workshop";
 
 /** 创意工坊本地增强模型的注册名前缀（与 `model_dl.rs` 的 `local-*` 一致） */
 export const WORKSHOP_MODEL_PREFIX = "local-";
+export const DEPTH_MODEL_DOWNLOAD = "local-depth-v2-small";
 
 /**
  * 运行时组件：不是模型，只有在「加速分配」分区里才谈得上开关与下载。

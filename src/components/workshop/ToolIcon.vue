@@ -57,6 +57,15 @@ withDefaults(
       <path d="M12 20.8v-6.2m0 0l2.9 2.9M12 14.6l-2.9 2.9" />
     </template>
 
+    <template v-else-if="name === 'scene_relight'">
+      <circle cx="12" cy="12" r="4.5" />
+      <path d="M12 2v2.3M12 19.7V22M2 12h2.3M19.7 12H22M5 5l1.6 1.6M17.4 17.4 19 19M5 19l1.6-1.6M17.4 6.6 19 5" />
+    </template>
+    <template v-else-if="name === 'depth_bokeh'">
+      <circle cx="12" cy="12" r="10" />
+      <path d="M14.31 8l5.74 9.94M9.69 8h11.48M7.38 12l5.74-9.94M9.69 16 3.95 6.06M14.31 16H2.83M16.62 12l-5.74 9.94" />
+    </template>
+
     <!-- 文字提取：文字 + 向下取出的箭头 ——
          原来画的是"框 + 三行文字"，与「胶片模拟」的胶片框都是矩形，
          15px 下 IoU 0.59（实测），两个都是"带横线的方框"读不出区别。

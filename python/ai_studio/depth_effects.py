@@ -1,0 +1,241 @@
+"""单张照片的 2.5D 打光与景深。near 是已对齐、近 1 远 0 的相对逆深度。
+
+只能用可见表面估计法线、遮挡与弥散圈。保留原 RGB 的细节，不推测被遮住的内容。
+所有颜色的乘法、卷积和插值均在线性光空间进行。
+"""
+from __future__ import annotations
+
+import math
+
+import cv2
+import numpy as np
+from PIL import Image
+
+
+def _transfer_tables():
+    s = np.linspace(0, 1, 256, dtype=np.float32)
+    linear = np.where(s <= 0.04045, s / 12.92, ((s + 0.055) / 1.055) ** 2.4)
+    x = np.linspace(0, 1, 65536, dtype=np.float32)
+    srgb = np.where(x <= 0.0031308, x * 12.92, 1.055 * x ** (1 / 2.4) - 0.055)
+    return linear, np.rint(srgb * 255).astype(np.uint8)
+
+
+_DECODE, _ENCODE = _transfer_tables()
+_TILE = 768
+
+
+def _encode(linear: np.ndarray) -> np.ndarray:
+    np.clip(linear, 0, 1, out=linear)
+    return _ENCODE[np.rint(linear * 65535).astype(np.uint16)]
+
+
+def _tiles(height, width):
+    for y in range(0, height, _TILE):
+        for x in range(0, width, _TILE):
+            yield np.s_[y:min(y + _TILE, height), x:min(x + _TILE, width)]
+
+
+def _sample(field, xs, ys):
+    """按全图像素中心重采样局部，避免为大图展开整张浮点增益图。"""
+    return cv2.remap(field, *np.meshgrid(xs, ys), cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+
+def _shadow(z, lx, ly, lz, relief):
+    """沿屏幕内光线取样。越过光线的深度差产生遮挡，远处的半影更宽。"""
+    h, w = z.shape
+    edge = max(h, w)
+    projection = math.hypot(lx, ly)
+    occ = np.zeros_like(z)
+    if projection < 1e-4:
+        return occ
+    # 接近正面时光线很快越过最前表面。背光时只允许实际更近的表面投影，
+    # 避免整个平面被自身遮住。屏幕外没有证据，不补采样。
+    slope = max(lz, 0.0) / (projection * relief)
+    reach = min(edge * 0.22, 1.0 / max(slope, 1e-6))
+    for dist in np.linspace(1, reach, min(32, int(reach))):
+        dx, dy = round(dist * lx / projection), round(dist * ly / projection)
+        if abs(dx) >= w or abs(dy) >= h:
+            break
+        y0, y1 = max(0, -dy), min(h, h - dy)
+        x0, x1 = max(0, -dx), min(w, w - dx)
+        blocker = z[y0 + dy:y1 + dy, x0 + dx:x1 + dx] - z[y0:y1, x0:x1]
+        blocker -= 0.018 + dist * slope
+        blocker /= 0.045 + dist * 0.7 / edge
+        np.minimum(blocker, 1.0, out=blocker)
+        blocker *= 1 - (dist / reach) ** 2
+        dest = occ[y0:y1, x0:x1]
+        np.maximum(dest, blocker, out=dest)
+    return cv2.GaussianBlur(occ, (0, 0), max(0.7, edge * 0.003))
+
+
+def _light_field(rgb, near, params):
+    """在限制分辨率的高度场上求环境光修正与有色方向光分量。"""
+    h, w = near.shape
+    scale = min(1.0, 1024 / max(h, w))
+    size = max(1, round(w * scale)), max(1, round(h * scale))
+    edge = max(size)
+    z = cv2.resize(near, size, interpolation=cv2.INTER_AREA)
+    z = cv2.GaussianBlur(z, (0, 0), max(0.7, 0.0025 * edge))
+    # x 向右、y 向下、z 朝相机。相对深度缺少真实尺度，用长边的 18% 作高度范围。
+    az = math.radians(float(params.get("azimuth", 45)))
+    el = math.radians(float(params.get("elevation", 35)))
+    lx, ly, lz = math.sin(az) * math.cos(el), -math.sin(el), math.cos(az) * math.cos(el)
+    relief = 0.18 * edge
+    nx = cv2.Sobel(z, cv2.CV_32F, 1, 0, scale=-relief / 8)
+    ny = cv2.Sobel(z, cv2.CV_32F, 0, 1, scale=-relief / 8)
+    nz = 1 / np.sqrt(1 + nx * nx + ny * ny)
+    ndotl = (nx * lx + ny * ly + lz) * nz
+    # 柔化明暗交界线。逆光只在掠射面补轮廓光。
+    diffuse = np.maximum(0, (ndotl + 0.25) / 1.25)
+    diffuse += 0.55 * max(0.0, -lz) * (1 - nz) ** 2
+    # 遮挡图只负责低频明暗，可在半分辨率步进。
+    occl_size = max(1, size[0] // 2), max(1, size[1] // 2)
+    small = cv2.resize(z, occl_size, interpolation=cv2.INTER_AREA)
+    shadow = _shadow(small, lx, ly, lz, 0.18 * max(occl_size))
+    shadow = cv2.resize(shadow, size)
+    direct = 0.82 * diffuse * (1 - 0.8 * shadow)
+    ambient = -0.10 - 0.12 * shadow
+    if params.get("remove_original", "off") == "on":
+        # 单张图分不清物体固有色与光照。仅削弱低频明暗起伏，保留细节和黑位。
+        small_rgb = cv2.resize(rgb, size, interpolation=cv2.INTER_AREA)
+        base = np.log(8.0 + cv2.cvtColor(small_rgb, cv2.COLOR_RGB2GRAY).astype(np.float32))
+        box = 2 * round(edge * 0.035) + 1
+        for _ in range(3):
+            base = cv2.blur(base, (box, box))
+        ambient += np.clip((base.mean() - base) * 0.40, -0.15, 0.25)
+    return cv2.merge((ambient, direct))
+
+
+def relight(img: Image.Image, near: np.ndarray, params: dict) -> Image.Image:
+    """对线性 RGB 乘以低频光照增益，黑位与高光保留，色温只作用于新光源。"""
+    strength = float(params.get("intensity", 0.8))
+    if strength <= 0:
+        return img
+    rgb = np.asarray(img)
+    h, w = near.shape
+    field = _light_field(rgb, near, params)
+    # 以 5500 K 为中性，按倒色温差近似红蓝比例，再归一化亮度。
+    kelvin = float(params.get("kelvin", 5500))
+    warm = math.exp(0.0035 * (1e6 / kelvin - 1e6 / 5500))
+    tint = np.array([warm, 1.0, 1.0 / warm], dtype=np.float32)
+    tint /= tint @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
+    out = np.empty_like(rgb)
+    for region in _tiles(h, w):
+        if field.shape[:2] == (h, w):
+            light = field[region]
+        else:
+            ys, xs = region
+            x = (np.arange(xs.start, xs.stop, dtype=np.float32) + 0.5) * (field.shape[1] / w) - 0.5
+            y = (np.arange(ys.start, ys.stop, dtype=np.float32) + 0.5) * (field.shape[0] / h) - 0.5
+            light = _sample(field, x, y)
+        delta = strength * (light[..., :1] + light[..., 1:] * tint)
+        linear = cv2.LUT(rgb[region], _DECODE)
+        peak = np.maximum(np.maximum(linear[..., 0], linear[..., 1]), linear[..., 2])
+        # 用最亮通道决定高光余量，增益逐渐收敛到 1，避免硬裁剪与色相偏移。
+        linear *= (1 + delta) / (1 + delta * peak[..., None])
+        out[region] = _encode(linear)
+    return Image.fromarray(out)
+
+
+def _aperture_kernel(radius, hexagon):
+    """亚像素覆盖率抗锯齿。六边形为外接圆半径相同的正六边形。"""
+    n = 2 * math.ceil(radius) + 1
+    x = np.abs((np.arange(n * 6, dtype=np.float32) + 0.5) / 6 - n / 2)
+    y = x[:, None]
+    if hexagon:
+        inside = (y <= radius * math.sqrt(3) / 2) & (x + y / math.sqrt(3) <= radius)
+    else:
+        inside = x * x + y * y <= radius * radius
+    kernel = inside.reshape(n, 6, n, 6).mean(axis=(1, 3), dtype=np.float32)
+    return kernel / kernel.sum()
+
+
+def _layer_weight(coc, left, center, right):
+    """相邻两个半径的权重相加为 1，焦点两侧的同半径不共享颜色。"""
+    weight = np.minimum((coc - left) / (center - left), (right - coc) / (right - center))
+    return np.maximum(weight, 0, out=weight)
+
+
+def _blur_layer(rgb, near, region, bounds, focus, scale, hexagon):
+    """预乘图层蒙版后再降采样和卷积，避免背景沾上前景色。按全图对齐采样网格。"""
+    ys, xs = region
+    h, w = near.shape
+    radius = abs(bounds[1])
+    stride = 1
+    while radius / stride > 8:
+        stride *= 2
+    kernel = _aperture_kernel(radius / stride, hexagon)
+    pad = kernel.shape[0] // 2 + 1
+    x0 = max(0, xs.start // stride - pad) * stride
+    y0 = max(0, ys.start // stride - pad) * stride
+    x1 = min(w, (math.ceil(xs.stop / stride) + pad) * stride)
+    y1 = min(h, (math.ceil(ys.stop / stride) + pad) * stride)
+    sw, sh = math.ceil((x1 - x0) / stride), math.ceil((y1 - y0) / stride)
+    layer = np.empty((sh, sw, 4), np.float32)
+    # 大半径只在小图卷积。分条生成小图，避免整张全尺寸 RGBA 浮点图常驻。
+    rows = max(1, _TILE ** 2 // (sw * stride ** 2))
+    for row in range(0, sh, rows):
+        count = min(rows, sh - row)
+        start = y0 + row * stride
+        src = np.s_[start:min(y1, start + count * stride), x0:x1]
+        weight = _layer_weight((near[src] - focus) * scale, *bounds)
+        premul = cv2.LUT(rgb[src], _DECODE)
+        premul *= weight[..., None]
+        block = cv2.merge((*cv2.split(premul), weight))
+        if stride > 1:
+            bottom, right = count * stride - block.shape[0], sw * stride - block.shape[1]
+            if bottom or right:
+                block = cv2.copyMakeBorder(block, 0, bottom, 0, right, cv2.BORDER_REPLICATE)
+            block = cv2.resize(block, (sw, count), interpolation=cv2.INTER_AREA)
+        layer[row:row + count] = block
+    cv2.filter2D(layer, -1, kernel, dst=layer, borderType=cv2.BORDER_REPLICATE)
+    if stride == 1:
+        return layer[ys.start - y0:ys.stop - y0, xs.start - x0:xs.stop - x0]
+    x = (np.arange(xs.start - x0, xs.stop - x0, dtype=np.float32) + 0.5) / stride - 0.5
+    y = (np.arange(ys.start - y0, ys.stop - y0, dtype=np.float32) + 0.5) / stride - 0.5
+    return _sample(layer, x, y)
+
+
+def bokeh(img: Image.Image, near: np.ndarray, params: dict) -> Image.Image:
+    """以有符号弥散圈半径插值相邻景深层，焦平面逐像素保留原图。"""
+    strength = float(params.get("strength", 1))
+    if strength <= 0:
+        return img
+    aperture = float(params.get("aperture", 2.8))
+    focus = 1.0 - float(params.get("focus", 30)) / 100.0
+    hexagon = params.get("shape", "circle") == "hexagon"
+    h, w = near.shape
+    # 薄透镜近似：弥散圈半径正比于逆深度差、反比于光圈值。
+    # 深度无物理单位，用长边标定，预览与导出保持相对尺寸一致。
+    scale = max(h, w) * 0.06 * strength / aperture
+    levels = [1.0]
+    while levels[-1] < scale:
+        levels.append(levels[-1] * 1.7)
+    levels.append(levels[-1] * 1.7)
+    levels = [-x for x in reversed(levels)] + [0.0] + levels
+    rgb = np.asarray(img)
+    out = np.empty_like(rgb)
+    for region in _tiles(h, w):
+        ys, xs = region
+        coc = (near[region] - focus) * scale
+        low, high = coc.min(), coc.max()
+        acc = np.zeros((*coc.shape, 3), dtype=np.float32)
+        for bounds in zip(levels, levels[1:], levels[2:]):
+            left, center, right = bounds
+            if right <= low or left >= high:
+                continue
+            weight = _layer_weight(coc, *bounds)
+            x, y, tw, th = cv2.boundingRect((weight > 0).view(np.uint8))
+            if not tw:
+                continue
+            roi = np.s_[y:y + th, x:x + tw]
+            dest = np.s_[ys.start + y:ys.start + y + th, xs.start + x:xs.start + x + tw]
+            if center == 0:
+                acc[roi] += cv2.LUT(rgb[dest], _DECODE) * weight[roi][..., None]
+                continue
+            layer = _blur_layer(rgb, near, dest, bounds, focus, scale, hexagon)
+            # 用本层实际覆盖率归一化后，按目标像素的连续 CoC 混合。
+            coeff = weight[roi] / np.maximum(layer[..., 3], 1e-9)
+            acc[roi] += layer[..., :3] * coeff[..., None]
+        out[region] = _encode(acc)
+    return Image.fromarray(out)

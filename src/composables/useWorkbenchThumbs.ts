@@ -32,11 +32,11 @@ const MAX_INFLIGHT = 3;
 /** AOP 包装：只包 invoke 本身，缓存命中不产生日志 */
 const fetchThumb = trace(
   "工坊.缩略图",
-  (path: string): Promise<string> =>
-    invoke<string>("workbench_thumb", { path, maxEdge: WB_THUMB_EDGE }),
+  (path: string, maxEdge: number): Promise<string> =>
+    invoke<string>("workbench_thumb", { path, maxEdge }),
 );
 
-export function useWorkbenchThumbs() {
+export function useWorkbenchThumbs(maxEdge = WB_THUMB_EDGE) {
   const srcMap = ref<Record<string, string>>({});
 
   const pending = new Set<string>();
@@ -47,7 +47,7 @@ export function useWorkbenchThumbs() {
     while (inflight < MAX_INFLIGHT && queue.length > 0) {
       const path = queue.shift()!;
       inflight += 1;
-      fetchThumb(path)
+      fetchThumb(path, maxEdge)
         .then((p) => {
           // 与全仓其他位置一致：本地路径统一交给 convertFileSrc，
           // 不手写 asset:// 协议（不同平台/网关的 URL 形态不同）。

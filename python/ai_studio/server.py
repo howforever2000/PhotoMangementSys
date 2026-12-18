@@ -126,7 +126,7 @@ def local_models() -> dict:
     models = []
     for m in config.LOCAL_MODELS:
         p = config.local_model_path(m["file"])
-        exists = os.path.isfile(p)
+        exists = config.local_model_ready(m["file"])
         models.append(
             {
                 **m,

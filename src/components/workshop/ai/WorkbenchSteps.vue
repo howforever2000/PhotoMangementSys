@@ -28,6 +28,7 @@ import { computed, ref, watch } from "vue";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
 import { GROUPS, localToolDefs } from "../../../utils/toolCatalog";
+import { isDepthEffect } from "../../../utils/previewSchedule";
 import { originOfOp, type OriginInfo } from "../../../utils/modelOrigin";
 import type { AiSettings } from "../../../types/ai";
 import { useNotify } from "../../../composables/useNotify";
@@ -42,7 +43,6 @@ import {
   opGroup,
   opLabel,
   paramViews,
-  sliderOf,
   stepSummary,
   type WbChainStep,
 } from "../../../utils/workbenchPlan";
@@ -116,7 +116,10 @@ const candOpen = ref(false);
 /** 手风琴状态与链条保持一致：当前展开的步被删掉时，退回第一步 */
 watch(
   () => props.steps.map((s) => s.uid),
-  (uids) => {
+  (uids, previous) => {
+    // 新加的光影步骤直接展开，用户可以立即拖动光源或焦点。
+    const added = props.steps.find((s) => isDepthEffect(s.op) && !previous.includes(s.uid));
+    if (added) openUid.value = added.uid;
     if (!openUid.value || !uids.includes(openUid.value)) openUid.value = uids[0] ?? null;
   },
 );
@@ -232,16 +235,23 @@ function fileNameOf(path: string): string {
           </div>
 
           <div v-if="openUid === step.uid" class="wbs-params">
+            <p v-if="step.op === 'scene_relight'" class="wbs-tip">
+              方位从正前方 0° 起，90° 在右侧，180° 在背后，270° 在左侧。仰角 90° 为顶光。
+            </p>
+            <p v-if="step.op === 'depth_bokeh'" class="wbs-tip">
+              对焦距离从最近处 0% 到最远处 100%。光圈数值越小，焦外越模糊。
+            </p>
             <div v-for="p in paramViews(step)" :key="p.key" class="wbs-field">
               <div class="wbs-field-h">
                 <span>{{ p.label }}</span>
-                <span v-if="p.kind === 'range'" class="wbs-val">{{ sliderOf(step, p.key) }}%</span>
+                <span v-if="p.kind === 'range'" class="wbs-val">{{ p.value }}</span>
                 <span v-else-if="p.kind === 'select'" class="wbs-val">{{ enumText(step, p.key) }}</span>
                 <span v-else-if="p.kind === 'layout'" class="wbs-val">{{ p.value }}</span>
               </div>
               <select
                 v-if="p.kind === 'select' && p.options.length"
                 class="wbs-select"
+                :aria-label="p.label"
                 :value="p.value"
                 :disabled="disabled"
                 @change="onSelect(step, p.key, $event)"
@@ -252,9 +262,12 @@ function fileNameOf(path: string): string {
                 v-else-if="p.kind === 'range'"
                 class="wbs-range"
                 type="range"
-                min="0"
-                max="100"
-                :value="sliderOf(step, p.key)"
+                :min="p.min"
+                :max="p.max"
+                :step="p.step"
+                :value="p.slider"
+                :aria-label="p.label"
+                :aria-valuetext="p.value"
                 :disabled="disabled"
                 @input="onRange(step, p.key, $event)"
               />

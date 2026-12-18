@@ -306,12 +306,16 @@ pub fn reset_password(conn: &Connection, input: ResetPasswordInput) -> Result<()
 
     let hash = hash_password(&input.new_password)?;
     let hash_enc = crypto::encrypt(&hash)?;
-    conn.execute(
+    // 密码与免密登录凭据在同一事务更新，其他账户保持原有会话。
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    tx.execute(
         "UPDATE users SET password_hash = ?1 WHERE id = ?2",
         params![hash_enc, user.id],
     )
     .map_err(|e| e.to_string())?;
-    Ok(())
+    tx.execute("DELETE FROM sessions WHERE user_id = ?1", params![user.id])
+        .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())
 }
 
 /// 升级迁移：把仍以历史明文存储的邮箱 / 手机号 / 密码哈希重加密为密文。
@@ -712,12 +716,16 @@ mod tests {
         assert!(verify_login(&conn, "不存在", "pass123456").is_err());
 
         // 忘记密码：账户名+邮箱 双匹配才可重置
+        crate::session::init_schema(&conn).unwrap();
+        let token = crate::session::create_remember_session(&conn, user.id).unwrap();
+        let other = crate::session::create_remember_session(&conn, user.id + 1).unwrap();
         assert!(reset_password(&conn, ResetPasswordInput {
             username: "小明".into(),
             email: "wrong@test.com".into(),
             new_password: "newpass888".into(),
             confirm_password: "newpass888".into(),
         }).is_err(), "邮箱不匹配");
+        assert_eq!(crate::session::validate_remember_session(&conn, &token).unwrap(), Some(user.id));
         reset_password(&conn, ResetPasswordInput {
             username: "小明".into(),
             email: "小明@test.com".into(),
@@ -727,6 +735,8 @@ mod tests {
         // 旧密码失效，新密码可登录
         assert!(verify_login(&conn, "小明", "pass123456").is_err());
         assert!(verify_login(&conn, "小明", "newpass888").is_ok());
+        assert_eq!(crate::session::validate_remember_session(&conn, &token).unwrap(), None);
+        assert_eq!(crate::session::validate_remember_session(&conn, &other).unwrap(), Some(user.id + 1));
     }
 
     /// 落库即密文：读取到的 email/password_hash 不再是原字段（防撞表窃取/篡改）

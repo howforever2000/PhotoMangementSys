@@ -336,7 +336,18 @@ fn ensure_ids(list: &mut [StoredProvider]) {
     }
 }
 
-/// 合并供应商库：按 id 对齐，掩码/空 key 沿用旧密钥；不在入参里的供应商被删除。
+/// 仅允许同一端点沿用掩码密钥。改地址后必须显式输入该端点的凭据。
+pub(crate) fn provider_key_unchanged(
+    input: &str, base: &str, saved_base: Option<&str>,
+) -> Result<bool, String> {
+    let masked = input.is_empty() || input.contains('…') || input.contains("****") || input == "••••";
+    if masked && saved_base.is_some_and(|s| s.trim().trim_end_matches('/') != base.trim().trim_end_matches('/')) {
+        return Err("供应商地址已变更，请重新填写 API 密钥，或新建无密钥的供应商".into());
+    }
+    Ok(masked)
+}
+
+/// 合并供应商库：按 id 对齐；不在入参里的供应商被删除。
 fn merge_providers(
     inputs: &[AiProviderEntryInput],
     old: &[StoredProvider],
@@ -350,10 +361,11 @@ fn merge_providers(
         if base.is_empty() {
             continue;
         }
-        let keep_old = key_in.is_empty() || key_in.contains('…') || key_in.contains("****");
+        let prior = old.iter().find(|o| o.id == inp.id);
+        let keep_old = provider_key_unchanged(&key_in, &base,
+            prior.filter(|o| !o.api_key_enc.is_empty()).map(|o| o.base_url.as_str()))?;
         let enc = if keep_old {
-            old.iter()
-                .find(|o| o.id == inp.id)
+            prior
                 .map(|o| o.api_key_enc.clone())
                 .unwrap_or_default()
         } else {
@@ -566,6 +578,23 @@ mod tests {
     }
 
     /// 旧数据的「掩码/空 key 沿用」：供应商库同样适用。
+    #[test]
+    fn saved_key_does_not_follow_changed_endpoint() {
+        let old = vec![StoredProvider {
+            id: "p1".into(), name: "旧".into(), base_url: "https://a.example/v1".into(),
+            api_key_enc: "enc-old".into(),
+        }];
+        for masked in ["", "••••", "abcd…1234", "****"] {
+            let mut input = AiProviderEntryInput {
+                id: "p1".into(), name: "新".into(), base_url: "https://b.example/v1".into(),
+                api_key: masked.into(),
+            };
+            assert!(merge_providers(std::slice::from_ref(&input), &old).is_err());
+            input.base_url = "https://a.example/v1/".into();
+            assert_eq!(merge_providers(&[input], &old).unwrap()[0].api_key_enc, "enc-old");
+        }
+    }
+
     #[test]
     fn merge_providers_keeps_old_key_on_mask() {
         let old = vec![StoredProvider {

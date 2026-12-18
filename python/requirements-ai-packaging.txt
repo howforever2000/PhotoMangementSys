@@ -21,6 +21,7 @@ python-multipart>=0.0.9
 requests>=2.31
 Pillow>=10.0
 numpy>=1.26
+opencv-python-headless>=4.8
 onnxruntime-directml==1.24.4
 # GPU(WGSL) filter acceleration: wgpu-py = Python binding of wgpu-native (compute only).
 # wgpu 0.33 wheel is py3-none-win_amd64 (bundles wgpu_native-release.dll ~8.7MB);

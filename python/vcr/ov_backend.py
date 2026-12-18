@@ -34,10 +34,17 @@ AMD / 非 Intel 机器
 OpenVINO 的 NPU 插件只认 Intel。`available()` 探测不到就返回不可用，
 `config.OV_CHANNELS` 命中也会自动回落 ONNX Runtime —— **行为与今天逐字一致**。
 """
+import importlib.util
 import os
+from pathlib import Path, PureWindowsPath
+import shutil
+import stat
 import sys
+import tempfile
 import threading
 import time
+import zipfile
+import zlib
 
 import numpy as np
 
@@ -46,12 +53,8 @@ from . import config
 # ---------------------------------------------------------------------------
 # 运行时发现
 #
-# 三种来源，按顺序试（都不 insert(0)：让 venv 的 numpy 优先，OV 目录里那份
-# numpy 不能抢在系统前面 —— 否则会和 onnxruntime 编到的 ABI 打架）：
-#   1) 已经装进解释器（pip install openvino / 打包进 exe 的运行时）
-#   2) models/_runtime/ovrt（FEAT-129 的裁剪运行时 zip 解压产物）
-#   3) python/.tmp-ovprobe（探针用的 --target 安装，开发期专用）
-# ---------------------------------------------------------------------------
+# 依次检查解释器自带的包、显式 VCR_OV_PATH、产品组件。组件只加载 openvino 包，
+# 不把解压目录或安装目录附加到 sys.path，避免其中的同名模块影响其他依赖。
 _LOCK = threading.Lock()
 _OV = None
 _OV_ERROR = ""
@@ -84,91 +87,170 @@ RT_DIR = "ovrt"
 
 
 def _runtime_root() -> str:
-    return os.path.join(config.MODEL_DIR, "_runtime")
+    return os.path.abspath(os.path.join(config.MODEL_DIR, "_runtime"))
+
+
+def _runtime_search_roots() -> list[str]:
+    """仅兼容历史 <安装根目录>/vcr/models 布局。上两级只查固定文件名的 zip。"""
+    root = Path(_runtime_root())
+    models = root.parent
+    roots = [str(root)]
+    if models.name.lower() == "models" and models.parent.name.lower() == "vcr":
+        roots.extend(str(p / "_runtime") for p in (models.parent, models.parent.parent))
+    return roots
+
+
+def _plain(path: Path, *, directory: bool = False) -> bool:
+    """拒绝链接与 Windows 重解析点，文件还应非空。"""
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        return False
+    if directory:
+        return stat.S_ISDIR(info.st_mode)
+    return stat.S_ISREG(info.st_mode) and info.st_size > 0
+
+
+def _is_runtime_dir(path: str) -> bool:
+    """只有 libs/ 或空 __init__.py 的残留目录无法提供原生绑定。"""
+    if not path:
+        return False
+    root = Path(path)
+    pkg = root / "openvino"
+    if not (_plain(root, directory=True) and _plain(pkg, directory=True)
+            and _plain(pkg / "__init__.py")):
+        return False
+    try:
+        return any(_plain(p) for suffix in (".pyd", ".so") for p in pkg.glob("_pyopenvino*" + suffix))
+    except OSError:
+        return False
+
+
+def _unpack_runtime(archive: Path, dest: Path) -> None:
+    """与 build_ov_runtime_zip.py 一致，只允许 openvino/ 下的普通文件和目录。"""
+    with zipfile.ZipFile(archive) as zf:
+        entries = zf.infolist()
+        # 发布包约 45 MB（解压后），拒绝异常膨胀的组件。
+        if len(entries) > 10000 or sum(e.file_size for e in entries) > 256 * 1024 * 1024:
+            raise ValueError("OpenVINO 组件超出大小限制")
+        for entry in entries:
+            name = entry.orig_filename.replace("\\", "/")
+            parts = name.removesuffix("/").split("/")
+            mode = stat.S_IFMT(entry.external_attr >> 16)
+            if (parts[0] != "openvino" or entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                    or any(p in ("", ".", "..") or p.endswith((" ", ".")) or ":" in p or "\x00" in p
+                           or PureWindowsPath(p).is_reserved() for p in parts)
+                    or mode not in (0, stat.S_IFREG, stat.S_IFDIR)):
+                raise ValueError("OpenVINO 组件包含无效路径")
+            target = dest.joinpath(*parts)
+            if name.endswith("/"):
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(entry) as src, target.open("xb") as dst:
+                shutil.copyfileobj(src, dst)
 
 
 def ensure_runtime_extracted() -> str:
-    """确保 zip 已解压 → 返回可直接注入 sys.path 的目录（空串 = 没东西可解）。"""
-    root = _runtime_root()
-    final = os.path.join(root, RT_DIR)
-    if os.path.isdir(os.path.join(final, "openvino")):
-        return final
-    zp = os.path.join(root, ZIP_NAME)
-    if not os.path.isfile(zp):
+    """只在模型目录下解压，先验证完整性，再发布。无有效组件时交给 ORT。"""
+    root = Path(_runtime_root())
+    final = root / RT_DIR
+    if os.path.lexists(root) and not _plain(root, directory=True):
         return ""
-    partial = final + ".partial"
-    _ = partial
-    import zipfile
+    if _is_runtime_dir(str(final)):
+        return str(final)
+    for base in _runtime_search_roots():
+        archive = Path(base) / ZIP_NAME
+        if not _plain(archive.parent, directory=True) or not _plain(archive):
+            continue
+        partial = None
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            partial = Path(tempfile.mkdtemp(prefix=RT_DIR + ".partial-", dir=root))
+            _unpack_runtime(archive, partial)
+            if not _is_runtime_dir(str(partial)):
+                continue
+            try:
+                # 旧目录可能只剩几个 DLL。先移走它，避免新旧二进制混用。
+                if _is_runtime_dir(str(final)):
+                    return str(final)
+                if os.path.lexists(final):
+                    if not _plain(final, directory=True):
+                        continue
+                    final.rename(partial.with_name(partial.name.replace(".partial-", ".incomplete-", 1)))
+                partial.rename(final)
+                return str(final)
+            except OSError:
+                # Windows 杀毒软件临时占用 DLL 时，本次仍可使用已校验的独立目录。
+                ready, partial = str(partial), None
+                return ready
+        except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, zlib.error, EOFError):
+            continue
+        finally:
+            if partial is not None:
+                shutil.rmtree(partial, ignore_errors=True)
+    return ""
 
+
+def _candidate_paths():
+    for path in os.environ.get("VCR_OV_PATH", "").split(os.pathsep):
+        if path.strip():
+            yield os.path.abspath(path.strip())
+    yield ensure_runtime_extracted()
+
+
+def _load_package(path: str):
+    """按包路径加载，避免 namespace package 或失败的上个候选污染后续尝试。"""
+    spec = importlib.util.spec_from_file_location("openvino", Path(path) / "openvino" / "__init__.py")
+    if spec is None or spec.loader is None:
+        raise ImportError("openvino 缺少模块加载器")
+    ov = importlib.util.module_from_spec(spec)
+    saved = {k: v for k, v in sys.modules.copy().items()
+             if k == "openvino" or k.startswith("openvino.")}
+    for key in saved:
+        sys.modules.pop(key, None)
+    sys.modules["openvino"] = ov
     try:
-        os.makedirs(root, exist_ok=True)
-        with zipfile.ZipFile(zp) as zf:
-            zf.extractall(partial)
-    except Exception:  # noqa: BLE001
-        return ""
-    try:
-        os.rename(partial, final)      # 成功则下次直接用
-        return final
-    except OSError:
-        # 杀毒/句柄占用：直接用 .partial 跑，下次启动再试
-        return partial
+        spec.loader.exec_module(ov)
+        if not callable(getattr(ov, "Core", None)):
+            raise ImportError("openvino 缺少 Core")
+        return ov
+    except Exception:
+        for key in list(sys.modules):
+            if key == "openvino" or key.startswith("openvino."):
+                sys.modules.pop(key, None)
+        sys.modules.update(saved)
+        raise
 
-
-def _candidate_paths() -> list[str]:
-    """隐式候选目录：**只放产品路径**，不放开发期目录。
-
-    开发探针用 `VCR_OV_PATH` 显式指定（或直接把目录加进 `sys.path`，那样
-    `import openvino` 会直接成功 → 记作 installed）。刻意不把 `.tmp-ovprobe`
-    写进候选：隐式参与产品行为会让「未装运行时应该回落 ORT」这条变得不可验证
-    （烟测里就真的翻现过：删掉路径后仍然接了 NPU）。
-    """
-    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # python/
-    out = []
-    for p in os.environ.get("VCR_OV_PATH", "").split(os.pathsep):
-        if p.strip():
-            out.append(p.strip())
-    out.append(os.path.join(config.MODEL_DIR, "_runtime", "ovrt"))
-    _ = here
-    return out
 
 def load_runtime():
-    """加载 openvino 模块 → (module | None, 错误串, 来源标记)。
-
-    幂等；失败结果也缓存（NPU 驱动缺失时不要每次访问都去 import 一遍）。
-    """
+    """加载并缓存 (module | None, 错误串, 来源标记)，缺少 Core 的空包不能算成功。"""
     global _OV, _OV_ERROR, _OV_SOURCE
     with _LOCK:
         if _OV is not None or _OV_ERROR:
             return _OV, _OV_ERROR, _OV_SOURCE
         try:
-            import openvino as ov  # noqa: F401
-            _OV, _OV_SOURCE = ov, "installed"
-            return _OV, "", _OV_SOURCE
-        except Exception:  # noqa: BLE001
+            import openvino as ov
+            if callable(getattr(ov, "Core", None)):
+                _OV, _OV_SOURCE = ov, "installed"
+                return _OV, "", _OV_SOURCE
+        except Exception:
             pass
-        for p in _candidate_paths():
-            if not os.path.isdir(os.path.join(p, "openvino")):
+        detail = ""
+        for path in _candidate_paths():
+            if not _is_runtime_dir(path):
                 continue
-            if p not in sys.path:
-                sys.path.append(p)   # append：不抢 venv 的 numpy
             try:
-                import openvino as ov
-                _OV, _OV_SOURCE = ov, p
+                _OV = _load_package(path)
+                _OV_SOURCE = path
                 return _OV, "", _OV_SOURCE
-            except Exception as e:  # noqa: BLE001
-                _OV_ERROR = f"{type(e).__name__}: {e}"
-        # 候选都不在 → 看看是不是组件 zip 还没解压
-        rt = ensure_runtime_extracted()
-        if rt and os.path.isdir(os.path.join(rt, "openvino")):
-            if rt not in sys.path:
-                sys.path.append(rt)
-            try:
-                import openvino as ov
-                _OV, _OV_SOURCE = ov, rt
-                return _OV, "", _OV_SOURCE
-            except Exception as e:  # noqa: BLE001
-                _OV_ERROR = f"{type(e).__name__}: {e}"
-        _OV_ERROR = _OV_ERROR or "openvino 未安装（应用内下载「OpenVINO 运行时」组件，或 VCR_OV_PATH 指向运行时目录）"
+            except Exception as e:
+                detail = f"（{type(e).__name__}: {e}）"
+        expected = os.path.join(_runtime_root(), ZIP_NAME)
+        _OV_ERROR = (f"OpenVINO 运行时未安装或组件损坏{detail}。请在模型管理中下载，"
+                     f"或将离线包放到 {expected}，也可用 VCR_OV_PATH 指向运行时目录。")
         return None, _OV_ERROR, ""
 
 

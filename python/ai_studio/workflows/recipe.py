@@ -9,7 +9,7 @@ A 模式（人工选配方）与 B 模式（大模型规划）**共用这一个�
 （在 `catalog` / `pipeline.validate_plan`）。这是 CS1 的「编排只在明确入口层」。
 
 降级纪律：缺资源只摘该步 + warning；单步算子失败由 `execute_plan` 降级为原样
-通过并记 failed；整批绝不因可选步骤失败。
+通过并记 failed。明确选择深度编辑时，缺模型或处理失败会报错，避免导出未生效的副本。
 
 并行：照片级。**每条链路的步骤事件（StepTrace）必须按照片隔离**——`StepTrace`
 是可变对象，多线程共用一个会让 `meta.steps` 里出现互相覆盖的 index。
@@ -139,6 +139,8 @@ def _resolve_plan(opts: Dict[str, Any], warnings: List[str]) -> tuple[Dict[str, 
         plan = recipecatalog.apply_overrides(recipe_id, overrides)
 
     plan, unready, skipped_ops = recipecatalog.drop_unready(plan)
+    if pipeline.DEPTH_OPS.intersection(skipped_ops):
+        raise ValueError("缺少可用的深度模型，请在模型管理中下载 Depth Anything V2 Small 后再导出")
     warnings.extend(unready)
     return plan, recipe_id, skipped_ops
 

@@ -1,0 +1,126 @@
+"""固定合成深度，独立检查光照与景深，不下载或加载推理模型。"""
+import os
+import sys
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+from PIL import Image
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from ai_studio import depth_effects as fx  # noqa: E402
+
+
+def _gray(array):
+    return Image.fromarray(array.astype(np.uint8)).convert("RGB")
+
+
+class TestRelight(unittest.TestCase):
+    def setUp(self):
+        self.img = Image.new("RGB", (480, 320), (130,) * 3)
+        self.z = np.zeros((320, 480), np.float32)
+
+    def test_disabled_even_with_shadow_removal(self):
+        cfg = {"intensity": 0, "remove_original": "on", "kelvin": 2500}
+        self.assertEqual(fx.relight(self.img, self.z, cfg).tobytes(), self.img.tobytes())
+
+    def test_normals_follow_light_on_round_subject(self):
+        y, x = np.mgrid[:320, :480].astype(np.float32)
+        sphere = np.sqrt(np.maximum(0, 1 - ((x - 240) ** 2 + (y - 160) ** 2) / 130 ** 2))
+        for az, sign in ((90, 1), (270, -1)):
+            out = np.asarray(fx.relight(self.img, sphere, {"azimuth": az, "elevation": 0}))
+            left, right = out[90:230, 130:200], out[90:230, 280:350]
+            self.assertGreater(sign * (right.mean() - left.mean()), 10)
+        top = np.asarray(fx.relight(self.img, sphere, {"elevation": 90}))
+        self.assertGreater(top[60:120, 190:290].mean(), top[200:260, 190:290].mean() + 10)
+
+    def test_blocker_casts_shadow_on_flat_surface(self):
+        self.z[:, 210:270] = 1
+        out = np.asarray(fx.relight(self.img, self.z, {"azimuth": 90, "elevation": 0}))
+        # 均远离法线变化处。右侧来光只应在遮挡物左侧投影，且越远越淡。
+        self.assertLess(out[:, 180].mean(), out[:, 140].mean())
+        self.assertLess(out[:, 140].mean(), out[:, 300].mean())
+        self.assertEqual(out[:, 25].mean(), out[:, 300].mean())
+
+    def test_temperature_and_highlight_rolloff(self):
+        for temp, sign in ((2500, 1), (5500, 0), (9000, -1)):
+            r, g, b = fx.relight(self.img, self.z, {"kelvin": temp}).getpixel((10, 10))
+            self.assertEqual(np.sign(r - b), sign)
+            if not sign:
+                self.assertEqual(r, g)
+        ramp = _gray(np.tile(np.arange(256), (32, 1)))
+        cfg = {"azimuth": 0, "elevation": 0, "intensity": 2, "kelvin": 2500}
+        out = np.asarray(fx.relight(ramp, self.z[:32, :256], cfg))[0].astype(int)
+        self.assertTrue(np.all(np.diff(out, axis=0) >= 0))
+        self.assertTrue(np.all(out[0] == 0) and np.all(out[-1] == 255))
+        self.assertTrue(np.all(out[-4] < 255))
+
+    def test_original_shadow_reduction_preserves_fine_texture(self):
+        y, x = np.mgrid[:320, :480]
+        image = _gray(65 + (x >= 240) * 90 + (x + y) % 2 * 16)
+        before = np.asarray(fx.relight(image, self.z, {}))
+        after = np.asarray(fx.relight(image, self.z, {"remove_original": "on"}))
+        self.assertGreater(after[:, :130].mean(), before[:, :130].mean())
+        self.assertLess(after[:, -130:].mean(), before[:, -130:].mean())
+        self.assertGreater(after[:, :130].std(), 6)
+
+
+class TestBokeh(unittest.TestCase):
+    def setUp(self):
+        self.z = np.zeros((193, 417), np.float32)
+        self.noise = np.random.default_rng(19).integers(0, 256, (*self.z.shape, 3), np.uint8)
+        self.img = Image.fromarray(self.noise)
+
+    def test_disabled_and_in_focus_are_byte_exact(self):
+        self.assertEqual(fx.bokeh(self.img, self.z, {"strength": 0}).tobytes(), self.img.tobytes())
+        self.z.fill(0.70)
+        self.assertEqual(fx.bokeh(self.img, self.z, {}).tobytes(), self.img.tobytes())
+
+    def test_focus_at_both_ends_no_foreground_bleed(self):
+        self.z[:, :200] = 1
+        for focus, sharp, soft in ((0, slice(0, 200), slice(200, None)),
+                                   (100, slice(200, None), slice(0, 200))):
+            rgb = self.noise.copy()
+            rgb[:, sharp, 0] = 255
+            rgb[:, soft, 0] = 0
+            out = np.asarray(fx.bokeh(Image.fromarray(rgb), self.z, {"focus": focus}))
+            np.testing.assert_array_equal(out[:, sharp], rgb[:, sharp])
+            self.assertEqual(out[:, soft, 0].max(), 0)
+            self.assertLess(out[:, soft, 1].std(), 15)
+
+    def test_depth_ramp_changes_continuously(self):
+        self.z[:] = np.linspace(1, 0, self.z.shape[0], dtype=np.float32)[:, None]
+        # 所有行的纹理相同，测量随距离变化的对比度，不能在分层处突然跳变。
+        stripes = _gray(np.tile((np.arange(417) // 4 % 2) * 180 + 40, (193, 1)))
+        out = np.asarray(fx.bokeh(stripes, self.z, {"focus": 0}))
+        contrast = out[:, 20:-20, 0].std(axis=1)
+        self.assertGreater(contrast[0], 85)
+        self.assertLess(contrast[-1], 15)
+        self.assertLess(np.abs(np.diff(contrast)).max(), 5)
+
+    def test_wide_aperture_blurs_more_and_preserves_linear_light(self):
+        wide = np.asarray(fx.bokeh(self.img, self.z, {"aperture": 1.2}))
+        narrow = np.asarray(fx.bokeh(self.img, self.z, {"aperture": 22}))
+        self.assertLess(wide.std(), 0.35 * narrow.std())
+        self.assertGreater(wide.mean(), 145)  # 线性光平均后再编码，不能直接混合 sRGB。
+
+    def test_point_light_obeys_aperture_shape(self):
+        src = np.zeros_like(self.z)
+        src[96, 208] = 255
+        circle = np.asarray(fx.bokeh(_gray(src), self.z, {"shape": "circle"}))
+        hexagon = np.asarray(fx.bokeh(_gray(src), self.z, {"shape": "hexagon"}))
+        self.assertLess(circle[96, 208, 0], hexagon[96, 208, 0])
+        self.assertGreater(circle[96, 212, 0], 0)
+        self.assertEqual(circle[96, 235, 0], 0)
+
+    def test_tiles_match_single_pass_at_max_radius(self):
+        self.z[:] = np.linspace(0, 1, self.z.shape[1], dtype=np.float32)
+        cfg = {"strength": 2, "aperture": 1.2, "shape": "hexagon"}
+        whole = np.asarray(fx.bokeh(self.img, self.z, cfg))
+        with patch.object(fx, "_TILE", 81):
+            tiled = np.asarray(fx.bokeh(self.img, self.z, cfg))
+        np.testing.assert_allclose(tiled, whole, atol=1, rtol=0)
+
+
+if __name__ == "__main__":
+    unittest.main()

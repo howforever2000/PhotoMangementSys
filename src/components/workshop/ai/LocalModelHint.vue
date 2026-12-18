@@ -15,6 +15,7 @@
 import { computed, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { useAiStudioStore } from "../../../stores/aiStudio";
+import { DEPTH_MODEL_DOWNLOAD } from "../../../utils/modelCatalog";
 import ModelDownloadRows from "../../settings/ModelDownloadRows.vue";
 
 const props = defineProps<{ ids?: string[] }>();
@@ -27,6 +28,7 @@ const DL_NAMES: Record<string, string> = {
   face_parsing_r34: "local-faceparse",
   face_landmark_68: "local-landmark",
   paddleocr_rec: "local-ocr-rec",
+  depth_v2_small: DEPTH_MODEL_DOWNLOAD,
 };
 
 const dlNames = computed(() => {
@@ -50,7 +52,7 @@ async function openDir() {
 <template>
   <div class="ai-panel">
     <div class="ai-row" style="justify-content: space-between">
-      <label class="ai-label">本地模型</label>
+      <label class="ai-label">本地模型管理</label>
       <button class="ai-ghost" type="button" @click="openDir">打开模型目录</button>
     </div>
 

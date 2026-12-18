@@ -22,7 +22,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { trace } from "../utils/trace";
 import { getLru, previewCacheKey, putLru, PREVIEW_CACHE_LIMIT } from "../utils/previewCache";
 import { blobToDisplayUrl, dataUrlToBlob, revokeDisplayUrl } from "../utils/previewBlob";
-import { previewSchedulePlan, PREVIEW_MAX_EDGE } from "../utils/previewSchedule";
+import { previewSchedulePlan, requestedPreviewEdge, isDepthEffect, DRAFT_MS } from "../utils/previewSchedule";
 import type { RunPlan } from "../types/ai";
 
 export interface PreviewRequest {
@@ -71,7 +71,7 @@ export interface PreviewResult {
  * `||` 会把 0 当假值悄悄改回 1280，开关看着有、请求里却永远是 1280。
  */
 function maxEdgeOf(req: PreviewRequest): number {
-  return req.maxEdge ?? PREVIEW_MAX_EDGE;
+  return requestedPreviewEdge(req.maxEdge, req.plan?.steps);
 }
 
 /**
@@ -181,6 +181,7 @@ export function useWorkbenchPreview() {
       // 尺寸随缓存条目一起落库：否则命中缓存后底部标注会回落到「即时预览」
       size.value = readCacheSize(key);
       previewing.value = false;
+      dropped.value = [];
       error.value = "";
       lut.value = null; // 缓存只存了成图，没有 LUT 载荷 → 走 <img>
       return;
@@ -192,7 +193,7 @@ export function useWorkbenchPreview() {
     try {
       const res = await fetchPreview(req);
       if (mine !== seq) return; // 已经有更新的请求，丢弃这次的旧结果
-      size.value = res.width;
+      size.value = Math.max(res.width, res.height);
       lastMs.value = res.ms;
       dropped.value = res.dropped ?? [];
       // 传输层 base64 → Blob：收到 dataURL 立刻转成二进制 Blob（约小 25%、可被 GC），
@@ -205,11 +206,14 @@ export function useWorkbenchPreview() {
       }
       if (blob) {
         setDisplayUrl(blobToDisplayUrl(blob, res.image));
-        putCache(key, blob);
+        // 未就绪的模型可能在下一次预览前下载完成，不能把缺步骤的图片当作成品缓存。
+        if (!dropped.value.length) {
+          putCache(key, blob);
+          putLru(sizeCache, key, String(size.value), CACHE_LIMIT);
+        }
       } else {
         setDisplayUrl(res.image);
       }
-      putLru(sizeCache, key, String(res.width), CACHE_LIMIT);
       // GPU 通路载荷：后端确认可 LUT 化并回传基线图 + LUT 时才挂上，否则清空走 <img>
       const baseImage = src.value ?? res.image;
       lut.value =
@@ -236,20 +240,15 @@ export function useWorkbenchPreview() {
 
   /** 立即请求一次（不走防抖），供「切换照片」这种明确动作使用 */
   async function run(req: PreviewRequest): Promise<void> {
-    const key = cacheKey(req);
-    const hit = readCache(key);
-    if (hit) {
-      setDisplayUrl(blobToDisplayUrl(hit, ""));
-      size.value = readCacheSize(key);
-      previewing.value = false;
-      error.value = "";
-      lut.value = null;
-      return;
-    }
-    if (inflight) {
+    if (inflight && !cache.has(cacheKey(req))) {
       // 在飞：只保留最新一条，不排队、不叠加
       pending = req;
       return;
+    }
+    if (inflight) {
+      // 新参数命中缓存后，不能再由旧请求或旧排队项把图片覆盖掉。
+      seq += 1;
+      pending = null;
     }
     await dispatch(req);
   }
@@ -272,6 +271,9 @@ export function useWorkbenchPreview() {
   /** 防抖请求：参数变更时调它（双档：交互期出 1280，停手补原图） */
   function schedule(req: PreviewRequest): void {
     clearTimers();
+    // 刚改参数就让上次的请求失效，防抖期间也不显示旧结果。
+    seq += 1;
+    pending = null;
     const plan = previewSchedulePlan(maxEdgeOf(req));
     // 草稿档（仅原图分辨率三档模式）：最快先出 640 快速反馈
     if (plan.draft) {
@@ -283,7 +285,7 @@ export function useWorkbenchPreview() {
     tierTimer = setTimeout(() => {
       tierTimer = null;
       void run({ ...req, maxEdge: plan.tier.maxEdge });
-    }, plan.tier.delay);
+    }, req.plan?.steps.some((s) => isDepthEffect(s.op)) ? DRAFT_MS : plan.tier.delay);
     if (plan.full) {
       // 停手后才补原图：持续拖动会不断重置本定时器，故拖动期间不出 24MP。
       fullTimer = setTimeout(() => {
