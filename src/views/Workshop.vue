@@ -214,14 +214,14 @@ function activateItem(it: NavItem): void {
   else selectTool(it.tool);
 }
 
-/* ---------------- 单步工具：分组手风琴 + 搜索（BUG-2026-1122-009） ---------------- */
+/* ---------------- 单步工具：分组手风琴（BUG-2026-1122-009） ---------------- */
 
 /**
  * 已展开的分组 id 列表。
  *
- * 为什么默认一次只开一组：14 个工具平铺在一栏里是 **17 个可读项**（含 5 个分组头），
+ * 为什么默认一次只开一组：15 个条目平铺在一栏里是 **21 个可读项**（含 6 个分组头），
  * 远超人一次能扫读的量（工作记忆 4±1）。点分组头仍按手风琴语义走 ——
- * 开一组就关掉别的，任一决策点上的可见选项回到「1 个分组 + ≤4 个工具」。
+ * 开一组就关掉别的，任一决策点上的可见选项回到「1 个分组 + ≤6 个条目」。
  *
  * 但「全都摊开看一眼」是另一件真实需求（找某个记得名字但记不清归组的工具），
  * 所以状态用数组而不是单个 id：分组头仍旧互斥，另外给一对
@@ -239,55 +239,20 @@ function toggleGroup(id: string): void {
   openGroups.value = groupOpen(id) ? [] : [id];
 }
 
-/** 工具搜索框的内容（空 = 不筛选） */
-const toolQuery = ref("");
-
 /** 当前激活工具所属的分组：切工具时自动确保它可见，用户不用先找 */
 function ensureGroupVisible(groupId: string) {
   if (!groupId) return;
   if (!groupOpen(groupId)) openGroups.value = [...openGroups.value, groupId];
 }
 
-/**
- * 按搜索词过滤后的分组列表。
- * 搜到条目名、描述或分组名都算命中 —— 分组名命中时整组都留下，
- * 否则搜「人像」会把「人像」组里的工具全滤掉，用户以为没搜到。
- */
-const filteredGroups = computed(() => {
-  const q = toolQuery.value.trim().toLowerCase();
-  if (!q) return navGroups.value;
-  const hit = (it: NavItem) =>
-    itemLabel(it).toLowerCase().includes(q) || itemDesc(it).toLowerCase().includes(q) ||
-    (it.kind === "tool" && it.tool.id.toLowerCase().includes(q));
-  const out: typeof navGroups.value = [];
-  for (const g of navGroups.value) {
-    const groupHit = g.label.toLowerCase().includes(q);
-    const items = groupHit
-      ? g.items
-      : g.items.filter(hit);
-    if (items.length) out.push({ ...g, items });
-  }
-  return out;
-});
-
-/** 搜索时自动展开所有命中的分组（否则搜到了却看不见） */
-watch(filteredGroups, (gs) => {
-  if (!toolQuery.value.trim()) return;
-  if (gs.length === 1 && !groupOpen(gs[0].id)) openGroups.value = [gs[0].id];
-});
-
 /** 可见分组是否已经全开（决定按钮显示「全部折叠」还是「全部展开」） */
 const allGroupsOpen = computed(
-  () => filteredGroups.value.length > 0 && filteredGroups.value.every((g) => groupOpen(g.id)),
+  () => navGroups.value.length > 0 && navGroups.value.every((g) => groupOpen(g.id)),
 );
 
-/**
- * 全部展开 / 全部折叠。
- * 只作用于**当前可见**的分组：搜索时点它，不该把没命中的组也展开 ——
- * 那会让「搜一个词」反过来变成「看全部工具」。
- */
+/** 全部展开 / 全部折叠 */
 function toggleAllGroups(): void {
-  openGroups.value = allGroupsOpen.value ? [] : filteredGroups.value.map((g) => g.id);
+  openGroups.value = allGroupsOpen.value ? [] : navGroups.value.map((g) => g.id);
 }
 
 /* ---------------- 工具状态 / 素材托盘 ---------------- */
@@ -544,39 +509,19 @@ function selectTool(t: CatalogToolDef) {
           </button>
 
           <template v-if="singleOpen">
-            <!--
-              工具搜索（BUG-2026-1122-009）：15 个条目不再靠扫读。
-              放在分组之上 —— 搜索是“跨分组找”的入口，位置必须在所有分组之上。
-              搜索框与「全部展开/折叠」同行：折叠按钮是低频旁路，不配独占一行。
-            -->
-            <div class="side-searchrow">
-              <label class="side-search">
-                <svg viewBox="0 0 16 16" aria-hidden="true">
-                  <circle cx="7" cy="7" r="4.2" />
-                  <path d="M10 10l3.5 3.5" />
-                </svg>
-                <input
-                  v-model="toolQuery"
-                  type="search"
-                  placeholder="搜工具"
-                  aria-label="搜索单步工具"
-                  @keydown.esc="toolQuery = ''"
-                />
-              </label>
-
-              <!-- 全部展开 / 全部折叠：作用于当前可见分组（搜索时只影响命中的组）。
-                   图标 + title：左栏只有 168px，一行文字会把搜索框与分组头
-                   挤在一起；图标既占得少，语义也直（向下=摊开，向上=收起）。 -->
+            <!-- 全部展开 / 全部折叠：与分组头左缘对齐的一个图标按钮。
+                 图标 + title：左栏只有 168px，一行文字会把搜索框与分组头
+                 挤在一起；图标既占得少，语义也直（向下=摊开，向上=收起）。 -->
+            <div class="side-acts">
               <button
                 class="side-act"
                 type="button"
-                :disabled="!filteredGroups.length"
                 :aria-label="allGroupsOpen ? '全部折叠' : '全部展开'"
                 :aria-expanded="allGroupsOpen"
                 :title="
                   allGroupsOpen
-                    ? '全部折叠：把当前所有分组收回，只留下分组头'
-                    : '全部展开：一次摊开当前所有分组（默认仍是一组一组地看）'
+                    ? '全部折叠：把所有分组收回，只留下分组头'
+                    : '全部展开：一次摊开所有分组（默认仍是一组一组地看）'
                 "
                 @click="toggleAllGroups"
               >
@@ -592,16 +537,12 @@ function selectTool(t: CatalogToolDef) {
               </button>
             </div>
 
-            <p v-if="toolQuery.trim() && !filteredGroups.length" class="side-empty">
-              没有匹配「{{ toolQuery.trim() }}」的工具
-            </p>
-
             <!--
               按类型分组（FEAT-169）：用户想的是「我要改什么」，不是「跑在哪」。
               改成手风琴（BUG-2026-1122-009）：一次只展开一组，
               任一决策点的可见选项回到 ≤4。
             -->
-            <template v-for="g in filteredGroups" :key="g.id">
+            <template v-for="g in navGroups" :key="g.id">
               <button
                 class="side-sub side-sub-toggle"
                 type="button"
@@ -966,77 +907,25 @@ function selectTool(t: CatalogToolDef) {
   margin: 3px 0 0;
 }
 
-/* 工具搜索框：跨分组找工具的入口，位置在所有分组之上。
-   与右侧「全部展开/折叠」同行（.side-searchrow）：折叠是低频旁路，
-   不配独占一行 —— 省下的行高正好抵消新增 light 组带来的变高。 */
-.side-searchrow {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  margin-top: 8px;
-}
-.side-search {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: 1;
-  min-width: 0;
-  height: 28px;
-  padding: 0 9px;
-  border-radius: var(--r-ui);
-  background: var(--slip-fill, rgba(255, 255, 255, 0.034));
-  border: 1px solid var(--ctrl-line, rgba(255, 255, 255, 0.115));
-  transition: border-color var(--dur-2) var(--ease-out);
-}
-.side-search:focus-within {
-  border-color: color-mix(in srgb, var(--c-accent) 50%, transparent);
-}
-.side-search svg {
-  width: 13px;
-  height: 13px;
-  flex-shrink: 0;
-  stroke: var(--fg-3, var(--fg-2));
-  fill: none;
-  stroke-width: 1.5;
-}
-.side-search input {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  padding: 0;
-  border: none;
-  outline: none;
-  background: none;
-  color: var(--fg);
-  font: inherit;
-  font-size: var(--fs-meta);
-}
-.side-search input::placeholder {
-  color: var(--fg-3, var(--fg-2));
-}
-/* 搜索无结果时的空态：说清"没有"，并给一个退出的动作 */
-.side-empty {
-  margin: 10px 0 0 9px;
-  font-size: var(--fs-meta);
-  color: var(--fg-2);
-}
-
-/* 全部展开 / 全部折叠：与搜索框同行的一个图标按钮（宽度同 .side-collapse，
-   顶栏两个 22px 方钮左右呼应）。
+/* 全部展开 / 全部折叠：与分组头左缘对齐的一个图标按钮。
    不做成主按钮 —— 它是「看全部」的旁路入口，不是默认路径。 */
+.side-acts {
+  display: flex;
+  gap: 4px;
+  margin: 6px 0 0 9px;
+}
 .side-act {
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: 22px;
+  height: 22px;
   margin: 0;
   padding: 0;
   border: 1px solid var(--c-rule);
-  border-radius: var(--r-ui);
+  border-radius: 5px;
   background: none;
   color: var(--fg-2);
   cursor: pointer;
-  flex-shrink: 0;
   transition:
     color var(--dur-2) var(--ease-out),
     border-color var(--dur-2) var(--ease-out);
@@ -1405,19 +1294,10 @@ body.theme-on-image .colophon + .colophon {
     gap: 6px;
     margin-top: 0;
   }
-  /* 「单步工具」组内部要能换行：搜索框独占一行，分组与工具各自成行 */
+  /* 「单步工具」组内部要能换行：分组与工具各自成行 */
   .side-group:last-child {
     flex: 1 0 100%;
     flex-wrap: wrap;
-  }
-  /* 搜索框独占一行（它是跨分组找工具的入口，不能挤在工具条里） */
-  .side-search {
-    flex: 1 0 100%;
-    margin: 6px 0 0;
-  }
-  .side-empty {
-    flex: 1 0 100%;
-    margin: 6px 0 0;
   }
   /* 分组标题在窄窗里不再被压成 10.5px 宽的竖排（那是原来没处理 h4 的后果）：
      它现在是可点的开关，做成药丸，整行可点、不会挤成一列字。 */
