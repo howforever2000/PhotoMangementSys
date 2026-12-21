@@ -250,6 +250,58 @@ def _light_field(rgb, near, params):
     return cv2.merge((ambient, direct))
 
 
+
+
+def _sun_glow(out: np.ndarray, orig: np.ndarray, strength: float, tint: np.ndarray, near=None) -> np.ndarray:
+    """太阳光辉（sun bloom）：「太阳光感」最直接的视觉线索 —— 被新光照亮的受光面
+    发一圈暖光。只对**新光显著提亮**的区域起光（added = lum(out) − lum(orig) 门限）：
+    天空与原图固有高光（防自然光保护区，delta≈0）不发光、逐像素不变。
+    辉光是低频信号，在 ≤512 低分辨率上算，再按全分辨率 tile 贴回。
+    """
+    h, w = out.shape[:2]
+    edge = max(h, w)
+    scale = min(1.0, 512.0 / edge)
+    sw, sh = max(1, round(w * scale)), max(1, round(h * scale))
+    lum_w = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
+    lin_out = cv2.LUT(cv2.resize(out, (sw, sh), interpolation=cv2.INTER_AREA), _DECODE)
+    lin_orig = cv2.LUT(cv2.resize(orig, (sw, sh), interpolation=cv2.INTER_AREA), _DECODE)
+    lum_out = lin_out @ lum_w
+    lum_orig = lin_orig @ lum_w
+    added = np.maximum(lum_out - lum_orig, 0.0)
+    # 暗场景也能出辉光：门限按线性亮度低段设置（sRGB 45 提到 80 的 added≈0.05 即起光）
+    hl = np.clip((added - 0.012) / 0.10, 0.0, 1.0) * np.clip((lum_out - 0.03) / 0.22, 0.0, 1.0)
+    if float(hl.max()) < 0.02:
+        return out
+    sigma = max(2.0, min(sw, sh) * 0.05)
+    glow = cv2.GaussianBlur(hl, (0, 0), sigma)
+    # 近饱和像素（峰值已 ≥0.93）不再叠辉光：视觉上本就在截断区，叠了反会让通道间
+    # 出现 1 级灰阶抖动（辉光边缘 B 通道下滑破坏渐变单调）
+    peak_out = lin_out.max(axis=-1)
+    glow *= np.clip((0.93 - peak_out) / 0.12, 0.0, 1.0)
+    if near is not None:
+        # 深度断层（山脊线 / 楼边）不发光：那里 added 常因法线噪声尖峰，辉光会把
+        # 轮廓描成一圈白边。按 near 梯度衰减，只留连续受光面上的柔光。
+        z_small = cv2.resize(near.astype(np.float32), (sw, sh), interpolation=cv2.INTER_AREA)
+        g = np.abs(cv2.Sobel(z_small, cv2.CV_32F, 1, 0, ksize=3)) + np.abs(
+            cv2.Sobel(z_small, cv2.CV_32F, 0, 1, ksize=3)
+        )
+        thr = float(np.percentile(g, 88)) + 1e-6
+        glow *= np.clip(1.0 - g / (thr * 1.5), 0.0, 1.0)
+    alpha = min(0.35, 0.14 * float(strength))
+    glow_rgb = glow[..., None] * (tint * alpha)[None, None, :]
+    if float(glow.max()) < 1e-4:
+        return out
+    res = np.empty_like(out)
+    for region in _tiles(h, w):
+        ys, xs = region
+        gx = (np.arange(xs.start, xs.stop, dtype=np.float32) + 0.5) * (sw / w) - 0.5
+        gy = (np.arange(ys.start, ys.stop, dtype=np.float32) + 0.5) * (sh / h) - 0.5
+        g = _sample(glow_rgb, gx, gy)
+        lin = cv2.LUT(out[region], _DECODE)
+        lin += g
+        res[region] = _encode(lin)
+    return res
+
 def relight(img: Image.Image, near: np.ndarray, params: dict) -> Image.Image:
     """对线性 RGB 乘以低频光照增益（中低调全额、峰值像素收敛到物理上限 1/peak），
     黑位保留、色温只作用于新光源。"""
@@ -264,6 +316,9 @@ def relight(img: Image.Image, near: np.ndarray, params: dict) -> Image.Image:
     warm = math.exp(0.0035 * (1e6 / kelvin - 1e6 / 5500))
     tint = np.array([warm, 1.0, 1.0 / warm], dtype=np.float32)
     tint /= tint @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
+    # 冷暖分离：受光面按色温偏暖/冷，阴影（ambient 负值）往反方向微偏 ——
+    # 暖阳下影子偏冷蓝、冷光下影子偏暖，是「太阳光」色彩上的标志性对比。
+    amb_tint = (1.0 + (tint - 1.0) * (-0.35)).astype(np.float32)
     out = np.empty_like(rgb)
     for region in _tiles(h, w):
         if field.shape[:2] == (h, w):
@@ -275,7 +330,7 @@ def relight(img: Image.Image, near: np.ndarray, params: dict) -> Image.Image:
             light = _sample(field, x, y)
         # 通道拆分必须显式：0=ambient(标量)、1=direct(标量)、2:5=天空染色 RGB。
         # 不能用 light[..., 1:]（5 通道时会带上 dye 一起乘 tint）。
-        delta = strength * (light[..., 0:1] + light[..., 1:2] * tint)
+        delta = strength * (light[..., 0:1] * amb_tint + light[..., 1:2] * tint)
         if light.shape[-1] > 2:
             # 通道 2:5 是天空色环境光染色的 R/G/B（已含 surface 掩码与羽化）
             delta = delta + strength * light[..., 2:5]
@@ -292,6 +347,11 @@ def relight(img: Image.Image, near: np.ndarray, params: dict) -> Image.Image:
         c_need = np.maximum((peak_eff * (1.0 + dmax) - 1.0) / np.maximum(dmax, 1e-6), 0.0)
         linear *= (1.0 + delta) / (1.0 + delta * c_need)
         out[region] = _encode(linear)
+    # 太阳光辉：新光照亮的高光向周围扩散暖光（天空/固有不发光，见 _sun_glow）。
+    # `_glow` 是内部开关（不进 catalog）：单测测纯色调曲线（单调/软肩）时关掉，
+    # 管线参数经 norm_params 过滤，线上始终默认 on。
+    if str(params.get("_glow", "on")) != "off":
+        out = _sun_glow(out, rgb, strength, tint, near)
     return Image.fromarray(out)
 
 

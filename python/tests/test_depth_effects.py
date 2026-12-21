@@ -49,7 +49,8 @@ class TestRelight(unittest.TestCase):
             if not sign:
                 self.assertEqual(r, g)
         ramp = _gray(np.tile(np.arange(256), (32, 1)))
-        cfg = {"azimuth": 0, "elevation": 0, "intensity": 2, "kelvin": 2500}
+        # _glow=off：测纯色调响应（单调/软肩/顶格）；太阳光辉是空间平滑，另测
+        cfg = {"azimuth": 0, "elevation": 0, "intensity": 2, "kelvin": 2500, "_glow": "off"}
         out = np.asarray(fx.relight(ramp, self.z[:32, :256], cfg))[0].astype(int)
         self.assertTrue(np.all(np.diff(out, axis=0) >= 0))
         self.assertTrue(np.all(out[0] == 0) and np.all(out[-1] == 255))
@@ -88,6 +89,30 @@ class TestRelight(unittest.TestCase):
         """深度无动态范围（合成均匀图）时全图正常受光，不被判成天空。"""
         surface = fx._sky_mask(np.zeros((320, 480), np.float32), (480, 320), 480)
         self.assertEqual(float(surface.min()), 1.0)
+
+    def test_sun_glow_lights_up_lit_area(self):
+        """太阳光辉：新光照亮的暗部起暖光（只加不压暗）。"""
+        pic = Image.new("RGB", (320, 160), (45, 45, 45))
+        z = np.zeros((160, 320), np.float32)
+        cfg = {"azimuth": 0, "elevation": 0, "intensity": 2, "kelvin": 5200}
+        on = np.asarray(fx.relight(pic, z, cfg), np.float32)
+        off = np.asarray(fx.relight(pic, z, dict(cfg, _glow="off")), np.float32)
+        self.assertGreater(float((on - off)[:, 40:280].mean()), 0.3)
+        self.assertGreaterEqual(float((on - off).min()), -0.01)
+
+    def test_sun_glow_leaves_unlit_sky_unchanged(self):
+        """防自然光一致性：天空区 delta≈0 → 不发光，与关光辉逐像素一致。"""
+        y, x = np.mgrid[:320, :480].astype(np.float32)
+        scene = np.where(y < 120, 0.05,
+                         0.6 + 0.2 * np.sqrt(np.maximum(0, 1 - ((x - 240) ** 2 + (y - 160) ** 2) / 130 ** 2)))
+        pic = Image.new("RGB", (480, 320), (130, 130, 130))
+        cfg = {"azimuth": 90, "elevation": 10, "intensity": 1.5}
+        on = np.asarray(fx.relight(pic, scene, cfg), np.float32)
+        off = np.asarray(fx.relight(pic, scene, dict(cfg, _glow="off")), np.float32)
+        # 天空深处（离受光面 >60px，远于辉光 blur 半径）逐像素一致
+        np.testing.assert_array_equal(on[:60], off[:60])
+        # 受光面（球体下半）因光辉更亮
+        self.assertGreater(float((on - off)[160:, :].mean()), 0.1)
 
 
 class TestBokeh(unittest.TestCase):

@@ -329,17 +329,35 @@ def _scene_light_dir(azimuth: float, elevation: float):
     return lx / n, ly / n
 
 
+def _scene_default_azel() -> tuple[float, float]:
+    """取清单里 scene_relight 的方位/仰角默认值（单一口径，不手抄数字）。"""
+    try:
+        from . import catalog
+        spec = ((catalog.op_spec("scene_relight") or {}).get("params") or {})
+        return (
+            float((spec.get("azimuth") or {}).get("default", 45)),
+            float((spec.get("elevation") or {}).get("default", 35)),
+        )
+    except Exception:  # noqa: BLE001
+        return 45.0, 35.0
+
+
 def scene_relight(img, params, providers, ctx=EMPTY):
     if params.get("intensity") == 0:
         return img
-    # 自动布光（auto_align=on）：从原图低频明暗估计「已有光从哪来」，az/el 对齐它。
-    # 估计不出方向（原图光近均匀 / 顺光）→ None，保持用户参数原样。
-    aligned = None
+    # 自动布光（auto_align=on）：**只在用户没动过方位/仰角**（仍等于清单默认值）时，
+    # 用原图低频明暗梯度估计的「已有光向」来对齐新光；用户拖过太阳 / 选了预设
+    # （az/el 偏离默认）后一切以用户为准 —— 旧实现每次都覆盖方位仰角，导致
+    # 拖 3D 台的太阳完全不生效（用户反馈「效果不明显」的直接根因）。
     if str(params.get("auto_align", "on") or "on") != "off":
-        aligned = _estimate_photo_light_dir(img)
-    if aligned is not None:
-        az, el, _conf = aligned
-        params = {**params, "azimuth": az, "elevation": el}
+        d_az, d_el = _scene_default_azel()
+        az_in = float(params.get("azimuth", d_az))
+        el_in = float(params.get("elevation", d_el))
+        if abs(az_in - d_az) < 0.51 and abs(el_in - d_el) < 0.51:
+            aligned = _estimate_photo_light_dir(img)
+            if aligned is not None:
+                az, el, _conf = aligned
+                params = {**params, "azimuth": az, "elevation": el}
     out = depth_effects.relight(img, _near(img, ctx), params)
     # 人物打光（subject_light=auto）：识别到人脸时沿场景光向给人物一层乘性增益场。
     # 分析 / 解析缺模型静默降级（subject_analysis 返回空），场景光照常输出。

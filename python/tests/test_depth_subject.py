@@ -231,6 +231,30 @@ class TestAutoAlign(unittest.TestCase):
     def test_uniform_light_returns_none(self):
         self.assertIsNone(depth._estimate_photo_light_dir(Image.new("RGB", (320, 240), (128,) * 3)))
 
+    def test_manual_direction_not_overridden_by_auto_align(self):
+        """用户拖过太阳（方位/仰角偏离默认 45/35）后 auto_align 不得覆盖（BGU 修复）。"""
+        y, x = np.mgrid[:120, :160].astype(np.float32)
+        lit = self._grad_img(np.clip(190 - x / 160 * 110, 0, 255))  # 光从左来
+        depth.clear()
+        with patch.object(config, "local_model_ready", return_value=True), patch.object(
+            depth, "_predict", lambda xx: np.full(xx.shape[2:], 0.5, np.float32)
+        ):
+            manual_on = np.asarray(depth.scene_relight(lit, {"intensity": 1.0, "azimuth": 90, "elevation": 10}, None), np.float32)
+            manual_off = np.asarray(depth.scene_relight(lit, {"intensity": 1.0, "azimuth": 90, "elevation": 10, "auto_align": "off"}, None), np.float32)
+        np.testing.assert_array_equal(manual_on, manual_off)
+
+    def test_default_direction_gets_auto_aligned(self):
+        """用户未动方向（仍是默认 45/35）时自动布光生效。"""
+        y, x = np.mgrid[:120, :160].astype(np.float32)
+        lit = self._grad_img(np.clip(190 - x / 160 * 110, 0, 255))
+        depth.clear()
+        with patch.object(config, "local_model_ready", return_value=True), patch.object(
+            depth, "_predict", lambda xx: np.full(xx.shape[2:], 0.5, np.float32)
+        ):
+            default_on = np.asarray(depth.scene_relight(lit, {"intensity": 1.0, "azimuth": 45, "elevation": 35}, None), np.float32)
+            default_off = np.asarray(depth.scene_relight(lit, {"intensity": 1.0, "azimuth": 45, "elevation": 35, "auto_align": "off"}, None), np.float32)
+        self.assertGreater(float(np.abs(default_on - default_off).mean()), 1.0)
+
     def test_auto_align_changes_result(self):
         y, x = np.mgrid[:120, :160].astype(np.float32)
         lit = self._grad_img(np.clip(190 - x / 160 * 110, 0, 255))
