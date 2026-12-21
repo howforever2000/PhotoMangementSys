@@ -254,10 +254,10 @@ function fileNameOf(path: string): string {
               @param="(key, value) => emit('param', step.uid, key, value)"
             />
             <p v-if="step.op === 'scene_relight'" class="wbs-tip">
-              方位从正前方 0° 起，90° 在右侧，180° 在背后，270° 在左侧。仰角 90° 为顶光。
+              方位从正前方 0° 起，90° 在右侧，180° 在背后，270° 在左侧。仰角 90° 为顶光。天空远景不做表面光照；检测到人脸时自动叠加柔和的人物打光。
             </p>
             <p v-if="step.op === 'depth_bokeh'" class="wbs-tip">
-              对焦距离从最近处 0% 到最远处 100%。光圈数值越小，焦外越模糊。
+              对焦距离从最近处 0% 到最远处 100%。光圈数值越小，焦外越模糊。开启主体保护后，识别到的人物始终清晰、虚化只落在背景。
             </p>
             <div v-for="p in paramViews(step)" :key="p.key" class="wbs-field">
               <div class="wbs-field-h">

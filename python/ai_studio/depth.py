@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from . import config, depth_effects, gpu_lock, localmodels
+from . import config, depth_effects, faceparse, gpu_lock, localmodels
 from .logutil import log
 from .renderopts import EMPTY
 
@@ -19,6 +19,21 @@ MODEL = "depth_anything_v2_small.onnx"
 EDGE = 392
 _lock = threading.Lock()
 _maps: OrderedDict[bytes, np.ndarray] = OrderedDict()
+
+
+def _feather(mask: np.ndarray, sigma: float) -> np.ndarray:
+    """掩码高斯羽化到 [0,1]（人物保护的边界过渡；sigma < 0.5 原样返回）。"""
+    if sigma < 0.5:
+        return np.clip(mask.astype(np.float32), 0.0, 1.0)
+    m = cv2.GaussianBlur(mask.astype(np.float32), (0, 0), sigma)
+    return np.clip(m, 0.0, 1.0)
+
+
+def _feather(mask: np.ndarray, radius: float) -> np.ndarray:
+    """掩码高斯羽化到 [0,1]（人物保护的边界过渡；小半径原样返回）。"""
+    r = max(1, int(radius))
+    m = cv2.GaussianBlur(mask.astype(np.float32), (0, 0), r)
+    return np.clip(m, 0.0, 1.0)
 
 
 def clear() -> None:
@@ -131,16 +146,150 @@ def _near(img, ctx):
     return near
 
 
+# ---------------------------------------------------------------------------
+# 人物分析（主体识别）：SCRFD 人脸检测 + BiSeNet 人脸解析，与美颜链路同一套模型。
+#
+# 为什么不复用 ops_local._analyze_faces：那个入口在无人脸时会给 warn、在模型缺失时
+# 直接抛 FileNotFoundError —— 「光影重建 / 景深虚化」的人物增强是锦上添花，分析失败
+# 必须**静默降级**为纯深度处理（返回空列表），而不是让整步失败或发警告。
+# 人脸解析模型未下载（face_parsing_r34 是可选下载项）时同样静默跳过。
+# ---------------------------------------------------------------------------
+
+def subject_analysis(img: Image.Image):
+    """返回 (list[人脸 dict], [H,W] 人物掩码 float32)。
+
+    人脸 dict 与 localmodels.detect_faces 的输出一致（bbox/kps/score）。
+    掩码 = 检测框外扩并联的低频覆盖：BiSeNet 只对「紧裁人脸」负责，框外（身体、
+    背景人物）没有解析证据，所以人物掩码用外扩检测框的羽化并集近似 ——
+    外扩比例随框尺寸自适应（小脸多扩，大脸少扩），羽化半径与框同尺度。
+    无可用人脸 / 模型未就绪 / 推理异常一律返回 ([], 全 0 掩码)。
+    """
+    empty = np.zeros((img.height, img.width), np.float32)
+    try:
+        if not (localmodels.face_det_ready() and faceparse.ready()):
+            return [], empty
+        faces = localmodels.detect_faces(img)
+    except Exception as e:  # noqa: BLE001 —— 主体识别是增强项，失败静默降级
+        log(f"主体识别不可用，按纯深度处理（{e}）")
+        return [], empty
+    usable = [
+        f for f in faces
+        if min(f["bbox"][2] - f["bbox"][0], f["bbox"][3] - f["bbox"][1]) >= 48
+    ]
+    if not usable:
+        return [], empty
+    mask = np.zeros((img.height, img.width), np.float32)
+    for f in usable:
+        x1, y1, x2, y2 = (int(v) for v in f["bbox"])
+        bw, bh = x2 - x1, y2 - y1
+        # 外扩：头肩人像通常检测框只到下巴。比例外扩（横向 60%、纵向 90%），
+        # 同时随框尺寸收敛（大脸占半屏时外扩 15% 就够，避免整屏都算人物）。
+        shrink = min(1.0, max(0.35, 96.0 / max(bw, bh)))
+        mx, my = int(bw * 0.6 * shrink), int(bh * 0.9 * shrink)
+        fx1, fy1 = max(0, x1 - mx), max(0, y1 - int(my * 1.2))   # 头顶多留发际
+        fx2, fy2 = min(img.width, x2 + mx), min(img.height, y2 + my)
+        mask[fy1:fy2, fx1:fx2] = 1.0
+    # 羽化：半径与最小框同尺度（小框小羽化），边界渐变不硬
+    r = max(6.0, min(usable, key=lambda f: (f["bbox"][2] - f["bbox"][0]))["bbox"][2] * 0.08)
+    return usable, _feather(mask, r)
+
+
+def _subject_face_light(img: Image.Image, faces: list, strength: float):
+    """人物打光（FEAT-210 增益场）：按全图统一光向给每张脸乘性补光。
+
+    光向取自每张脸的低频明暗梯度（auto_light_dir），按脸面积加权统一 ——
+    与光影重建的方位角参数**对齐**：场景光 az/el 转屏幕内光向 (ux, uy)，
+    人物增益场沿同一方向受光，场景与人物的光才「来自同一个太阳」。
+    strength ∈ [0,1]（catalog 的 subject_light=auto 时取 0.55）。
+    分析缺模型 / 单脸无皮肤区时静默跳过（返回原图）。
+    """
+    if strength <= 1e-3 or not faces:
+        return img
+    try:
+        from . import ops_local, relight
+
+        arr = np.asarray(img.convert("RGB"), dtype=np.uint8)
+        analysis = []
+        for f in faces:
+            x1, y1, x2, y2 = (int(v) for v in f["bbox"])
+            # 紧裁人脸外扩 25% 送解析（faceparse 的防贴边纪律）
+            mx, my = int((x2 - x1) * 0.25), int((y2 - y1) * 0.25)
+            bx1, by1 = max(0, x1 - mx), max(0, y1 - my)
+            bx2, by2 = min(img.width, x2 + mx), min(img.height, y2 + my)
+            if bx2 - bx1 < 48 or by2 - by1 < 48:
+                continue
+            try:
+                cls_map = faceparse.predict(img.crop((bx1, by1, bx2, by2)))
+            except Exception:  # noqa: BLE001 —— 单脸解析失败跳过该脸
+                continue
+            analysis.append((f["bbox"], (bx1, by1, bx2, by2), cls_map))
+        if not analysis:
+            return img
+        # 全图统一光向：先逐脸估计明暗梯度，再按面积加权合成（与磨皮打光同口径）
+        dirs, weights = [], []
+        for bbox, box, cls_map in analysis:
+            x1, y1, x2, y2 = box
+            roi = arr[y1:y2, x1:x2]
+            skin = faceparse.tone_mask(cls_map)
+            yy = cv2.cvtColor(roi, cv2.COLOR_RGB2GRAY).astype(np.float32)
+            ys, xs = np.nonzero(skin > 0.5)
+            if len(xs) >= 64:
+                dirs.append(relight.auto_light_dir(yy, skin, float(xs.mean()), float(ys.mean())))
+            else:
+                dirs.append(relight.auto_light_dir(yy, skin, (x2 - x1) / 2.0, (y2 - y1) / 2.0))
+            weights.append(max(1.0, float((bbox[2] - bbox[0]) * (bbox[3] - bbox[1]))))
+        ux, uy = relight.unify_light_dirs(dirs, weights)
+        result = arr
+        for (bbox, box, cls_map) in analysis:
+            x1, y1, x2, y2 = box
+            roi = result[y1:y2, x1:x2]
+            bbox_roi = (bbox[0] - x1, bbox[1] - y1, bbox[2] - x1, bbox[3] - y1)
+            patch, alpha = relight.relight_roi(
+                roi, cls_map, faceparse.tone_mask(cls_map), bbox_roi,
+                strength, (ux, uy), 0.0,
+            )
+            if not (alpha > 0.01).any():
+                continue
+            result = ops_local.skinretouch.paste_region(result, patch, box, alpha)
+        return Image.fromarray(result)
+    except Exception as e:  # noqa: BLE001 —— 人物打光失败不影响场景光本身
+        log(f"人物打光跳过（{e}）")
+        return img
+
+
+def _scene_light_dir(azimuth: float, elevation: float) -> tuple[float, float]:
+    """场景光 az/el → 屏幕内光向 (ux, uy)，y 向下。与 depth_effects 的光向量同口径：
+    L = (sin(az)cos(el), -sin(el), cos(az)cos(el))，取屏幕内分量 (Lx, -Ly) 归一。"""
+    az, el = np.radians([azimuth, elevation])
+    lx = float(np.sin(az) * np.cos(el))
+    ly = float(-np.sin(el))
+    n = float(np.hypot(lx, ly))
+    if n < 1e-4:
+        return 0.0, -0.5
+    return lx / n, -ly / n
+
+
 def scene_relight(img, params, providers, ctx=EMPTY):
     if params.get("intensity") == 0:
         return img
-    return depth_effects.relight(img, _near(img, ctx), params)
+    out = depth_effects.relight(img, _near(img, ctx), params)
+    # 人物打光（subject_light=auto）：识别到人脸时按场景光向给人物一层乘性增益场。
+    # 分析 / 解析缺模型静默降级（subject_analysis 返回空），场景光照常输出。
+    if str(params.get("subject_light", "auto") or "auto") != "off":
+        faces, _mask = subject_analysis(out)
+        if faces:
+            out = _subject_face_light(out, faces, 0.55 * float(np.clip(float(params.get("intensity", 0.8)), 0, 2)))
+    return out
 
 
 def depth_bokeh(img, params, providers, ctx=EMPTY):
     if params.get("strength") == 0:
         return img
-    return depth_effects.bokeh(img, _near(img, ctx), params)
+    protect = str(params.get("subject_protect", "on") or "on") != "off"
+    mask = None
+    if protect:
+        _, mask = subject_analysis(img)
+    return depth_effects.bokeh(img, _near(img, ctx), params, subject_mask=mask)
 
 
 OPERATORS = {"scene_relight": scene_relight, "depth_bokeh": depth_bokeh}

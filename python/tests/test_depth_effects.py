@@ -64,6 +64,31 @@ class TestRelight(unittest.TestCase):
         self.assertLess(after[:, -130:].mean(), before[:, -130:].mean())
         self.assertGreater(after[:, :130].std(), 6)
 
+    def test_sky_protection(self):
+        """防自然光：远而平的天空不接收表面明暗与投影；近景主体照常受光。"""
+        y, x = np.mgrid[:320, :480].astype(np.float32)
+        scene = np.where(y < 100, 0.05,
+                         0.6 + 0.2 * np.sqrt(np.maximum(0, 1 - ((x - 240) ** 2 + (y - 160) ** 2) / 130 ** 2)))
+        field = fx._light_field(np.asarray(self.img), scene, {"azimuth": 90, "elevation": 10})
+        self.assertAlmostEqual(float(field[30, 240, 1]), 0.0, places=4)   # 天空方向光
+        self.assertAlmostEqual(float(field[30, 240, 0]), 0.0, places=4)   # 天空环境光
+        self.assertGreater(float(field[160, 380, 1]), 0.05)               # 主体正常受光
+        surface = fx._sky_mask(scene, (480, 320), 480)
+        self.assertLess(float(surface[30, 240]), 0.05)
+        self.assertGreater(float(surface[160, 120]), 0.95)
+
+    def test_far_structured_surface_not_protected(self):
+        """远景建筑（远但确有结构）不误伤成天空。"""
+        y, x = np.mgrid[:320, :480].astype(np.float32)
+        building = np.where(y < 100, 0.05 + 0.1 * np.abs(np.sin(x / 40)), 0.6)
+        surface = fx._sky_mask(building, (480, 320), 480)
+        self.assertGreater(float(surface[50, 120]), 0.5)
+
+    def test_uniform_depth_disables_sky_protection(self):
+        """深度无动态范围（合成均匀图）时全图正常受光，不被判成天空。"""
+        surface = fx._sky_mask(np.zeros((320, 480), np.float32), (480, 320), 480)
+        self.assertEqual(float(surface.min()), 1.0)
+
 
 class TestBokeh(unittest.TestCase):
     def setUp(self):
@@ -120,6 +145,34 @@ class TestBokeh(unittest.TestCase):
         with patch.object(fx, "_TILE", 81):
             tiled = np.asarray(fx.bokeh(self.img, self.z, cfg))
         np.testing.assert_allclose(tiled, whole, atol=1, rtol=0)
+
+    def test_subject_mask_rescues_misjudged_depth(self):
+        """主体保护：深度误判（主体与背景同深度、都在焦外）时人物保锐、背景照常虚化。"""
+        self.z[:] = 0.3  # 深度模型分不开主体与背景
+        cfg = {"focus": 80, "aperture": 2.8, "strength": 1}
+        plain = np.asarray(fx.bokeh(self.img, self.z, cfg))
+        self.assertLess(plain[:, :200].std(), 45)  # 无保护：主体被误虚化
+        mask = np.zeros(self.z.shape, np.float32)
+        mask[:, :200] = 1.0
+        protected = np.asarray(fx.bokeh(self.img, self.z, cfg, subject_mask=mask))
+        np.testing.assert_array_equal(protected[:, :200], np.asarray(self.img)[:, :200])
+        self.assertLess(protected[:, 200:].std(), 45)  # 背景虚化不受影响
+
+    def test_subject_mask_keeps_normal_behavior(self):
+        """正常场景（深度已把主体判在焦内）掩码不改变结果。"""
+        self.z[:, :200] = 0.9
+        self.z[:, 200:] = 0.1
+        cfg = {"focus": 10, "aperture": 2.8, "strength": 1}
+        base = np.asarray(fx.bokeh(self.img, self.z, cfg))
+        mask = np.zeros(self.z.shape, np.float32)
+        mask[:, :200] = 1.0
+        masked = np.asarray(fx.bokeh(self.img, self.z, cfg, subject_mask=mask))
+        np.testing.assert_allclose(masked, base, atol=1)
+
+    def test_subject_mask_wrong_shape_is_ignored(self):
+        """掩码形状不匹配时按无保护处理（不抛异常）。"""
+        out = np.asarray(fx.bokeh(self.img, self.z, {"focus": 80}, subject_mask=np.ones((7, 9), np.float32)))
+        self.assertEqual(out.shape, np.asarray(self.img).shape)
 
 
 if __name__ == "__main__":

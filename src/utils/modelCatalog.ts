@@ -38,7 +38,7 @@ export const PYTHON_MODEL_DOWNLOAD: Readonly<Record<string, string>> = {
   depth_v2_small: "local-depth-v2-small",
 };
 
-/** 深度模型（场景重打光 / 景深虚化共用）在 Rust 下载表里的注册名 */
+/** 深度模型（光影重建 / 景深虚化共用）在 Rust 下载表里的注册名 */
 export const DEPTH_MODEL_DOWNLOAD = PYTHON_MODEL_DOWNLOAD.depth_v2_small;
 
 /** Python 模型 id → 下载项注册名；未登记的 id 返回 undefined（调用方跳过即可，不编一个假名字）。 */

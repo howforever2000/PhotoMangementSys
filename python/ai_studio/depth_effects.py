@@ -68,6 +68,49 @@ def _shadow(z, lx, ly, lz, relief):
     return cv2.GaussianBlur(occ, (0, 0), max(0.7, edge * 0.003))
 
 
+def _sky_mask(near, size, edge):
+    """防自然光：天空 / 远景平滑区掩码（0=天空，1=表面）。
+
+    为什么需要：深度模型把天空推到最远，但天空在自己的区域内是**平坦的远景**，
+    既没有可感表面朝向（法线是深度量化噪声），也不该接收投影与表面明暗 ——
+    对它做 2.5D 表面打光只会产生假明暗（技术方案 v4 §2 列举的失败模式，
+    当时把天空掩膜删了，本函数把它以更稳的口径补回来）。
+
+    判定口径（不依赖 RGB 颜色，纯深度几何，单测可造）：
+      - 「远」：near < 远景阈值（全景深度分位数的低段）；
+      - 「平」：局部深度起伏小（远景区域内 GaussianBlur 前后差 < 0.004），
+        天空 / 白墙 / 水面都是这个形态；远景中真实有结构的建筑、山体起伏大，不误伤。
+    两者同时满足才判天空；只远不平（远处建筑）仍正常受光。
+    """
+    small = cv2.resize(near, size, interpolation=cv2.INTER_AREA)
+    # 深度无动态范围（合成均匀图 / 纯色墙面特写）时没有「远近」可言，
+    # 全图按正常表面处理 —— 防护只在确有近远景分层时启用。
+    p10, p60 = np.percentile(small, [10, 60])
+    if p60 - p10 < 0.08:
+        return np.ones(size[::-1], np.float32)
+    # 以中位数为基准：天空 / 远景明显低于画面「典型」深度。不能用低分位做基准 ——
+    # 天空占画面很大时 p10 本身就落在天空里，切线会低于天空值导致漏判。
+    far_cut = np.percentile(small, 50) * 0.5
+    far = small < max(far_cut, 0.02)
+    if not far.any():
+        return np.ones(size[::-1], np.float32)
+    # 「平」用局部梯度而不是平滑残差：高斯残差对波长 ≫ σ 的缓变结构（远山、大建筑
+    # 的立面）几乎为 0，会把它们误判成天空。先 9×9 均值抑制深度噪点再求梯度：
+    # 真正常量平面（天空 / 水面 / 白墙）梯度≈0（量化噪声 2e-4/px 量级），
+    # 缓变真实结构（每 px 2.5e-3 的远山立面）也不会掉进阈值以下。
+    pre = cv2.blur(small, (9, 9))
+    gx = cv2.Sobel(pre, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(pre, cv2.CV_32F, 0, 1, ksize=3)
+    grad = np.maximum(np.abs(gx), np.abs(gy)) * (1.0 / 8.0)
+    flat = grad < 0.0008
+    sky = (far & flat).astype(np.float32)
+    # 形态学闭 + 大羽化：让边界渐变过渡，避免天空边缘出现硬接缝
+    k = max(3, int(edge * 0.02) | 1)
+    sky = cv2.morphologyEx(sky, cv2.MORPH_CLOSE, np.ones((k, k), np.uint8))
+    sky = cv2.GaussianBlur(sky, (0, 0), max(2.0, 0.012 * edge))
+    return (1.0 - sky).astype(np.float32)
+
+
 def _light_field(rgb, near, params):
     """在限制分辨率的高度场上求环境光修正与有色方向光分量。"""
     h, w = near.shape
@@ -93,8 +136,11 @@ def _light_field(rgb, near, params):
     small = cv2.resize(z, occl_size, interpolation=cv2.INTER_AREA)
     shadow = _shadow(small, lx, ly, lz, 0.18 * max(occl_size))
     shadow = cv2.resize(shadow, size)
-    direct = 0.82 * diffuse * (1 - 0.8 * shadow)
-    ambient = -0.10 - 0.12 * shadow
+    # 天空 / 远景平滑区不参与表面明暗与投影：方向光与环境光补偿都收敛到中性，
+    # 投影被压掉（远处物体不该在天空上落影子）。surface 在 [0,1]，边界羽化渐变。
+    surface = _sky_mask(near, size, edge)
+    direct = 0.82 * diffuse * (1 - 0.8 * shadow) * surface
+    ambient = (-0.10 - 0.12 * shadow) * surface
     if params.get("remove_original", "off") == "on":
         # 单张图分不清物体固有色与光照。仅削弱低频明暗起伏，保留细节和黑位。
         small_rgb = cv2.resize(rgb, size, interpolation=cv2.INTER_AREA)
@@ -102,7 +148,7 @@ def _light_field(rgb, near, params):
         box = 2 * round(edge * 0.035) + 1
         for _ in range(3):
             base = cv2.blur(base, (box, box))
-        ambient += np.clip((base.mean() - base) * 0.40, -0.15, 0.25)
+        ambient += np.clip((base.mean() - base) * 0.40, -0.15, 0.25) * surface
     return cv2.merge((ambient, direct))
 
 
@@ -196,8 +242,15 @@ def _blur_layer(rgb, near, region, bounds, focus, scale, hexagon):
     return _sample(layer, x, y)
 
 
-def bokeh(img: Image.Image, near: np.ndarray, params: dict) -> Image.Image:
-    """以有符号弥散圈半径插值相邻景深层，焦平面逐像素保留原图。"""
+def bokeh(img: Image.Image, near: np.ndarray, params: dict, subject_mask=None) -> Image.Image:
+    """以有符号弥散圈半径插值相邻景深层，焦平面逐像素保留原图。
+
+
+    `subject_mask`（主体识别保护，[H,W] float32 0~1）：1 = 主体人物。主体区域
+    的弥散圈半径向 0 收敛（人物保持锐利），掩码羽化边界上虚化强度线性过渡，
+    不产生硬边。深度已经把主体判在焦点上时两者自然一致；深度误判（人物与
+    背景同深度）时掩码兜底，避免「人脸被虚化」。
+    """
     strength = float(params.get("strength", 1))
     if strength <= 0:
         return img
@@ -215,10 +268,24 @@ def bokeh(img: Image.Image, near: np.ndarray, params: dict) -> Image.Image:
     levels = [-x for x in reversed(levels)] + [0.0] + levels
     rgb = np.asarray(img)
     out = np.empty_like(rgb)
+    if subject_mask is not None:
+        try:
+            if subject_mask.shape != (h, w):
+                subject_mask = cv2.resize(
+                    subject_mask, (w, h), interpolation=cv2.INTER_LINEAR
+                )
+            subject_mask = np.clip(subject_mask, 0.0, 1.0).astype(np.float32)
+        except Exception:  # noqa: BLE001 —— 掩码形状异常时按无保护处理
+            subject_mask = None
     for region in _tiles(h, w):
         ys, xs = region
         coc = (near[region] - focus) * scale
         low, high = coc.min(), coc.max()
+        # 主体保护：掩码=1 处 CoC 向 0 收敛（保锐），羽化过渡带上按掩码比例收敛。
+        # 在分层循环之前修改 coc，让所有层共用同一份收敛后的半径场。
+        if subject_mask is not None:
+            coc = coc * (1.0 - subject_mask[region])
+            low, high = coc.min(), coc.max()
         acc = np.zeros((*coc.shape, 3), dtype=np.float32)
         for bounds in zip(levels, levels[1:], levels[2:]):
             left, center, right = bounds

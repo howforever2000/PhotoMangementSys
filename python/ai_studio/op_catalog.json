@@ -10,7 +10,7 @@
     {
       "id": "light",
       "label": "光影与景深",
-      "desc": "重打光与虚化：按场景深度调整光照或焦外"
+      "desc": "光影重建与虚化：按场景深度调整光照或焦外，人物与天空自适应保护"
     },
     {
       "id": "portrait",
@@ -370,8 +370,8 @@
     },
     {
       "id": "scene_relight",
-      "label": "场景重打光",
-      "desc": "用场景深度估计表面朝向，调整光源方位、高度、强度和色温。",
+      "label": "光影重建",
+      "desc": "用场景深度估计表面朝向，调整光源方位、高度、强度和色温；天空远景不做表面光照，人物自动叠加人脸打光。",
       "backend": "local",
       "stage": 8,
       "group": "light",
@@ -418,6 +418,12 @@
           "values": ["off", "on"],
           "default": "off",
           "label": "原有光照"
+        },
+        "subject_light": {
+          "type": "enum",
+          "values": ["auto", "off"],
+          "default": "auto",
+          "label": "人物打光"
         }
       },
       "requires": { "models": ["depth_v2_small"] },
@@ -426,7 +432,7 @@
     {
       "id": "depth_bokeh",
       "label": "景深虚化",
-      "desc": "选择相对对焦距离，通过模拟光圈控制焦外虚化和光斑形状。",
+      "desc": "选择相对对焦距离，通过模拟光圈控制焦外虚化和光斑形状；识别到人物时默认保持主体清晰。",
       "backend": "local",
       "stage": 9,
       "group": "light",
@@ -464,6 +470,12 @@
           "values": ["circle", "hexagon"],
           "default": "circle",
           "label": "光斑形状"
+        },
+        "subject_protect": {
+          "type": "enum",
+          "values": ["on", "off"],
+          "default": "on",
+          "label": "主体保护"
         }
       },
       "requires": { "models": ["depth_v2_small"] },

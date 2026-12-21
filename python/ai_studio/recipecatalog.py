@@ -73,8 +73,8 @@ def plan_from_llm(raw: Dict[str, Any]) -> Dict[str, Any]:
 # 样片微调（workshop-positioning.md 修订记录）：允许被前端覆盖的配方级参数白名单。
 # 只有这些键能进计划——曲线/蒙版/画笔等精修参数根本不在这张表里，想传也传不进。
 TUNABLE_PARAMS: Dict[str, frozenset] = {
-    "scene_relight": frozenset({"azimuth", "elevation", "intensity", "kelvin", "remove_original"}),
-    "depth_bokeh": frozenset({"aperture", "focus", "strength", "shape"}),
+    "scene_relight": frozenset({"azimuth", "elevation", "intensity", "kelvin", "remove_original", "subject_light"}),
+    "depth_bokeh": frozenset({"aperture", "focus", "strength", "shape", "subject_protect"}),
     "auto_grade": frozenset({"style", "strength", "clarity"}),
     "local_film": frozenset(
         {"lut", "engine", "strength", "look", "grade", "grade_strength",

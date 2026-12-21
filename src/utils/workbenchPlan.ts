@@ -241,8 +241,14 @@ function enumOptions(op: string, key: string): { value: string; label: string }[
   if (op === "scene_relight" && key === "remove_original") {
     return [{ value: "off", label: "保留原光" }, { value: "on", label: "减弱原光" }];
   }
+  if (op === "scene_relight" && key === "subject_light") {
+    return [{ value: "auto", label: "自动" }, { value: "off", label: "关闭" }];
+  }
   if (op === "depth_bokeh" && key === "shape") {
     return [{ value: "circle", label: "圆形" }, { value: "hexagon", label: "六边形" }];
+  }
+  if (op === "depth_bokeh" && key === "subject_protect") {
+    return [{ value: "on", label: "开启" }, { value: "off", label: "关闭" }];
   }
   if (op === "local_film" && key === "lut") {
     return FILM_LUTS.map((o) => ({ value: o.value, label: o.label }));
