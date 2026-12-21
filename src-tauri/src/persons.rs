@@ -2154,20 +2154,33 @@ pub async fn get_person_covers_bulk(
 /// 必须 async + spawn_blocking（BUG-2026-0910-003）：大人物全缺图时现场生成
 /// 缩略图实测 1.7s（884 张），同步命令跑在主线程会冻结全部窗口——所有界面卡死、
 /// 日志副窗口连关闭都无响应。
-#[tauri::command]
-pub async fn get_person_photos(
+/// in-flight 合并表（PERF-2026-1221-001）：key = user_id|pid|offset|limit，
+/// value = 结果广播 sender。同参数并发请求只执行一次，跟随者直接收结果。
+/// （前端防重入只挡得住同一组件的重复触发；多入口/多窗口同时拉同一人物
+/// 仍会产生两个请求，后端这一层兜底——上次 46s/34s 两条 SLOW 就是这种叠加。）
+static PERSON_PHOTOS_INFLIGHT: std::sync::LazyLock<
+    std::sync::Mutex<
+        std::collections::HashMap<
+            String,
+            tokio::sync::broadcast::Sender<Result<Vec<PersonPhotoItem>, String>>,
+        >,
+    >,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// `get_person_photos` 的实际执行体（in-flight 领导者跑这里）
+async fn build_person_photos_inner(
     pid: String,
     limit: Option<usize>,
     offset: Option<usize>,
-    app: tauri::AppHandle,
-    state: tauri::State<'_, crate::AppState>,
-    session: tauri::State<'_, crate::SessionState>,
+    app: &tauri::AppHandle,
+    state: &tauri::State<'_, crate::AppState>,
+    session: &tauri::State<'_, crate::SessionState>,
 ) -> Result<Vec<PersonPhotoItem>, String> {
     let _t = log_call!(
         "get_person_photos",
         &format!("pid={pid} limit={:?} offset={:?}", limit, offset)
     );
-    let user_id = crate::require_user(&session)?;
+    let user_id = crate::require_user(session)?;
     // 账号隔离：先验 pid 属本账号，再取照片
     crate::persons::ensure_person_owned(&pid, user_id)?;
     let mut paths = crate::persons::list_person_photos(&pid)?;
@@ -2268,6 +2281,76 @@ pub async fn get_person_photos(
         ),
     );
     Ok(out)
+}
+
+/// 人物照片列表：智慧相册人物详情页分页拉取（带 in-flight 合并）
+///
+/// PERF-2026-1221-001：同参数（user_id|pid|offset|limit）并发请求只执行一次，
+/// 其余请求挂起等待并共享结果——上次事故里同一批 300 张缩略图被两条并发
+/// 请求各生成一遍（46s + 34s 同秒返回），前端防重入只挡住单组件内重复，
+/// 多入口（focusPid 自动打开 + 点击 + 多窗口）仍可能叠加，后端兜底。
+#[tauri::command]
+pub async fn get_person_photos(
+    pid: String,
+    limit: Option<usize>,
+    offset: Option<usize>,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    session: tauri::State<'_, crate::SessionState>,
+) -> Result<Vec<PersonPhotoItem>, String> {
+    // key 只用 limit/offset 的归一值，与 inner 内切片口径一致
+    let norm_limit = limit.unwrap_or(300).clamp(1, 5000);
+    let norm_offset = offset.unwrap_or(0);
+    let user_id = crate::require_user(&session)?;
+    let key = format!("{}|{}|{}|{}", user_id, pid, norm_offset, norm_limit);
+
+    // ① 已有同参数任务在跑 → 订阅它的广播，不重复执行
+    // （锁内只取 Receiver，守卫在 await 前结束 —— MutexGuard 非 Send，
+    //   不能跨 .recv().await，否则 future 不满足 Tauri 命令的 Send 约束）
+    let follower_rx = {
+        let map = PERSON_PHOTOS_INFLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(&key).map(|tx| tx.subscribe())
+    };
+    if let Some(mut rx) = follower_rx {
+        crate::logger::log_info(&format!(
+            "[get_person_photos] in-flight 合并命中 key={key}，跟随现有执行"
+        ));
+        return match rx.recv().await {
+            Ok(res) => res,
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                Err("in-flight 结果通道滞后，请重试".into())
+            }
+            Err(_) => Err("in-flight 任务已结束，请重试".into()),
+        };
+    }
+
+    // ② 首个请求：注册广播通道后自己当领导者执行
+    let (tx, _rx) = tokio::sync::broadcast::channel(4);
+    let double_check_rx = {
+        let mut map = PERSON_PHOTOS_INFLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        // 双检：注册间隙可能有并发请求刚注册同一 key → 直接跟随它
+        if let Some(existing) = map.get(&key) {
+            Some(existing.subscribe())
+        } else {
+            map.insert(key.clone(), tx.clone());
+            None
+        }
+    };
+    if let Some(mut rx) = double_check_rx {
+        return match rx.recv().await {
+            Ok(res) => res,
+            Err(_) => Err("in-flight 任务已结束，请重试".into()),
+        };
+    }
+
+    // ③ 执行（无论成败都广播并摘除表项，防止永久残留堵死后续请求）
+    let res = build_person_photos_inner(pid, Some(norm_limit), Some(norm_offset), &app, &state, &session).await;
+    {
+        let mut map = PERSON_PHOTOS_INFLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        map.remove(&key);
+    }
+    let _ = tx.send(res.clone());
+    res
 }
 
 
