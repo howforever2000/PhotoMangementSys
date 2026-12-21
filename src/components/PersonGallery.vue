@@ -310,6 +310,10 @@ const lightboxPhotos = computed(() =>
 );
 
 async function openPhotos(p: PersonInfo) {
+  // PERF-2026-1221-001：加载中防重入 —— 双击 / focusPid 自动打开与点击叠加时，
+  // 旧的重复触发曾让后端把同一批 300 张缩略图并行生成两遍（app.log 16:26 两
+  // 条 SLOW 同秒返回）。加载完成后再次调用（如右键刷新）不受影响。
+  if (viewingLoading.value) return;
   exitPersonSelectMode();
   viewingPerson.value = p;
   viewingPhotos.value = [];

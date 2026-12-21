@@ -2201,13 +2201,58 @@ pub async fn get_person_photos(
     let limit = limit.unwrap_or(300).clamp(1, 5000);
     paths = paths.drain(offset..).take(limit).collect::<Vec<_>>();
     let thumbs_dir = crate::thumbs_dir(&app).ok();
+
+    // PERF-2026-1221-001：先查 photo_thumb_cache 表（0 IO 命中层）——
+    // 扫描预热 / 其他页面生成过的缩略图直接从表里拿路径，文件不再逐个 stat。
+    // 表命中项（thumb_path 仍存活）直接填充，剩余项才交给文件系统/生成层。
+    let table_hits: std::collections::HashMap<String, String> = {
+        let db = state.0.lock().map_err(|e| e.to_string())?;
+        let hashes: Vec<String> = paths
+            .iter()
+            .filter_map(|p| {
+                let pp = std::path::Path::new(p);
+                let md = std::fs::metadata(pp).ok()?;
+                let mtime_ns = md
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                Some(crate::thumbnail::thumb_photo_hash(pp, md.len(), mtime_ns))
+            })
+            .collect();
+        db.lookup_thumb_caches(&hashes)
+            .map(|hits| {
+                hits.into_iter()
+                    .filter(|h| {
+                        !h.thumb_path.is_empty()
+                            && std::path::Path::new(&h.thumb_path).is_file()
+                    })
+                    .map(|h| (h.photo_hash, h.thumb_path))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
     // 重活（解码原图→缩放→编码→落盘）放阻塞线程执行
-    let (out, generated, unresolved, gen_failed, unresolved_samples, cached_count) =
+    let (out, generated, unresolved, gen_failed, unresolved_samples, fs_hits, new_recs) =
         tauri::async_runtime::spawn_blocking(move || {
-            build_person_photo_items(paths, albums, thumbs_dir)
+            build_person_photo_items(paths, albums, thumbs_dir, user_id, &table_hits)
         })
         .await
         .map_err(|e| format!("人物照片任务线程失败: {e}"))?;
+
+    // 生成/文件系统命中的新映射写回 photo_thumb_cache 表（短锁批量 upsert，
+    // 让时间线/智能搜索等入口下次 0 IO 命中；失败只记日志不影响本次返回）
+    if !new_recs.is_empty() {
+        let db = state.0.lock().map_err(|e| e.to_string())?;
+        if let Err(e) = db.upsert_thumb_caches(&new_recs) {
+            crate::logger::log_error(
+                "get_person_photos",
+                &format!("缩略图缓存写回失败: {e:?}"),
+            );
+        }
+    }
     let unresolved_hint = if unresolved_samples.is_empty() {
         String::new()
     } else {
@@ -2219,7 +2264,7 @@ pub async fn get_person_photos(
         &format!(
             "OK | n={} thumb_hit={} generated={generated} unresolved={unresolved} gen_failed={gen_failed}{unresolved_hint}",
             out.len(),
-            cached_count.saturating_sub(generated),
+            fs_hits,
         ),
     );
     Ok(out)
@@ -2227,22 +2272,50 @@ pub async fn get_person_photos(
 
 
 /// `get_person_photos` 的重活部分（纯文件系统 + CPU），由 spawn_blocking 调用。
-/// 返回 (items, generated, unresolved, gen_failed, 无归属样例, 缓存命中数)
+///
+/// PERF-2026-1221-001 重构（原实现串行逐张 ensure_grid_thumb，300 张冷缓存
+/// 实测 20~46s —— 日志见 app.log 2026-12-21 16:26/16:29）：
+/// 1. 串行阶段只做轻活：解析归属相册 + 算缓存文件名（thumb/grid/album_<id>_photo_<指纹>.jpg）
+///    + stat 检查磁盘缓存 → 命中直接用（用户设计：生成一次永久复用，下次读文件夹）；
+/// 2. 未命中项按相册分组交给 `ensure_grid_thumbs_with_lookup`（内部走进程级
+///    thumb_pool 4 路并行 + JPEG DCT 快速解码），结果按 (相册, 原路径) 映射回填；
+/// 3. 顺序保持与输入一致（分页 OFFSET 依赖稳定排序，不重不漏）。
+///
+/// `table_hits`：命令层已查过的 photo_thumb_cache 表命中（hash → thumb_path），
+/// 文件系统阶段跳过这些项（它们的结果已由命令层直接填充）。
+///
+/// 返回 (items, generated, unresolved, gen_failed, 无归属样例, 文件系统命中数, 新记录)
 pub fn build_person_photo_items(
     paths: Vec<String>,
     albums: Vec<(i64, String)>,
     thumbs_dir: Option<std::path::PathBuf>,
-) -> (Vec<PersonPhotoItem>, usize, usize, usize, Vec<String>, usize) {
-    let mut out = Vec::with_capacity(paths.len());
-    let mut generated = 0usize;
+    user_id: i64,
+    table_hits: &std::collections::HashMap<String, String>,
+) -> (
+    Vec<PersonPhotoItem>,
+    usize,
+    usize,
+    usize,
+    Vec<String>,
+    usize,
+    Vec<crate::db::ThumbCacheRecord>,
+) {
+    let mut items: Vec<Option<PersonPhotoItem>> = Vec::with_capacity(paths.len());
     let mut unresolved = 0usize;
     let mut gen_failed = 0usize;
     let mut unresolved_samples: Vec<String> = Vec::new();
-    for path in paths {
+    // 待生成项：(输入下标, 原路径, thumb_album, 归属相册 Option)。
+    // resolved 单独携带：失败占位条目的 album_id 语义必须与旧实现一致（None=无归属）。
+    let mut to_generate: Vec<(usize, String, i64, Option<i64>)> = Vec::new();
+    // 文件系统缓存命中数（用户语义：读文件夹就能拿到的）
+    let mut fs_hits = 0usize;
+
+    // ---- 阶段 1（串行，纯 stat/指纹）：解析归属 + 查磁盘缓存 ----
+    for (idx, path) in paths.iter().enumerate() {
         // 解析归属相册 → 计算缩略图缓存名 → 若存在直接复用
         let resolved: Option<i64> = albums
             .iter()
-            .filter(|(_, ap)| crate::persons::commands::p_is_under(ap, &path))
+            .filter(|(_, ap)| crate::persons::commands::p_is_under(ap, path))
             .max_by_key(|(_, ap)| ap.len())
             .map(|(id, _)| *id);
         if resolved.is_none() {
@@ -2256,45 +2329,144 @@ pub fn build_person_photo_items(
         // 缩略图，避免这类照片永久占位。album_id 字段保持 None（前端 Lightbox 对
         // 无归属照片走系统打开器兑底）。
         let thumb_album = resolved.unwrap_or(0);
-        let cached = (|| {
-            let thumbs = thumbs_dir.as_ref()?;
-            let name = crate::thumbnail::grid_thumb_cache_name(thumb_album, std::path::Path::new(&path));
-            let tp = thumbs.join("grid").join(&name);
-            if tp.is_file() {
-                return Some(tp.to_string_lossy().to_string());
+        let cached = thumbs_dir.as_ref().and_then(|thumbs| {
+            let pp = std::path::Path::new(path);
+            // 表命中优先（0 IO 层）：hash 由 len+mtime_ns+path 构成，meta 这里顺手算
+            let (len, mtime_ns) = std::fs::metadata(pp)
+                .map(|md| {
+                    let mtime_ns = md
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0);
+                    (md.len(), mtime_ns)
+                })
+                .unwrap_or((0, 0));
+            let hash = crate::thumbnail::thumb_photo_hash(pp, len, mtime_ns);
+            if let Some(tp) = table_hits.get(&hash) {
+                fs_hits += 1;
+                return Some(tp.clone());
             }
-            // 缺图 → 调用 ensure_grid_thumb 补齐（256px 生成后落盘，返回缓存路径），
-            // 后续任何场景（PhotoGrid/Timeline/Memories/智能搜索）再访问都直接命中。
-            // 本路径（人物照片）不写表（不在主流程加锁），保持与旧版兼容。
-            match crate::thumbnail::ensure_grid_thumb(
-                thumb_album,
-                std::path::Path::new(&path),
-                thumbs,
-                None,
-                0,
-            ) {
-                Ok(p) => {
-                    generated += 1;
-                    Some(p)
+            // 磁盘缓存名：thumb/grid/album_<id>_photo_<指纹>.jpg（与 ensure_grid_thumb
+            // 内部命名逐字一致；封面那套 webp 分目录命名不可混用）
+            let fp = crate::thumbnail::thumbnail_fingerprint(pp);
+            let tp = thumbs.join("grid").join(format!("album_{thumb_album}_photo_{fp}.jpg"));
+            if tp.is_file() {
+                fs_hits += 1;
+                Some(tp.to_string_lossy().to_string())
+            } else {
+                None
+            }
+        });
+        match cached {
+            Some(thumb) => {
+                items.push(Some(PersonPhotoItem {
+                    path: path.clone(),
+                    thumb: Some(thumb),
+                    album_id: resolved,
+                }));
+            }
+            // 未命中：先落 None 占位（保持下标与输入对齐，阶段 2 按下标回填）
+            None => {
+                items.push(None);
+                to_generate.push((idx, path.clone(), thumb_album, resolved));
+            }
+        }
+    }
+
+    // ---- 阶段 2（并行生成）：未命中项按相册分组，交 thumb_pool 并行补齐 ----
+    // gen_failed / generated 在这里结算；按 (相册, 路径) 记录产物以便回填。
+    let mut generated = 0usize;
+    let mut gen_results: std::collections::HashMap<(i64, String), String> =
+        std::collections::HashMap::new();
+    let mut new_recs: Vec<crate::db::ThumbCacheRecord> = Vec::new();
+    if !to_generate.is_empty() {
+        if let Some(thumbs) = thumbs_dir.as_ref() {
+            // 按相册分组：ensure_grid_thumbs_with_lookup 按 album_id 收口（影响缓存命名）
+            let mut by_album: std::collections::BTreeMap<i64, Vec<String>> =
+                std::collections::BTreeMap::new();
+            for (_, path, album, _) in &to_generate {
+                by_album.entry(*album).or_default().push(path.clone());
+            }
+            for (album, sources) in &by_album {
+                let produced = crate::thumbnail::ensure_grid_thumbs_with_lookup(
+                    *album,
+                    sources,
+                    thumbs,
+                    &|_hashes| std::collections::HashMap::new(), // 表命中已在命令层做过
+                    |_generated| {},             // 写回由命令层统一做（需要 user_id）
+                );
+                for (src, thumb) in produced {
+                    gen_results.insert((*album, src), thumb);
                 }
-                Err(e) => {
+            }
+        }
+        // 回填 + 统计 + 写表记录（单张失败保持占位条目，不影响其余与顺序）
+        for (idx, path, album, resolved) in &to_generate {
+            let thumb = gen_results.get(&(*album, path.clone()));
+            match thumb {
+                Some(tp) => {
+                    generated += 1;
+                    let (len, mtime_ns) = std::fs::metadata(std::path::Path::new(path))
+                        .map(|md| {
+                            let mtime_ns = md
+                                .modified()
+                                .ok()
+                                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                                .map(|d| d.as_nanos())
+                                .unwrap_or(0);
+                            (md.len(), mtime_ns)
+                        })
+                        .unwrap_or((0, 0));
+                    let hash = crate::thumbnail::thumb_photo_hash(
+                        std::path::Path::new(path),
+                        len,
+                        mtime_ns,
+                    );
+                    new_recs.push(crate::db::ThumbCacheRecord {
+                        photo_hash: hash,
+                        source_path: path.clone(),
+                        thumb_path: tp.clone(),
+                        album_id: Some(*album),
+                        user_id,
+                        size_bytes: len,
+                        mtime_ns,
+                    });
+                    // 占位槽必然存在（阶段 1 已落 None）：直接整槽覆写。
+                    // （不能用 Some(Some(item)) 模式匹配——槽里存的是 None，
+                    //  匹配不上会静默丢条目，2026-12-21 测试红灯的根因）
+                    if let Some(slot) = items.get_mut(*idx) {
+                        *slot = Some(PersonPhotoItem {
+                            path: path.clone(),
+                            thumb: Some(tp.clone()),
+                            album_id: *resolved,
+                        });
+                    }
+                }
+                None => {
+                    // 生成失败：落 thumb=None 占位条目（与旧实现一致：照片仍在
+                    // 列表中，前端有 🖼 占位样式），顺序不受影响
                     gen_failed += 1;
                     crate::logger::log_error(
                         "get_person_photos",
-                        &format!("缩略图补齐失败: {path} | {e:?}"),
+                        &format!("缩略图补齐失败: {path}"),
                     );
-                    None
+                    if let Some(slot) = items.get_mut(*idx) {
+                        *slot = Some(PersonPhotoItem {
+                            path: path.clone(),
+                            thumb: None,
+                            album_id: *resolved,
+                        });
+                    }
                 }
             }
-        })();
-        out.push(PersonPhotoItem {
-            path,
-            thumb: cached,
-            album_id: resolved,
-        });
+        }
     }
-    let cached_count = out.iter().filter(|i| i.thumb.is_some()).count();
-    (out, generated, unresolved, gen_failed, unresolved_samples, cached_count)
+
+    // ---- 组装（按输入顺序；占位槽已在阶段 1/2 各自落位）----
+    let out: Vec<PersonPhotoItem> = items.into_iter().flatten().collect();
+    (out, generated, unresolved, gen_failed, unresolved_samples, fs_hits, new_recs)
 }
 
 
@@ -2700,6 +2872,7 @@ pub async fn rebuild_person_registry(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::persons::commands::build_person_photo_items;
 
     /// 人脸集签名格式："张数:最大id"——头像缓存身份判据的事实来源
     #[test]
@@ -3106,5 +3279,96 @@ mod tests {
             .collect();
         assert!((vals[1] - 1.0).abs() < 1e-5, "质心应指向 test 那组脸: {vals:?}");
         let _ = std::fs::remove_file(&db);
+    }
+
+    /// PERF-2026-1221-001 回归：缩略图「生成一次永久复用」语义 ——
+    /// 第一次调用生成，第二次调用必须全部命中磁盘缓存（generated == 0、
+    /// fs_hits == N），且缩略图文件 mtime 不变（未被重写）。
+    #[test]
+    fn test_build_person_photo_items_second_call_hits_disk_cache() {
+        use image::{Rgb, RgbImage};
+        let dir = std::env::temp_dir().join(format!("pm_person_items_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("grid")).unwrap();
+        let album_dir = dir.join("album_src");
+        std::fs::create_dir_all(&album_dir).unwrap();
+        // 造 3 张足够大的 JPEG（缩小走的 thumbnail 路径可执行）
+        let mut paths = Vec::new();
+        for i in 0..3 {
+            let p = album_dir.join(format!("p{i}.jpg"));
+            let mut img = RgbImage::new(320, 240);
+            for px in img.pixels_mut() {
+                *px = Rgb([i as u8 * 40, 100, 200]);
+            }
+            img.save(&p).unwrap();
+            paths.push(p.to_string_lossy().into_owned());
+        }
+        let albums = vec![(7i64, album_dir.to_string_lossy().into_owned())];
+        let empty_hits = std::collections::HashMap::new();
+
+        let (items1, gen1, unresolved1, failed1, _samples, fs1, recs1) =
+            build_person_photo_items(paths.clone(), albums.clone(), Some(dir.clone()), 1, &empty_hits);
+        assert_eq!(items1.len(), 3, "输出条数与输入一致");
+        assert_eq!(unresolved1, 0, "照片在相册目录下，归属应全部解析");
+        assert_eq!(failed1, 0);
+        assert_eq!(gen1, 3, "冷缓存应生成 3 张");
+        assert_eq!(fs1, 0);
+        assert!(items1.iter().all(|i| i.thumb.is_some()));
+        assert_eq!(recs1.len(), 3, "生成的记录应可写回缓存表");
+        // 顺序保持：第 i 项对应第 i 张输入
+        assert_eq!(items1[0].path, paths[0]);
+        assert_eq!(items1[2].path, paths[2]);
+
+        // 记录生成时间，用于断言二次调用没有重写文件
+        let thumb_path = std::path::PathBuf::from(items1[0].thumb.as_ref().unwrap());
+        let mtime_before = std::fs::metadata(&thumb_path).unwrap().modified().unwrap();
+
+        let (items2, gen2, _u2, failed2, _s2, fs2, recs2) =
+            build_person_photo_items(paths.clone(), albums.clone(), Some(dir.clone()), 1, &empty_hits);
+        assert_eq!(items2.len(), 3);
+        assert_eq!(gen2, 0, "二次调用不得再生成（用户语义：读文件夹即可）");
+        assert_eq!(failed2, 0);
+        assert_eq!(fs2, 3, "二次调用应全部命中磁盘缓存");
+        assert!(recs2.is_empty(), "命中项无需写回");
+        let mtime_after = std::fs::metadata(&thumb_path).unwrap().modified().unwrap();
+        assert_eq!(mtime_before, mtime_after, "缓存文件不得被重写");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 顺序稳定性：混合「已缓存 / 需生成」时输出仍与输入顺序一致（分页 OFFSET 依赖）
+    #[test]
+    fn test_build_person_photo_items_order_stable_with_mixed_cache() {
+        use image::{Rgb, RgbImage};
+        let dir = std::env::temp_dir().join(format!("pm_person_order_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("grid")).unwrap();
+        let album_dir = dir.join("album_src");
+        std::fs::create_dir_all(&album_dir).unwrap();
+        let mut paths = Vec::new();
+        for i in 0..5 {
+            let p = album_dir.join(format!("q{i}.jpg"));
+            let mut img = RgbImage::new(320, 240);
+            for px in img.pixels_mut() {
+                *px = Rgb([i as u8 * 30, 90, 180]);
+            }
+            img.save(&p).unwrap();
+            paths.push(p.to_string_lossy().into_owned());
+        }
+        let albums = vec![(9i64, album_dir.to_string_lossy().into_owned())];
+        let empty_hits = std::collections::HashMap::new();
+        // 第一次：只生成前 2 张
+        let (items1, _, _, _, _, _, _) =
+            build_person_photo_items(paths[..2].to_vec(), albums.clone(), Some(dir.clone()), 1, &empty_hits);
+        assert_eq!(items1.len(), 2);
+        // 第二次：5 张全量 —— 前 2 张走磁盘缓存，后 3 张现场生成，顺序必须不乱
+        let (items2, gen2, _, _, _, fs2, _) =
+            build_person_photo_items(paths.clone(), albums.clone(), Some(dir.clone()), 1, &empty_hits);
+        assert_eq!(gen2, 3, "只有后 3 张需要生成");
+        assert_eq!(fs2, 2, "前 2 张命中磁盘缓存");
+        for (i, item) in items2.iter().enumerate() {
+            assert_eq!(item.path, paths[i], "顺序必须与输入一致（分页依赖）");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
