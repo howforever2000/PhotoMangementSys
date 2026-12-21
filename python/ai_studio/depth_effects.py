@@ -128,8 +128,25 @@ def _light_field(rgb, near, params):
     ny = cv2.Sobel(z, cv2.CV_32F, 0, 1, scale=-relief / 8)
     nz = 1 / np.sqrt(1 + nx * nx + ny * ny)
     ndotl = (nx * lx + ny * ly + lz) * nz
-    # 柔化明暗交界线。逆光只在掠射面补轮廓光。
-    diffuse = np.maximum(0, (ndotl + 0.25) / 1.25)
+    # 明暗交界窄收窄 + 中间调提亮（gamma 0.85）：wrap 地板从 0.25 降到 0.10。
+    # 大 wrap 会把背光面抬到 0 级灰阶地板，画面只剩「整体提亮」而失去「方向感」
+    # —— 3D 台 shade 直接用 lam^0.85 没有地板，所以台上分明、照片上弱。
+    diffuse = np.maximum(0, (ndotl + 0.10) / 1.10)
+    diffuse = diffuse ** 0.85
+    # 高光带：法线正对光源的表面叠加镜面反射（Blinn-Phong 视线取镜头方向的近似）。
+    # 照片端「光感」的最大来源：受光面不只是变亮，还发白 —— 太阳直射的质感。
+    # spec 只信**连续表面**：深度断层（楼与天交界）的法线是量化噪声，会随机命中
+    # 「正对光源」产生白色轮廓光晕 —— 按局部梯度把断层处的 spec 压掉。
+    spec = np.clip((ndotl - 0.5) / 0.5, 0.0, 1.0) ** 2
+    grad_mag = np.abs(cv2.Sobel(z, cv2.CV_32F, 1, 0, ksize=3)) + np.abs(
+        cv2.Sobel(z, cv2.CV_32F, 0, 1, ksize=3)
+    )
+    grad_thr = np.percentile(grad_mag, 85) + 1e-6
+    edge_damp = np.clip(1.0 - grad_mag / (grad_thr * 1.2), 0.0, 1.0)
+    spec *= edge_damp
+    # 断层处的 diffuse 同样轻衰减：量化噪声法线在交界处产生假受光面（白边），
+    # 但只轻压 —— 真实斜立面（楼顶退台）也有梯度，压狠了会把受光面抹掉。
+    diffuse *= 0.7 + 0.3 * edge_damp
     diffuse += 0.55 * max(0.0, -lz) * (1 - nz) ** 2
     # 遮挡图只负责低频明暗，可在半分辨率步进。
     occl_size = max(1, size[0] // 2), max(1, size[1] // 2)
@@ -139,8 +156,11 @@ def _light_field(rgb, near, params):
     # 天空 / 远景平滑区不参与表面明暗与投影：方向光与环境光补偿都收敛到中性，
     # 投影被压掉（远处物体不该在天空上落影子）。surface 在 [0,1]，边界羽化渐变。
     surface = _sky_mask(near, size, edge)
-    direct = 0.82 * diffuse * (1 - 0.8 * shadow) * surface
-    ambient = (-0.10 - 0.12 * shadow) * surface
+    # 方向光系数 1.15 + 高光带 0.35：受光面从 +17% 提亮提到 +40%（强度 1.0 口径），
+    # 环境光地板 -0.18 加深背光面 —— 明暗对比翻倍后才配得上「光影重建」的名字。
+    # 高光带随阴影衰减（被挡住的表面没有直射就没有镜面反射）。
+    direct = (1.15 * diffuse + 0.35 * spec) * (1 - 0.8 * shadow) * surface
+    ambient = (-0.18 - 0.14 * shadow) * surface
     if params.get("remove_original", "off") == "on":
         # 单张图分不清物体固有色与光照。仅削弱低频明暗起伏，保留细节和黑位。
         small_rgb = cv2.resize(rgb, size, interpolation=cv2.INTER_AREA)
@@ -153,7 +173,8 @@ def _light_field(rgb, near, params):
 
 
 def relight(img: Image.Image, near: np.ndarray, params: dict) -> Image.Image:
-    """对线性 RGB 乘以低频光照增益，黑位与高光保留，色温只作用于新光源。"""
+    """对线性 RGB 乘以低频光照增益（中低调全额、峰值像素收敛到物理上限 1/peak），
+    黑位保留、色温只作用于新光源。"""
     strength = float(params.get("intensity", 0.8))
     if strength <= 0:
         return img
@@ -177,8 +198,16 @@ def relight(img: Image.Image, near: np.ndarray, params: dict) -> Image.Image:
         delta = strength * (light[..., :1] + light[..., 1:] * tint)
         linear = cv2.LUT(rgb[region], _DECODE)
         peak = np.maximum(np.maximum(linear[..., 0], linear[..., 1]), linear[..., 2])
-        # 用最亮通道决定高光余量，增益逐渐收敛到 1，避免硬裁剪与色相偏移。
-        linear *= (1 + delta) / (1 + delta * peak[..., None])
+        # 高光软肩：收敛因子取「刚好不溢出」的解析解（最亮通道顶格 sRGB 255），
+        # peak_eff 提前 6% 进入收敛 —— 渐变带从 ~sRGB 240 开始，饱和附近有平滑过渡
+        # 而不是突然钉死。**三通道统一一个 c**（按最激进通道求解）—— 逐通道收敛会
+        # 让 RGB 比例随亮度漂移破坏单调性（色相偏移）。中低调 c≤0 → 全额增益：
+        # 旧公式对全区间收敛，delta=0.4 在 peak=0.2 的中间调也被打 76 折，
+        # 是照片端「光影感弱」的另一半根因。
+        dmax = delta.max(axis=-1, keepdims=True)
+        peak_eff = np.minimum(peak * 1.06, 1.0)[..., None]
+        c_need = np.maximum((peak_eff * (1.0 + dmax) - 1.0) / np.maximum(dmax, 1e-6), 0.0)
+        linear *= (1.0 + delta) / (1.0 + delta * c_need)
         out[region] = _encode(linear)
     return Image.fromarray(out)
 
