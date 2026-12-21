@@ -764,14 +764,21 @@ body.theme-dark .bc-sep {
   color: var(--color-text-2);
 }
 
-/* “白底面板” — 多个页面使用 .glass-card / .surface / .panel 命名 */
+/* “白底面板” — 多个页面使用 .glass-card / .surface / .panel 命名。
+   BUG-2026-1221-001：这里曾写死 background: rgba(30,34,46,0.92) ——
+   深色模式下它以更高特异性压掉基类的 var(--glass-bg)，而扫描页主面板
+   （ScanShell 的 .scan-panel glass-surface glass-card）是全站唯一没有内联
+   cardStyle 兜底的 glass-card，于是无论选哪套预设，面板永远是同一块深板岩色
+   （“卡片颜色不受预设调控”的根因）。改回主题令牌：填充/描边跟预设组件色走，
+   文字色仍取 --color-text（theme store 已按玻璃等效底色内联下发，两态都可读）。
+   fallback 仅在 store 未运行时兜底，正常情况永远命中内联值。 */
 body.theme-dark .glass-card,
 body.theme-dark .surface,
 body.theme-dark .panel,
 body.theme-dark .card {
-  background: rgba(30, 34, 46, 0.92);
+  background: var(--glass-bg, rgba(30, 34, 46, 0.92));
   color: var(--color-text);
-  border-color: rgba(255, 255, 255, 0.1);
+  border-color: var(--glass-border, rgba(255, 255, 255, 0.1));
 }
 
 /* 占位 / 骨架屏 */

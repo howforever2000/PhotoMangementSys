@@ -3,6 +3,37 @@
   "description": "编程过程 Bug 记录档案：记录遇到的 bug、原因、解决方案，供后续编程参考",
   "records": [
     {
+      "id": "BUG-2026-1221-001",
+      "date": "2026-12-21",
+      "status": "resolved",
+      "title": "图片扫描页主面板颜色不受预设组件色调控：深色模式覆盖规则写死板岩色",
+      "module": "main.css 深色卡片覆盖规则 / ScanShell 主面板",
+      "symptom": [
+        "扫描入库页整块主面板（页头+tab+列表区）在深色模式下永远是同一块深板岩色，与所选预设的组件色无关",
+        "浅色预设正常（body 无 theme-dark 时覆盖规则不命中），只有深色档出问题",
+        "主页等带内联 cardStyle 的卡片不受影响 —— 全站只有扫描主面板是“无内联兜底的 glass-card”"
+      ],
+      "root_cause": {
+        "summary": "main.css 的 body.theme-dark .glass-card 覆盖规则写死 background: rgba(30,34,46,0.92)，特异性高于基类的 background-color: var(--glass-bg)，预设组件色（theme store 按预设 compColor/compAlpha 下发）被整体压掉",
+        "detail": [
+          "theme store 的 applyCompColor 常驻下发 --glass-bg/--glass-border（随预设变化，探针实测四套预设值各不相同）",
+          "body.theme-dark .glass-card 以 0-2-1 特异性赢过 .glass-card 基类的 0-1-0，固定值获胜",
+          "ScanShell 的 .scan-panel glass-surface glass-card 是全站唯一没有 :style=cardStyle 内联兜底的 glass-card，深色下恒为写死色"
+        ]
+      },
+      "solution": {
+        "summary": "覆盖规则改回主题令牌：background: var(--glass-bg, rgba(30,34,46,0.92)); border-color: var(--glass-border, rgba(255,255,255,0.1))；color 保持 var(--color-text)（store 按玻璃等效底色现算）",
+        "steps": [
+          "Playwright 级联探针（.visual/cascade-probe.ts）读取四套预设下 .scan-panel 实际底色：修复前深色两套恒为 rgba(30,34,46,.92)，修复后逐套等于 --glass-bg",
+          "截图核对陶砂浅色 / 藏青夜深色 / 深浅错配态三种状态，面板均与页面背景保持正确层次"
+        ]
+      },
+      "lessons": [
+        "全局深色覆盖规则（body.theme-dark .xxx）写死颜色会静默压掉令牌化基类 —— 新增覆盖一律引用主题令牌并带 fallback",
+        "“某页不受预设调控”的排查入口：先比对 getComputedStyle 实际值与 --glass-bg 令牌值，再查特异性覆盖，最后查内联兜底缺失"
+      ]
+    },
+    {
       "id": "BUG-2026-1214-002",
       "date": "2026-12-14",
       "status": "resolved",
