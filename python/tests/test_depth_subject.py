@@ -29,6 +29,15 @@ class TestSubjectAnalysis(unittest.TestCase):
         self.assertEqual(faces, [])
         self.assertEqual(float(mask.max()), 0.0)
 
+    def test_mask_needs_only_face_det(self):
+        """主体保护掩码只依赖 SCRFD；BiSeNet（可选下载项）缺失不挡掩码。"""
+        with patch.object(depth.localmodels, "face_det_ready", return_value=True), \
+                patch.object(depth.faceparse, "ready", return_value=False), \
+                patch.object(depth.localmodels, "detect_faces", return_value=[self.face]):
+            faces, mask = depth.subject_analysis(self.img)
+        self.assertEqual(len(faces), 1)
+        self.assertGreater(float(mask.max()), 0.9)
+
     def test_detect_failure_degrades_silently(self):
         with patch.object(depth.localmodels, "face_det_ready", return_value=True), \
                 patch.object(depth.faceparse, "ready", return_value=True), \
@@ -74,10 +83,34 @@ class TestSceneRelightSubjectLight(unittest.TestCase):
         called = []
         with d1, d2, \
                 patch.object(depth, "subject_analysis", return_value=([self.face], np.zeros((240, 320), np.float32))), \
-                patch.object(depth, "_subject_face_light", side_effect=lambda img, faces, s: called.append((len(faces), round(s, 3))) or img):
+                patch.object(depth, "_subject_face_light", side_effect=lambda img, faces, s, ld=None: called.append((len(faces), round(s, 3), ld)) or img):
             out = depth.scene_relight(self.img, {"intensity": 1.0}, None)
-        self.assertEqual(called, [(1, 0.55)])
+        self.assertEqual(len(called), 1)
+        self.assertEqual(called[0][0], 1)
+        self.assertEqual(called[0][1], 0.55)
         self.assertEqual(out.size, self.img.size)
+
+    def test_side_light_passes_scene_direction(self):
+        """侧光（az=90）时人物打光方向取自场景光向（同一颗太阳）。"""
+        d1, d2 = self._patch_depth()
+        seen = {}
+        with d1, d2, \
+                patch.object(depth, "subject_analysis", return_value=([self.face], None)), \
+                patch.object(depth, "_subject_face_light", side_effect=lambda img, faces, s, ld=None: seen.update(ld=ld) or img):
+            depth.scene_relight(self.img, {"intensity": 1.0, "azimuth": 90, "elevation": 30}, None)
+        ux, uy = seen["ld"]
+        self.assertGreater(ux, 0.8)          # az=90, el=30 → Lx = cos(30) ≈ 0.866
+        self.assertLess(abs(uy), ux)         # 归一化后以水平分量为主
+
+    def test_frontal_light_falls_back_to_none(self):
+        """近正面光（az=0, el=0）屏幕内无方向 → 传 None 回退逐脸梯度。"""
+        d1, d2 = self._patch_depth()
+        seen = {}
+        with d1, d2, \
+                patch.object(depth, "subject_analysis", return_value=([self.face], None)), \
+                patch.object(depth, "_subject_face_light", side_effect=lambda img, faces, s, ld=None: seen.update(ld=ld) or img):
+            depth.scene_relight(self.img, {"intensity": 1.0, "azimuth": 0, "elevation": 0}, None)
+        self.assertIsNone(seen["ld"])
 
     def test_off_skips_face_channel(self):
         d1, d2 = self._patch_depth()

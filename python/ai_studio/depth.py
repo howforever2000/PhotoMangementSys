@@ -166,7 +166,10 @@ def subject_analysis(img: Image.Image):
     """
     empty = np.zeros((img.height, img.width), np.float32)
     try:
-        if not (localmodels.face_det_ready() and faceparse.ready()):
+        # 掩码（虚化主体保护）只需要 SCRFD 检测（det_10g 是扫描链路标配）；
+        # BiSeNet 解析是可选下载项，缺失不影响掩码 —— 人物打光在
+        # _subject_face_light 内部对 predict 失败自行降级。
+        if not localmodels.face_det_ready():
             return [], empty
         faces = localmodels.detect_faces(img)
     except Exception as e:  # noqa: BLE001 —— 主体识别是增强项，失败静默降级
@@ -194,12 +197,14 @@ def subject_analysis(img: Image.Image):
     return usable, _feather(mask, r)
 
 
-def _subject_face_light(img: Image.Image, faces: list, strength: float):
+def _subject_face_light(img: Image.Image, faces: list, strength: float, light_dir=None):
     """人物打光（FEAT-210 增益场）：按全图统一光向给每张脸乘性补光。
 
-    光向取自每张脸的低频明暗梯度（auto_light_dir），按脸面积加权统一 ——
-    与光影重建的方位角参数**对齐**：场景光 az/el 转屏幕内光向 (ux, uy)，
-    人物增益场沿同一方向受光，场景与人物的光才「来自同一个太阳」。
+    光向优先取**场景光向**（`light_dir`，由 scene_relight 把 az/el 转成屏幕内
+    (ux, uy) 传入）—— 人物增益场与场景方向光沿同一方向受光，场景与人物的
+    光才「来自同一个太阳」，不会出现「背景亮在左、脸亮在右」的双光源感。
+    场景光近正面（屏幕内分量弱、无法定方向）时，回退到逐脸明暗梯度
+    （auto_light_dir，按脸面积加权统一），此时均匀补光本身就是正确语义。
     strength ∈ [0,1]（catalog 的 subject_light=auto 时取 0.55）。
     分析缺模型 / 单脸无皮肤区时静默跳过（返回原图）。
     """
@@ -225,20 +230,24 @@ def _subject_face_light(img: Image.Image, faces: list, strength: float):
             analysis.append((f["bbox"], (bx1, by1, bx2, by2), cls_map))
         if not analysis:
             return img
-        # 全图统一光向：先逐脸估计明暗梯度，再按面积加权合成（与磨皮打光同口径）
-        dirs, weights = [], []
-        for bbox, box, cls_map in analysis:
-            x1, y1, x2, y2 = box
-            roi = arr[y1:y2, x1:x2]
-            skin = faceparse.tone_mask(cls_map)
-            yy = cv2.cvtColor(roi, cv2.COLOR_RGB2GRAY).astype(np.float32)
-            ys, xs = np.nonzero(skin > 0.5)
-            if len(xs) >= 64:
-                dirs.append(relight.auto_light_dir(yy, skin, float(xs.mean()), float(ys.mean())))
-            else:
-                dirs.append(relight.auto_light_dir(yy, skin, (x2 - x1) / 2.0, (y2 - y1) / 2.0))
-            weights.append(max(1.0, float((bbox[2] - bbox[0]) * (bbox[3] - bbox[1]))))
-        ux, uy = relight.unify_light_dirs(dirs, weights)
+        # 光向：场景光屏幕内分量足够（侧光 / 顶光 / 逆光）→ 直接用场景光向；
+        # 近正面（分量 < 0.25）→ 回退逐脸明暗梯度按面积加权（与磨皮打光同口径）。
+        weights = [max(1.0, float((b[2] - b[0]) * (b[3] - b[1]))) for b, _, _ in analysis]
+        if light_dir is not None:
+            ux, uy = float(light_dir[0]), float(light_dir[1])
+        else:
+            dirs = []
+            for bbox, box, cls_map in analysis:
+                x1, y1, x2, y2 = box
+                roi = arr[y1:y2, x1:x2]
+                skin = faceparse.tone_mask(cls_map)
+                yy = cv2.cvtColor(roi, cv2.COLOR_RGB2GRAY).astype(np.float32)
+                ys, xs = np.nonzero(skin > 0.5)
+                if len(xs) >= 64:
+                    dirs.append(relight.auto_light_dir(yy, skin, float(xs.mean()), float(ys.mean())))
+                else:
+                    dirs.append(relight.auto_light_dir(yy, skin, (x2 - x1) / 2.0, (y2 - y1) / 2.0))
+            ux, uy = relight.unify_light_dirs(dirs, weights)
         result = arr
         for (bbox, box, cls_map) in analysis:
             x1, y1, x2, y2 = box
@@ -257,28 +266,41 @@ def _subject_face_light(img: Image.Image, faces: list, strength: float):
         return img
 
 
-def _scene_light_dir(azimuth: float, elevation: float) -> tuple[float, float]:
-    """场景光 az/el → 屏幕内光向 (ux, uy)，y 向下。与 depth_effects 的光向量同口径：
-    L = (sin(az)cos(el), -sin(el), cos(az)cos(el))，取屏幕内分量 (Lx, -Ly) 归一。"""
+def _scene_light_dir(azimuth: float, elevation: float):
+    """场景光 az/el → 屏幕内光向 (ux, uy)，y 向下；近正面光返回 None。
+
+    与 depth_effects 的光向量同口径：L = (sin(az)cos(el), -sin(el), cos(az)cos(el))。
+    屏幕内分量 |(Lx, Ly)| < 0.25 = 光几乎从镜头正后来（az≈0/180° 且 el≈0），
+    没有可信的「从哪边来」——返回 None 让人物打光回退逐脸梯度兜底。
+    """
     az, el = np.radians([azimuth, elevation])
     lx = float(np.sin(az) * np.cos(el))
     ly = float(-np.sin(el))
     n = float(np.hypot(lx, ly))
-    if n < 1e-4:
-        return 0.0, -0.5
-    return lx / n, -ly / n
+    if n < 0.25:
+        return None
+    return lx / n, ly / n
 
 
 def scene_relight(img, params, providers, ctx=EMPTY):
     if params.get("intensity") == 0:
         return img
     out = depth_effects.relight(img, _near(img, ctx), params)
-    # 人物打光（subject_light=auto）：识别到人脸时按场景光向给人物一层乘性增益场。
+    # 人物打光（subject_light=auto）：识别到人脸时沿场景光向给人物一层乘性增益场。
     # 分析 / 解析缺模型静默降级（subject_analysis 返回空），场景光照常输出。
     if str(params.get("subject_light", "auto") or "auto") != "off":
         faces, _mask = subject_analysis(out)
         if faces:
-            out = _subject_face_light(out, faces, 0.55 * float(np.clip(float(params.get("intensity", 0.8)), 0, 2)))
+            az = float(params.get("azimuth", 45))
+            el = float(params.get("elevation", 35))
+            # 近正面光（屏幕内分量弱）返回 None：人物打光回退逐脸梯度兜底，
+            # 此时「均匀补光」才是正确语义，硬套一个方向反而造假受光面。
+            light_dir = _scene_light_dir(az, el)
+            out = _subject_face_light(
+                out, faces,
+                0.55 * float(np.clip(float(params.get("intensity", 0.8)), 0, 2)),
+                light_dir,
+            )
     return out
 
 
