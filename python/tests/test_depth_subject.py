@@ -267,5 +267,39 @@ class TestAutoAlign(unittest.TestCase):
         self.assertGreater(float(np.abs(out_on - out_off).mean()), 1.0)
 
 
+class TestSunGlowSubjectExclusion(unittest.TestCase):
+    """太阳光辉避开人物区：脸被提亮后辉光不得扩散成脸周光晕。"""
+
+    def _scene(self):
+        import cv2
+        h, w = 320, 320
+        img = np.full((h, w, 3), 85, np.uint8)
+        yy, xx = np.mgrid[:h, :w].astype(np.float32)
+        ell = ((xx - 160) / 55) ** 2 + ((yy - 165) / 70) ** 2 <= 1.0
+        img[70:150, 105:215] = 35
+        img[ell] = (205, 170, 150)
+        mask = ell.astype(np.float32)
+        ring = (cv2.dilate(mask, np.ones((17, 17), np.uint8)) > 0.5) & (~ell)
+        sm = np.zeros((h, w), np.float32)
+        sm[60:250, 80:240] = 1.0
+        sm = cv2.GaussianBlur(sm, (0, 0), 8)
+        return Image.fromarray(img), np.zeros((h, w), np.float32), ring, sm, ell
+
+    def test_glow_masked_on_subject_and_kept_on_background(self):
+        from ai_studio import depth_effects as fx
+        pic, z, ring, sm, ell = self._scene()
+        cfg = {"azimuth": 0, "elevation": 15, "intensity": 0.8}
+        plain = np.asarray(fx.relight(pic, z, cfg), np.float32)
+        no_glow = np.asarray(fx.relight(pic, z, dict(cfg, _glow="off")), np.float32)
+        masked = np.asarray(fx.relight(pic, z, dict(cfg, _subject_mask=sm)), np.float32)
+        masked_no_glow = np.asarray(fx.relight(pic, z, dict(cfg, _glow="off", _subject_mask=sm)), np.float32)
+        # 无掩码：脸周外环被辉光抬高（旧行为 = 用户反馈的脸周光晕）
+        self.assertGreater(float((plain - no_glow)[ring].mean()), 0.5)
+        # 有掩码：环上辉光被压掉（< 0.2 灰阶），背景辉光仍在
+        self.assertLess(float(np.abs(masked - masked_no_glow)[ring].mean()), 0.2)
+        bg = (~ell) & (~ring)
+        self.assertGreater(float((masked - masked_no_glow)[bg].mean()), 0.2)
+
+
 if __name__ == "__main__":
     unittest.main()

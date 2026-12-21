@@ -358,22 +358,24 @@ def scene_relight(img, params, providers, ctx=EMPTY):
             if aligned is not None:
                 az, el, _conf = aligned
                 params = {**params, "azimuth": az, "elevation": el}
-    out = depth_effects.relight(img, _near(img, ctx), params)
-    # 人物打光（subject_light=auto）：识别到人脸时沿场景光向给人物一层乘性增益场。
-    # 分析 / 解析缺模型静默降级（subject_analysis 返回空），场景光照常输出。
-    if str(params.get("subject_light", "auto") or "auto") != "off":
-        faces, _mask = subject_analysis(out)
-        if faces:
-            az = float(params.get("azimuth", 45))
-            el = float(params.get("elevation", 35))
-            # 近正面光（屏幕内分量弱）返回 None：人物打光回退逐脸梯度兜底，
-            # 此时「均匀补光」才是正确语义，硬套一个方向反而造假受光面。
-            light_dir = _scene_light_dir(az, el)
-            out = _subject_face_light(
-                out, faces,
-                0.55 * float(np.clip(float(params.get("intensity", 0.8)), 0, 2)),
-                light_dir,
-            )
+    # 人物分析提前到场景光之前（一次推理两用）：
+    #   1) 掩码传给场景光：太阳光辉避开人物区（人脸提亮后辉光扩散 → 脸周光晕）；
+    #   2) 人物打光（subject_light=auto）：沿场景光向给人物一层乘性增益场。
+    # 分析 / 解析缺模型静默降级（subject_analysis 返回空列表+全 0 掩码）。
+    faces, person_mask = subject_analysis(img)
+    relight_params = {**params, "_subject_mask": person_mask}
+    out = depth_effects.relight(img, _near(img, ctx), relight_params)
+    if faces and str(params.get("subject_light", "auto") or "auto") != "off":
+        az = float(params.get("azimuth", 45))
+        el = float(params.get("elevation", 35))
+        # 近正面光（屏幕内分量弱）返回 None：人物打光回退逐脸梯度兜底，
+        # 此时「均匀补光」才是正确语义，硬套一个方向反而造假受光面。
+        light_dir = _scene_light_dir(az, el)
+        out = _subject_face_light(
+            out, faces,
+            0.55 * float(np.clip(float(params.get("intensity", 0.8)), 0, 2)),
+            light_dir,
+        )
     return out
 
 

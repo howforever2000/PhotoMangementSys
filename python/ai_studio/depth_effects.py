@@ -252,10 +252,14 @@ def _light_field(rgb, near, params):
 
 
 
-def _sun_glow(out: np.ndarray, orig: np.ndarray, strength: float, tint: np.ndarray, near=None) -> np.ndarray:
+def _sun_glow(out: np.ndarray, orig: np.ndarray, strength: float, tint: np.ndarray,
+              near=None, subject_mask=None) -> np.ndarray:
     """太阳光辉（sun bloom）：「太阳光感」最直接的视觉线索 —— 被新光照亮的受光面
     发一圈暖光。只对**新光显著提亮**的区域起光（added = lum(out) − lum(orig) 门限）：
     天空与原图固有高光（防自然光保护区，delta≈0）不发光、逐像素不变。
+    `subject_mask`（人物 / 主体，非空时）：辉光**避开人物区域** —— 人脸提亮后
+    辉光扩散到发际/背景会形成一圈脸周光晕（用户反馈「人物脸有光晕感」的根因），
+    人物边界外的背景辉光照常。
     辉光是低频信号，在 ≤512 低分辨率上算，再按全分辨率 tile 贴回。
     """
     h, w = out.shape[:2]
@@ -268,16 +272,28 @@ def _sun_glow(out: np.ndarray, orig: np.ndarray, strength: float, tint: np.ndarr
     lum_out = lin_out @ lum_w
     lum_orig = lin_orig @ lum_w
     added = np.maximum(lum_out - lum_orig, 0.0)
+    # 近饱和像素（峰值已 ≥0.93）既不叠辉光也不向外发光 —— 视觉上本就在截断区，
+    # 叠了会让通道间出现 1 级灰阶抖动；而且「亮脸向暗发际扩散」正是脸周光晕的来源。
+    peak_out = lin_out.max(axis=-1)
+    near_sat = np.clip((0.93 - peak_out) / 0.12, 0.0, 1.0)
     # 暗场景也能出辉光：门限按线性亮度低段设置（sRGB 45 提到 80 的 added≈0.05 即起光）
     hl = np.clip((added - 0.012) / 0.10, 0.0, 1.0) * np.clip((lum_out - 0.03) / 0.22, 0.0, 1.0)
+    hl = hl * near_sat
     if float(hl.max()) < 0.02:
         return out
     sigma = max(2.0, min(sw, sh) * 0.05)
     glow = cv2.GaussianBlur(hl, (0, 0), sigma)
-    # 近饱和像素（峰值已 ≥0.93）不再叠辉光：视觉上本就在截断区，叠了反会让通道间
-    # 出现 1 级灰阶抖动（辉光边缘 B 通道下滑破坏渐变单调）
-    peak_out = lin_out.max(axis=-1)
-    glow *= np.clip((0.93 - peak_out) / 0.12, 0.0, 1.0)
+    glow *= near_sat
+    if subject_mask is not None:
+        # 人物区域不发光、也不叠辉光：人脸被提亮后辉光扩散到发际/背景会形成
+        # 一圈「脸周光晕」（非自然）。人物边界由 subject_analysis 羽化，过渡平滑。
+        try:
+            sm = cv2.resize(
+                np.asarray(subject_mask, np.float32), (sw, sh), interpolation=cv2.INTER_AREA
+            )
+            glow *= 1.0 - np.clip(sm, 0.0, 1.0)
+        except Exception:  # noqa: BLE001 —— 掩码异常按无主体处理
+            pass
     if near is not None:
         # 深度断层（山脊线 / 楼边）不发光：那里 added 常因法线噪声尖峰，辉光会把
         # 轮廓描成一圈白边。按 near 梯度衰减，只留连续受光面上的柔光。
@@ -351,7 +367,7 @@ def relight(img: Image.Image, near: np.ndarray, params: dict) -> Image.Image:
     # `_glow` 是内部开关（不进 catalog）：单测测纯色调曲线（单调/软肩）时关掉，
     # 管线参数经 norm_params 过滤，线上始终默认 on。
     if str(params.get("_glow", "on")) != "off":
-        out = _sun_glow(out, rgb, strength, tint, near)
+        out = _sun_glow(out, rgb, strength, tint, near, params.get("_subject_mask"))
     return Image.fromarray(out)
 
 
