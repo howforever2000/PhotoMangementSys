@@ -2549,6 +2549,42 @@ impl Database {
         Ok(())
     }
 
+    /// 删除人物后清理内容库引用：从 photo_content_scan.person_ids 移除该人物 id
+    ///
+    /// 与 `sync_person_ids_for_paths` 同一套读改写（JSON 数组精确移除，不用
+    /// LIKE 子串硬改），返回更新行数。跨库无外键，一致性由调用方（delete_person）维护。
+    pub fn remove_person_id_everywhere(&self, person_id: &str) -> Result<usize, DbError> {
+        let like = format!("%\"{person_id}\"%");
+        let mut upd = self.conn.prepare_cached(
+            "UPDATE photo_content_scan SET person_ids = ?1, person_count = ?2 WHERE photo_hash = ?3",
+        )?;
+        let mut stmt = self.conn.prepare(
+            "SELECT photo_hash, person_ids FROM photo_content_scan WHERE person_ids LIKE ?1",
+        )?;
+        let rows: Vec<(String, Option<String>)> = stmt
+            .query_map(params![like], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut n = 0usize;
+        for (hash, raw) in rows {
+            let mut ids: Vec<String> = raw
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
+                .unwrap_or_default();
+            let before = ids.len();
+            ids.retain(|x| x != person_id);
+            if ids.len() == before {
+                continue;
+            }
+            let json = if ids.is_empty() {
+                None
+            } else {
+                Some(serde_json::to_string(&ids).unwrap_or_default())
+            };
+            n += upd.execute(params![json, ids.len() as i64, hash])?;
+        }
+        Ok(n)
+    }
+
     /// 列出全部绑定（album_id → person_id），供读取层把绑定人物合并进人物列表。
     /// 相册可能已被删除（绑定行随 delete_album_refs 级联清理，正常不会有孤儿；
     /// 兜底起见调用方对查无此册的绑定自行跳过）。
@@ -2898,6 +2934,46 @@ mod tests {
         let left = db.face_rebuild_paths().unwrap();
         assert_eq!(left.len(), 1);
         assert!(left.contains("D:/a/2.jpg"), "未处理的必须留着");
+    }
+
+    /// 删除人物后的内容库引用清理：只移除精确 id，保留合影里的其他人物
+    #[test]
+    fn remove_person_id_everywhere_keeps_other_persons() {
+        let db = mem_db();
+        let mut solo = sample_rec("h1", "D:/a/1.jpg");
+        solo.person_ids = Some(r#"["P001"]"#.into());
+        solo.person_count = 1;
+        let mut shared = sample_rec("h2", "D:/a/2.jpg");
+        shared.person_ids = Some(r#"["P001","P002"]"#.into());
+        shared.person_count = 2;
+        let mut other = sample_rec("h3", "D:/a/3.jpg");
+        other.person_ids = Some(r#"["P010"]"#.into());
+        other.person_count = 1;
+        db.upsert_photo_contents(&[solo, shared, other]).unwrap();
+
+        assert_eq!(db.remove_person_id_everywhere("P001").unwrap(), 2);
+
+        let read = |hash: &str| -> (Option<String>, i64) {
+            db.conn
+                .query_row(
+                    "SELECT person_ids, person_count FROM photo_content_scan WHERE photo_hash = ?1",
+                    params![hash],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap()
+        };
+        assert_eq!(read("h1"), (None, 0), "独照人物被删后 person_ids 清空");
+        assert_eq!(
+            read("h2"),
+            (Some(r#"["P002"]"#.into()), 1),
+            "合影只移除被删人物，其他人物保留"
+        );
+        assert_eq!(
+            read("h3"),
+            (Some(r#"["P010"]"#.into()), 1),
+            "P001 不得误伤 P010"
+        );
+        assert_eq!(db.remove_person_id_everywhere("P001").unwrap(), 0, "幂等");
     }
 
     fn sample_rec(hash: &str, path: &str) -> PhotoContentRecord {

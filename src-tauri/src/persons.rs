@@ -387,6 +387,13 @@ pub fn delete_person(user_id: i64, pid: &str) -> Result<(), String> {
         }
         conn.execute("DELETE FROM faces WHERE person_id = ?1", rusqlite::params![pid])
             .map_err(|e| format!("删除人脸失败: {e}"))?;
+        // 该人物名下的「人工修正覆盖」一并清理：否则 P 编号被后续新建复用时，
+        // 旧覆盖记录会把陌生人的脸挂到新人物身上。
+        conn.execute(
+            "DELETE FROM face_overrides WHERE person_id = ?1",
+            rusqlite::params![pid],
+        )
+        .map_err(|e| format!("清理覆盖记录失败: {e}"))?;
         let n = conn
             .execute("DELETE FROM persons WHERE id = ?1", rusqlite::params![pid])
             .map_err(|e| format!("删除人物失败: {e}"))?;
@@ -2524,7 +2531,16 @@ pub fn delete_person(
             if let Err(e) = db.unbind_person_everywhere(&pid) {
                 crate::logger::log_call_end_with("delete_person", _t, &format!("WARN unbind | {e}"));
             }
+            // 内容库里残留的 person_ids 引用同样要清掉，否则规则层查询会继续把
+            // 已删人物名下的照片抖出来（P 编号复用后更会串人）。
+            if let Err(e) = db.remove_person_id_everywhere(&pid) {
+                crate::logger::log_warn(&format!(
+                    "[persons] 删除人物 {pid} 清理内容库 person_ids 失败: {e}"
+                ));
+            }
         }
+        // 人物真名消失 → 后台增量重算描述向量（与改名 / 合并同一口径）
+        spawn_desc_rebuild(&app, user_id, format!("delete {pid}"));
         crate::logger::log_call_end_with("delete_person", _t, "OK");
     } else if let Err(e) = &r {
         crate::logger::log_call_end_with("delete_person", _t, &format!("ERR | {e}"));

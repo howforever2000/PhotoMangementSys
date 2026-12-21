@@ -3,6 +3,39 @@
   "description": "重点功能记录档案：记录功能的目的、实现方式和技术亮点，供项目发展与参考",
   "features": [
     {
+      "id": "FEAT-295",
+      "name": "智慧相册人物界面多选：批量合并到其他人物 / 删除人物（仅记录删除 或 照片移入回收站）",
+      "module": "src/components/PersonGallery.vue、src/components/PersonDeleteDialog.vue、src-tauri/src/persons.rs、src-tauri/src/db/content.rs",
+      "status": "done",
+      "purpose": "用户需求：智慧相册「人物」界面支持人物相册多选；多选后可合并到其他人物，或按类型删除（1 记录删除，2 照片移入回收站）。",
+      "implementation": {
+        "R1 人物列表多选": "PersonGallery 人物列表视图新增独立的多选模式（personSelectMode + selectedPersons，与人物照片视图的 selectMode 互不干扰）：工具栏「☑ 多选」进入后显示 SelectAllCheckbox（unit=位）、合并按钮、删除按钮与退出；点击人物卡改为勾选（Enter/Space 可操作），卡片显示蓝色描边与勾选角标，隐藏重命名/单人合并悬浮工具并禁用头像右键菜单；多选模式下不进入人物照片视图。",
+        "R2 批量合并到其他人物": "把原先单人 mergingSource 泛化为 mergingSources 列表：单人合并（卡片 ⇄ 按钮 / 头像右键菜单）与多选批量合并共用同一套目标选择弹窗 + ConfirmDialog 二次确认。候选目标自动排除所有已选源人物，弹窗列出待合并姓名，确认文案写明多人姓名与合计脸数；执行时逐位调用既有 merge_persons（每人为一次独立事务），成功后刷新目标头像、invalidate 概览、退出多选并重载列表；部分失败时保留成功计数并提示首个失败原因。",
+        "R3 人物删除两种类型": "新增轻量组件 PersonDeleteDialog.vue：仅删除人物记录（records）只调用 delete_person，照片文件与识别数据保留；删除并把照片移入回收站（trash）先并发调用 list_person_photos 汇总所选人物名下照片并按路径去重，再调用 delete_photos_to_trash，随后仅对「名下照片全部成功或本来无照片」的人物调用 delete_person（空人物已被回收站级联清理时按已删除处理），部分照片失败的人物保留并提示，便于重试。",
+        "R4 后端一致性补全": "delete_person 核心事务内一并清理 face_overrides 中该人物的人工修正覆盖（防止 P 编号复用串脸）；命令层在解绑相册后新增 Db::remove_person_id_everywhere 从 photo_content_scan.person_ids 精确移除该人物引用（JSON 读改写，合影保留其他人物），并触发 spawn_desc_rebuild 重算描述索引。"
+      },
+      "highlights": [
+        "人物多选状态与照片多选完全分离，避免进入人物照片页时两套选中态串线；load 后自动剔除已不存在人物的幽灵选中。",
+        "回收站模式按人去重照片路径，且「照片失败即保留该人物」，不会出现人物记录没了但照片还在的悬空状态。",
+        "删除人物补齐两处跨库一致性：persons.db 的 face_overrides 与 photos.db 的 photo_content_scan.person_ids，并复用既有描述索引后台重建。"
+      ],
+      "tests": [
+        "npx vue-tsc --noEmit exit 0",
+        "npm test 538/538 pass",
+        "cargo check --lib 通过（仅既有 warning）",
+        "cargo test --lib remove_person_id_everywhere 通过（新增单测：只移除精确 id，保留合影其他人物、不误伤 P010、幂等）",
+        "Playwright（Edge + Tauri 命令桩，/smart?tab=face）30/30 ALL PASS：多选/全选/取消全选、批量合并候选排除与两次 merge_persons、仅记录删除不调回收站、回收站路径去重与部分失败保留人物、390px 无横向溢出、无 pageerror；截图见临时目录 _pm-people 探针产物"
+      ],
+      "related_files": [
+        "src/components/PersonGallery.vue",
+        "src/components/PersonDeleteDialog.vue",
+        "src-tauri/src/persons.rs",
+        "src-tauri/src/db/content.rs"
+      ],
+      "created_at": "2026-12-21T16:45:00+08:00",
+      "updated_at": "2026-12-21T16:45:00+08:00"
+    },
+    {
       "id": "FEAT-294",
       "name": "工作台排版改版（参考经典修图软件）：顶部命令条 + 单块右栏面板 + 横贯整宽出片条；去掉重复的折叠按钮",
       "module": "src/views/AiWorkbench.vue、src/stores/workbench.ts",
@@ -12116,5 +12149,5 @@
       "updated_at": "2026-12-18T11:22:03+08:00"
     }
   ],
-  "updated": "2026-12-21T10:50:00+08:00"
+  "updated": "2026-12-21T16:45:00+08:00"
 }

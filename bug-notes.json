@@ -3,6 +3,38 @@
   "description": "编程过程 Bug 记录档案：记录遇到的 bug、原因、解决方案，供后续编程参考",
   "records": [
     {
+      "id": "BUG-2026-1221-002",
+      "date": "2026-12-21",
+      "status": "resolved",
+      "title": "删除人物记录时残留 face_overrides / photo_content_scan.person_ids 且未触发描述索引重建",
+      "module": "src-tauri/src/persons.rs delete_person、src-tauri/src/db/content.rs",
+      "symptom": [
+        "delete_person 只删 faces 与 persons 行：face_overrides 里 person_id 指向该人物的覆盖记录仍存在，P 编号被后续新建复用时会把陌生人挂到旧修正上",
+        "photos.db 的 photo_content_scan.person_ids 仍残留已删人物 id，规则层 list_photo_paths_by_person 可能继续捞出旧人物照片",
+        "删除人物后未像 rename_person / merge_persons 那样触发 spawn_desc_rebuild，描述索引里的旧真名不会增量更新"
+      ],
+      "root_cause": {
+        "summary": "人物删除只覆盖 persons.db 主表与人脸行，跨库引用和派生索引未纳入同一收尾流程",
+        "detail": [
+          "delete_person 事务未 DELETE FROM face_overrides WHERE person_id = ?",
+          "命令层只调用 unbind_person_everywhere（album_person_map），未清理 photo_content_scan 的 JSON 数组引用",
+          "delete_person 命令成功分支缺少 spawn_desc_rebuild 调用"
+        ]
+      },
+      "solution": {
+        "summary": "核心事务补清 face_overrides；命令层新增 remove_person_id_everywhere 精确移除 JSON 中的人物 id，并调用 spawn_desc_rebuild",
+        "steps": [
+          "persons::delete_person 事务内追加 DELETE FROM face_overrides WHERE person_id = ?1",
+          "db/content.rs 新增 remove_person_id_everywhere：LIKE '\"pid\"' 初筛后读改写 person_ids，person_count 同步回写",
+          "delete_person 命令成功分支补 spawn_desc_rebuild(&app, user_id, format!(\"delete {pid}\"))",
+          "新增单测 remove_person_id_everywhere_keeps_other_persons 覆盖精确移除、合影保留、前缀不误伤与幂等"
+        ]
+      },
+      "lessons": [
+        "删除实体的收尾动作要和改名/合并对齐：主表 + 覆盖表 + 内容库引用 + 头像缓存 + 派生索引，缺一都会在编号复用或规则层查询时暴露。"
+      ]
+    },
+    {
       "id": "BUG-2026-1221-001",
       "date": "2026-12-21",
       "status": "resolved",
@@ -8438,5 +8470,5 @@
       "fixed_at": "2026-12-18T09:55:00+08:00"
     }
   ],
-  "updated": "2026-12-18T09:55:00+08:00"
+  "updated": "2026-12-21T16:45:00+08:00"
 }

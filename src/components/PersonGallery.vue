@@ -22,6 +22,10 @@ import ConfirmDialog from "./ConfirmDialog.vue";
 import ContextMenu, { type ContextMenuEntry } from "./ContextMenu.vue";
 import PhotoLightbox from "./PhotoLightbox.vue";
 import PhotoDeleteDialog, { type DeleteMode } from "./PhotoDeleteDialog.vue";
+import PersonDeleteDialog, {
+  type PersonDeleteMode,
+  type PersonDeleteTarget,
+} from "./PersonDeleteDialog.vue";
 import PhotoActionMenu from "./PhotoActionMenu.vue";
 import PhotoZoomBar from "./PhotoZoomBar.vue";
 import SelectAllCheckbox from "./SelectAllCheckbox.vue";
@@ -134,40 +138,94 @@ function stopRename() {
   editingName.value = "";
 }
 
-/* ---- 合并：选中的源人物 → 弹窗挑目标 → 二次确认 ---- */
-const mergingSource = ref<PersonInfo | null>(null);
+/* ---- 合并：选中的源人物（单个或批量）→ 弹窗挑目标 → 二次确认 ---- */
+const mergingSources = ref<PersonInfo[]>([]);
 /** 已选定待确认的目标 */
 const pendingTarget = ref<PersonInfo | null>(null);
 const mergingBusy = ref(false);
 
-const mergeCandidates = () => persons.value.filter((p) => p.id !== mergingSource.value?.id);
+/** 可选目标：排除所有被合并的源人物（避免把源又当目标） */
+const mergeCandidates = computed(() => {
+  const excluded = new Set(mergingSources.value.map((p) => p.id));
+  return persons.value.filter((p) => !excluded.has(p.id));
+});
+
+/** 待合并源人物的汇总文案（单人 / 多人共用） */
+const mergeSourceSummary = computed(() => {
+  const list = mergingSources.value;
+  if (!list.length) return "";
+  const faces = list.reduce((n, p) => n + p.face_count, 0);
+  if (list.length === 1) return `${displayName(list[0])}（${faces} 张脸）`;
+  return `${list.length} 位人物（共 ${faces} 张脸）`;
+});
+/** 多人合并时在弹窗里列出源人物名字，避免选错对象 */
+const mergeSourceNames = computed(() =>
+  mergingSources.value.map((p) => displayName(p)).join("、"),
+);
 
 function displayName(p: PersonInfo): string {
   return p.name && p.name !== p.id ? p.name : p.id;
 }
 
+function startMerge(list: PersonInfo[]) {
+  if (!list.length || mergingBusy.value) return;
+  mergingSources.value = [...list];
+}
+
+function cancelMerge() {
+  if (mergingBusy.value) return;
+  mergingSources.value = [];
+  pendingTarget.value = null;
+}
+
+/** 逐位调用 merge_persons（后端每人一次事务：质心加权 + 人脸迁移 + 清缓存） */
 async function doMerge() {
-  if (!mergingSource.value || !pendingTarget.value || mergingBusy.value) return;
-  const source = mergingSource.value;
+  const sources = mergingSources.value;
   const target = pendingTarget.value;
+  if (!sources.length || !target || mergingBusy.value) return;
   mergingBusy.value = true;
+  const failed: string[] = [];
+  let merged = 0;
   try {
-    await invoke("merge_persons", { target: target.id, source: source.id });
-    // 目标头像的人脸集合已变化 → 强制刷新缓存
-    const fresh = await invoke<string>("get_person_avatar", {
-      pid: target.id,
-      forceRefresh: true,
-    });
-    avatarMap.value = { ...avatarMap.value, [target.id]: avatarUrl(target.id, fresh) };
-    flash(`已将 ${displayName(source)}（${source.face_count} 张脸）并入 ${displayName(target)}`);
-    overview.invalidate();
-    await load();
-  } catch (e) {
-    flash(`合并失败：${String(e)}`);
+    for (const source of sources) {
+      try {
+        await invoke("merge_persons", { target: target.id, source: source.id });
+        merged++;
+      } catch (e) {
+        failed.push(`${displayName(source)}（${String(e)}）`);
+      }
+    }
+    if (merged > 0) {
+      // 目标头像的人脸集合已变化 → 强制刷新缓存（失败不影响合并结果）
+      try {
+        const fresh = await invoke<string>("get_person_avatar", {
+          pid: target.id,
+          forceRefresh: true,
+        });
+        avatarMap.value = { ...avatarMap.value, [target.id]: avatarUrl(target.id, fresh) };
+      } catch {
+        /* 头像缓存刷新失败：下次进入自动重裁 */
+      }
+      overview.invalidate();
+      exitPersonSelectMode();
+      await load();
+    }
+    if (!failed.length) {
+      const faces = sources.reduce((n, s) => n + s.face_count, 0);
+      flash(
+        sources.length === 1
+          ? `已将 ${displayName(sources[0])}（${faces} 张脸）并入 ${displayName(target)}`
+          : `已将 ${merged} 位人物（共 ${faces} 张脸）并入 ${displayName(target)}`,
+      );
+    } else if (merged > 0) {
+      flash(`已并入 ${merged} 位，${failed.length} 位失败：${failed[0]}`);
+    } else {
+      flash(`合并失败：${failed[0] ?? "未知错误"}`);
+    }
   } finally {
     mergingBusy.value = false;
     pendingTarget.value = null;
-    mergingSource.value = null;
+    mergingSources.value = [];
   }
 }
 
@@ -177,6 +235,7 @@ async function load() {
   loadError.value = "";
   try {
     persons.value = await invoke<PersonInfo[]>("list_persons");
+    prunePersonSelection();
     // BUG-2026-0910-002 根治（原实现逐个 await → 900 次 IPC/每次画廊，峰值 3600 行日志/秒）：
     // ① 缓存命中（~98%）单次批量带回（1 次往返替代 N 次，后端只写 1 行日志）；
     // ② 未命中（需现场裁剪的少数）仅占位，点击该人物时再按需裁剪（ensureAvatar）。
@@ -251,6 +310,7 @@ const lightboxPhotos = computed(() =>
 );
 
 async function openPhotos(p: PersonInfo) {
+  exitPersonSelectMode();
   viewingPerson.value = p;
   viewingPhotos.value = [];
   viewingError.value = "";
@@ -582,6 +642,182 @@ async function refreshAfterFaceChange() {
   }
 }
 
+/* ---- 人物列表多选：批量合并 / 删除（记录删除 或 照片移入回收站） ---- */
+/** 人物列表选择模式（与照片查看内的 selectMode 相互独立） */
+const personSelectMode = ref(false);
+const selectedPersons = ref<Set<string>>(new Set());
+/** 人物批量操作执行中（防重复提交） */
+const personBusy = ref(false);
+/** 待确认删除的人物快照；null = 弹窗关闭 */
+const personDeleteTargets = ref<PersonDeleteTarget[] | null>(null);
+
+const selectedPersonList = computed(() =>
+  persons.value.filter((p) => selectedPersons.value.has(p.id)),
+);
+
+function enterPersonSelectMode() {
+  personSelectMode.value = true;
+  selectedPersons.value = new Set();
+  stopRename();
+}
+
+function exitPersonSelectMode() {
+  personSelectMode.value = false;
+  selectedPersons.value = new Set();
+}
+
+function togglePersonSelect(pid: string) {
+  const next = new Set(selectedPersons.value);
+  if (next.has(pid)) next.delete(pid);
+  else next.add(pid);
+  selectedPersons.value = next;
+}
+
+function selectAllPersons(selectAll: boolean) {
+  selectedPersons.value = selectAll ? new Set(persons.value.map((p) => p.id)) : new Set();
+}
+
+/** 重新加载后把已不存在的人物从选择集里剔除，避免“幽灵选中” */
+function prunePersonSelection() {
+  if (!selectedPersons.value.size) return;
+  const alive = new Set(persons.value.map((p) => p.id));
+  const next = new Set([...selectedPersons.value].filter((id) => alive.has(id)));
+  if (next.size !== selectedPersons.value.size) selectedPersons.value = next;
+}
+
+function onPersonCardClick(p: PersonInfo) {
+  if (personSelectMode.value) togglePersonSelect(p.id);
+  else void openPhotos(p);
+}
+
+function onPersonCardKeydown(e: KeyboardEvent, p: PersonInfo) {
+  if (editingId.value === p.id) return;
+  if (e.key !== "Enter" && e.key !== " ") return;
+  e.preventDefault();
+  onPersonCardClick(p);
+}
+
+function openBatchMerge() {
+  if (!selectedPersonList.value.length || personBusy.value) return;
+  startMerge(selectedPersonList.value);
+}
+
+function openPersonDelete() {
+  if (!selectedPersonList.value.length || personBusy.value) return;
+  personDeleteTargets.value = selectedPersonList.value.map((p) => ({
+    id: p.id,
+    name: displayName(p),
+    photo_count: p.photo_count,
+  }));
+}
+
+/** 逐位删除人物记录（仅 persons.db 登记 + 关联清理，照片保留） */
+async function deletePersonRecords(ids: string[]): Promise<{ ok: number; failed: string[] }> {
+  let ok = 0;
+  const failed: string[] = [];
+  for (const pid of ids) {
+    try {
+      await invoke("delete_person", { pid });
+      ok++;
+    } catch (e) {
+      failed.push(`${pid}（${String(e)}）`);
+    }
+  }
+  return { ok, failed };
+}
+
+/**
+ * 回收站模式：收集所选人物名下照片（去重）→ 移入回收站 → 删人物记录
+ *
+ * 部分照片入回收站失败时保留对应人物（避免「人物没了但照片还在」），
+ * 便于用户重试；空人物可能已被回收站级联清理，此时按已删除处理。
+ */
+async function trashPersonPhotosAndRecords(targets: PersonDeleteTarget[]): Promise<string> {
+  const lists = await Promise.all(
+    targets.map(async (t) => {
+      try {
+        return await invoke<string[]>("list_person_photos", { pid: t.id });
+      } catch (e) {
+        throw new Error(`读取「${t.name}」的照片失败：${String(e)}`);
+      }
+    }),
+  );
+  const pathSet = new Set<string>();
+  for (const paths of lists) for (const p of paths) pathSet.add(p);
+  const paths = [...pathSet];
+
+  let deleted = 0;
+  let failedPaths: string[] = [];
+  if (paths.length) {
+    const out = await invoke<PhotoDeleteOutcomeLite>("delete_photos_to_trash", { paths });
+    deleted = out.deleted;
+    failedPaths = out.failed_paths ?? [];
+  }
+
+  // 2) 仅删除「名下照片全部成功 / 本来没有照片」的人物记录
+  const failedSet = new Set(failedPaths);
+  const safeIds: string[] = [];
+  let kept = 0;
+  targets.forEach((t, i) => {
+    if (lists[i].some((p) => failedSet.has(p))) kept++;
+    else safeIds.push(t.id);
+  });
+  let removed = 0;
+  const recordFailed: string[] = [];
+  for (const pid of safeIds) {
+    try {
+      await invoke("delete_person", { pid });
+      removed++;
+    } catch (e) {
+      const msg = String(e);
+      if (msg.includes("人物不存在")) removed++;
+      else recordFailed.push(`${pid}（${msg}）`);
+    }
+  }
+
+  const parts: string[] = [];
+  if (paths.length) {
+    parts.push(
+      failedPaths.length
+        ? `已将 ${deleted} / ${paths.length} 张照片移入回收站（${failedPaths.length} 张失败）`
+        : `已将 ${paths.length} 张照片移入回收站`,
+    );
+  } else {
+    parts.push("所选人物名下没有照片");
+  }
+  if (removed) parts.push(`删除 ${removed} 位人物记录`);
+  if (kept) parts.push(`${kept} 位因照片未能移入回收站而保留`);
+  if (recordFailed.length) parts.push(`${recordFailed.length} 位记录删除失败：${recordFailed[0]}`);
+  return parts.join("，");
+}
+
+async function handlePersonDelete(mode: PersonDeleteMode) {
+  const targets = personDeleteTargets.value;
+  if (!targets?.length || personBusy.value) return;
+  personBusy.value = true;
+  try {
+    if (mode === "records") {
+      const r = await deletePersonRecords(targets.map((t) => t.id));
+      flash(
+        r.failed.length
+          ? `已删除 ${r.ok} 位人物，${r.failed.length} 位失败：${r.failed[0]}`
+          : `已删除 ${r.ok} 位人物的记录（照片文件与识别数据保留）`,
+      );
+    } else {
+      flash(await trashPersonPhotosAndRecords(targets));
+    }
+    personDeleteTargets.value = null;
+    overview.invalidate();
+    await load();
+    // 全部处理完 → 自动退出多选；有失败项则保留其选择状态便于重试
+    if (!selectedPersons.value.size) exitPersonSelectMode();
+  } catch (e) {
+    flash(`删除失败：${String(e)}`);
+  } finally {
+    personBusy.value = false;
+  }
+}
+
 /* ---- FEAT-095（R4 / R8）：归档 / 隐藏 ---- */
 
 /** 从当前列表移除已处理照片（列表已在内存，直接过滤即可，无需重拉） */
@@ -714,6 +950,7 @@ async function setAvatar(p: PersonInfo, photoPath: string) {
 const ctxMenu = ref<{ x: number; y: number; person: PersonInfo } | null>(null);
 
 function onAvatarContextMenu(e: MouseEvent, p: PersonInfo) {
+  if (personSelectMode.value) return;
   ctxMenu.value = { x: e.clientX, y: e.clientY, person: p };
 }
 
@@ -738,7 +975,7 @@ const ctxItems = computed<ContextMenuEntry[]>(() => {
     {
       label: "合并到其他人物…",
       icon: "🔗",
-      onClick: () => (mergingSource.value = p),
+      onClick: () => startMerge([p]),
     },
   ];
 });
@@ -826,15 +1063,54 @@ const vFocus: Directive<HTMLElement> = {
     <template v-if="!viewingPerson">
     <div class="pg-toolbar">
       <span class="pg-summary" v-if="!loading && !loadError">共 {{ persons.length }} 位人物（按照片数排序）</span>
-      <button
-        class="mini-btn danger pg-rebuild-btn"
-        :disabled="rebuilding"
-        @click="rebuildConfirm = true"
-        title="更换人脸识别模型后使用：备份并清空人物库与头像缓存，再对相册重新扫描以重建人物"
-      >
-        {{ rebuilding ? "重建中…" : "重建人物库" }}
-      </button>
-      <button class="btn pg-refresh-btn" @click="load">刷新</button>
+      <span class="pg-spacer"></span>
+      <template v-if="personSelectMode">
+        <SelectAllCheckbox
+          :selected-count="selectedPersons.size"
+          :total-count="persons.length"
+          unit="位"
+          @toggle="selectAllPersons"
+        />
+        <button
+          class="mini-btn"
+          :disabled="!selectedPersons.size || personBusy || mergingBusy"
+          :title="selectedPersons.size ? `把选中的 ${selectedPersons.size} 位人物合并到另一个人物` : '请先勾选人物'"
+          @click="openBatchMerge"
+        >
+          ⇄ 合并到其他人物（{{ selectedPersons.size }}）
+        </button>
+        <button
+          class="mini-btn danger"
+          :disabled="!selectedPersons.size || personBusy || mergingBusy"
+          :title="selectedPersons.size ? `删除选中的 ${selectedPersons.size} 位人物` : '请先勾选人物'"
+          @click="openPersonDelete"
+        >
+          🗑 删除人物（{{ selectedPersons.size }}）
+        </button>
+        <button class="mini-btn" :disabled="personBusy" @click="exitPersonSelectMode">退出</button>
+      </template>
+      <template v-else>
+        <button
+          class="mini-btn danger pg-rebuild-btn"
+          :disabled="rebuilding || !persons.length || loading"
+          @click="rebuildConfirm = true"
+          title="更换人脸识别模型后使用：备份并清空人物库与头像缓存，再对相册重新扫描以重建人物"
+        >
+          {{ rebuilding ? "重建中…" : "重建人物库" }}
+        </button>
+        <button
+          class="mini-btn"
+          :disabled="!persons.length || loading"
+          title="勾选多个人物后批量合并到其他人物或删除"
+          @click="enterPersonSelectMode"
+        >
+          ☑ 多选
+        </button>
+        <button class="btn pg-refresh-btn" @click="load">刷新</button>
+      </template>
+    </div>
+    <div v-if="personSelectMode" class="viewer-pick-hint">
+      多选模式：点击人物卡片勾选（可全选），再选择「合并到其他人物」或「删除人物」。
     </div>
     <div v-if="actionMsg" class="pg-action-msg">{{ actionMsg }}</div>
 
@@ -860,16 +1136,29 @@ const vFocus: Directive<HTMLElement> = {
         v-for="p in persons"
         :key="p.id"
         class="person-card"
+        :class="{ 'is-selected': personSelectMode && selectedPersons.has(p.id) }"
         :title="`${displayName(p)}（${p.id}）· ${p.photo_count} 张照片`"
       >
         <div
           class="pc-cover"
-          @click.stop="openPhotos(p)"
+          role="button"
+          tabindex="0"
+          :aria-pressed="personSelectMode ? selectedPersons.has(p.id) : undefined"
+          @click.stop="onPersonCardClick(p)"
+          @keydown="onPersonCardKeydown($event, p)"
           @contextmenu.prevent="onAvatarContextMenu($event, p)"
-          title="点击查看该人物的照片；右键可更换头像"
+          :title="personSelectMode ? '点击勾选 / 取消勾选该人物' : '点击查看该人物的照片；右键可更换头像'"
         >
           <img v-if="coverMap[p.id]" :src="coverMap[p.id]" class="pc-img" loading="lazy" alt="" />
           <span v-else class="pc-ph">{{ displayName(p).slice(0, 1) }}</span>
+          <!-- 人物多选：勾选角标（与照片多选同一套视觉） -->
+          <span
+            v-if="personSelectMode"
+            class="cell-check pc-check"
+            :class="{ on: selectedPersons.has(p.id) }"
+          >
+            {{ selectedPersons.has(p.id) ? "✓" : "" }}
+          </span>
 
           <!-- 文字嵌入：底部渐变上压姓名 + 张数 -->
           <div class="pc-cap">
@@ -899,13 +1188,13 @@ const vFocus: Directive<HTMLElement> = {
             </template>
           </div>
 
-          <!-- hover 才浮出的工具：不抢封面的视觉 -->
-          <div v-if="editingId !== p.id" class="pc-tools" @click.stop>
+          <!-- hover 才浮出的工具：不抢封面的视觉（多选模式下隐藏，避免误触） -->
+          <div v-if="editingId !== p.id && !personSelectMode" class="pc-tools" @click.stop>
             <button class="mini-btn" title="重命名" @click="startRename(p)">✎</button>
             <button
               class="mini-btn"
               title="合并到其他人物"
-              @click="mergingSource = p"
+              @click="startMerge([p])"
             >
               ⇄
             </button>
@@ -1052,15 +1341,18 @@ const vFocus: Directive<HTMLElement> = {
       />
     </template>
 
-    <!-- 合并：选择目标人物弹窗 -->
+    <!-- 合并：选择目标人物弹窗（单人 / 多选批量共用） -->
     <Teleport to="body">
-      <div v-if="mergingSource && !pendingTarget" class="merge-mask" @click.self="mergingSource = null">
+      <div v-if="mergingSources.length && !pendingTarget" class="merge-mask" @click.self="cancelMerge">
         <div class="merge-dialog glass-card" :style="surfaceStyle">
-          <h4>将 {{ displayName(mergingSource) }}（{{ mergingSource.face_count }} 张脸）合并到…</h4>
+          <h4>将 {{ mergeSourceSummary }} 合并到…</h4>
           <p class="merge-tip">选择保留的目标人物；被并者的人脸与计数将全部转移。</p>
+          <p v-if="mergingSources.length > 1" class="merge-src-names" :title="mergeSourceNames">
+            待合并：{{ mergeSourceNames }}
+          </p>
           <div class="merge-list">
             <button
-              v-for="c in mergeCandidates()"
+              v-for="c in mergeCandidates"
               :key="c.id"
               class="merge-item"
               @click="pendingTarget = c"
@@ -1071,9 +1363,10 @@ const vFocus: Directive<HTMLElement> = {
               <span class="mono merge-id">{{ c.id }}</span>
               <span class="merge-count">{{ c.face_count }} 张脸</span>
             </button>
+            <p v-if="!mergeCandidates.length" class="merge-empty">没有其他人物可作为合并目标。</p>
           </div>
           <div class="merge-actions">
-            <button class="btn" @click="mergingSource = null">取消</button>
+            <button class="btn" :disabled="mergingBusy" @click="cancelMerge">取消</button>
           </div>
         </div>
       </div>
@@ -1081,11 +1374,13 @@ const vFocus: Directive<HTMLElement> = {
 
     <!-- 合并二次确认 -->
     <ConfirmDialog
-      :visible="!!pendingTarget && !!mergingSource"
+      :visible="!!pendingTarget && mergingSources.length > 0"
       title="合并人物"
       :message="
-        pendingTarget && mergingSource
-          ? `确定将 ${displayName(mergingSource)}（${mergingSource.face_count} 张脸）并入 ${displayName(pendingTarget)}（${pendingTarget.face_count} 张脸）吗？合并后不可自动拆分。`
+        pendingTarget && mergingSources.length
+          ? mergingSources.length === 1
+            ? `确定将 ${displayName(mergingSources[0])}（${mergingSources[0].face_count} 张脸）并入 ${displayName(pendingTarget)}（${pendingTarget.face_count} 张脸）吗？合并后不可自动拆分。`
+            : `确定将 ${mergingSources.length} 位人物（${mergeSourceNames}，共 ${mergingSources.reduce((n, s) => n + s.face_count, 0)} 张脸）并入 ${displayName(pendingTarget)}（${pendingTarget.face_count} 张脸）吗？合并后不可自动拆分。`
           : ''
       "
       confirm-text="确认合并"
@@ -1106,6 +1401,14 @@ const vFocus: Directive<HTMLElement> = {
       @pick="pickMode"
       @reassign="pickReassign"
       @cancel="modeDialogPaths = null"
+    />
+
+    <!-- 人物列表多选：删除人物（仅记录删除 / 照片移入回收站） -->
+    <PersonDeleteDialog
+      :persons="personDeleteTargets"
+      :busy="personBusy"
+      @pick="handlePersonDelete"
+      @cancel="personDeleteTargets = null"
     />
 
     <!-- FEAT-095（R8）：缩略图右键菜单（复用 PhotoActionMenu，人物画廊追加「设为头像」） -->
@@ -1143,16 +1446,17 @@ const vFocus: Directive<HTMLElement> = {
 .pg-toolbar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-bottom: 12px;
 }
 .pg-summary {
   opacity: 0.75;
   font-size: 13px;
 }
-.pg-refresh-btn { margin-left: auto; padding: 4px 12px; font-size: 13px; }
-/* 重建人物库入口：次要危险操作，紧贴刷新按钮左侧 */
-.pg-rebuild-btn { margin-left: auto; margin-right: 8px; padding: 4px 10px; font-size: 12px; }
-.pg-rebuild-btn + .pg-refresh-btn { margin-left: 0; }
+.pg-refresh-btn { padding: 4px 12px; font-size: 13px; }
+/* 重建人物库入口：次要危险操作 */
+.pg-rebuild-btn { padding: 4px 10px; font-size: 12px; }
 
 .pg-action-msg {
   background: var(--color-primary-soft, #eef5ff);
@@ -1223,6 +1527,20 @@ body.theme-dark .pg-action-msg {
 .pc-cover:hover {
   transform: translateY(-2px);
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
+}
+.pc-cover:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+/* 人物多选：选中描边 + 勾选角标（与照片多选同一视觉） */
+.person-card.is-selected .pc-cover {
+  outline: 3px solid rgba(76, 141, 255, 0.85);
+  outline-offset: -3px;
+}
+.pc-check {
+  left: 6px;
+  top: 6px;
+  z-index: 2;
 }
 .pc-img {
   width: 100%;
@@ -1447,6 +1765,21 @@ body.theme-dark .pg-action-msg {
 .merge-id { font-size: 11px; color: var(--color-link); }
 .merge-count { margin-left: auto; font-size: 12px; opacity: 0.7; }
 .merge-actions { margin-top: 14px; display: flex; justify-content: flex-end; }
+.merge-src-names {
+  font-size: 12px;
+  opacity: 0.72;
+  margin: -6px 0 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.merge-empty {
+  margin: 0;
+  padding: 14px 0;
+  text-align: center;
+  font-size: 12px;
+  opacity: 0.65;
+}
 
 /* 人物头像：可点击进入照片查看 */
 .person-avatar-wrap { cursor: pointer; }
