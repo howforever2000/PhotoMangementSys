@@ -15,10 +15,13 @@
  * 三者只换「提交哪个作业、带什么参数」，导入/进度回填/前后对比/导出配册完全共用。
  *
  * ## 固定工作区（FEAT-180）
- * 页面不再整页滚动：顶栏/面包屑之后，三栏吃满剩余高度。
+ * 页面不再整页滚动：顶栏/工具条之后，两栏吃满剩余高度。
  *   - 中栏 = 对比大图（占满剩余高度）+ 底部 LR 式胶片条；要一次看完就切「网格」；
- *   - 左右栏可折叠成 40px 竖排标签，折叠后中栏吃掉整窗宽度；
- *   - 右栏卡片自己滚，最后一张卡不会再被视口裁掉。
+ *   - 右栏可折叠成一条竖排窄轨，折叠后中栏吃掉整窗宽度；
+ *   - 右栏面板自己滚，最后一段不会再被视口裁掉。
+ * 排版口径参考经典修图软件（Lightroom / Capture One）：一条工具栏、一块
+ * 右侧面板（段与段之间只用发丝线分隔，不是四张浮起来的卡片）、一条横贯整宽的
+ * 底部导出条。
  * 为什么不再让对比框锁 16:9/420px：竖构图照片在 420px 高的框里只剩三百多像素宽，
  * 用户看不清修图细节（FEAT-180 的直接动因）。
  *
@@ -51,7 +54,7 @@ import WorkbenchSteps from "../components/workshop/ai/WorkbenchSteps.vue";
 import WorkbenchTune from "../components/workshop/ai/WorkbenchTune.vue";
 import WorkbenchFilmstrip from "../components/workshop/ai/WorkbenchFilmstrip.vue";
 import WorkbenchGrid from "../components/workshop/ai/WorkbenchGrid.vue";
-import RailCollapseButton from "../components/ui/RailCollapseButton.vue";
+import RailChevron from "../components/ui/RailChevron.vue";
 import RailStub from "../components/ui/RailStub.vue";
 import { pickPhotos, pickDirectory } from "../composables/useOpenDialog";
 import { opById } from "../utils/toolCatalog";
@@ -1151,8 +1154,12 @@ const layoutCols = computed(
 );
 
 /**
- * 专注模式快捷键：`F` 单独按下（不抢 Tab —— 浏览器里 Tab 是键盘导航主干，
+ * 右栏折叠快捷键：`F` 单独按下（不抢 Tab —— 浏览器里 Tab 是键盘导航主干，
  * 劫持它等于把只用键盘的用户关在门外；LR 用 Tab 是因为它是桌面原生应用）。
+ *
+ * 为什么是「切右栏」而不是原来的「专注模式」：本页已经撤掉左栏，
+ * 「两侧一起收起」和「收起右栏」是同一个动作 —— 面板头那颗 chevron 与这个键
+ * 指向的是同一件事，全页因此只有**一个**折叠开关（两处同义的按钮会被读成两件事）。
  *
  * 排除条件缺一不可：在输入框里打字、弹窗开着、带修饰键 —— 否则
  * 「在提示词里敲一个 f」就会把侧栏全收起来。
@@ -1165,7 +1172,7 @@ function onGlobalKey(e: KeyboardEvent): void {
   if (tag === "input" || tag === "textarea" || tag === "select" || el?.isContentEditable) return;
   if (document.querySelector('[aria-modal="true"]')) return;
   e.preventDefault();
-  wb.toggleFocusMode();
+  wb.toggleRail("right");
 }
 
 onMounted(() => window.addEventListener("keydown", onGlobalKey));
@@ -1234,111 +1241,82 @@ const previewNote = computed(() => {
       :meta="`${wb.total} 张 · 已完成 ${wb.doneCount} · 进行中 ${wb.runningCount}`"
     />
 
-    <div class="wb-crumb">
-      <button class="wb-back" type="button" @click="router.push('/workshop')">← 创意工坊</button>
-      <span class="wb-sep">/</span>
-      <span class="wb-cur">工作台</span>
-      <span class="crumb-hint">固定工作区 · 胶片条横向滑动 · 网格一次看完</span>
-      <!--
-        专注模式（LR 的 Tab 隐藏面板）：两侧栏一起收起，画布吃满整宽。
-        放面包屑右侧而不是中栏选区条里 —— 那是「这次选了几张」那一行，
-        混进一个改变整个工作区形状的开关会让读者以为它只作用于本次选区。
-        Web 里 Tab 是键盘导航主干，劫持它等于把键盘用户关在门外，所以用 F。
-      -->
-      <button
-        class="focus-toggle"
-        type="button"
-        :aria-pressed="wb.focusMode"
-        :title="
-          wb.focusMode ? '退出专注：恢复两侧栏（F）' : '专注：收起两侧栏，画布吃满整宽（F）'
-        "
-        @click="wb.toggleFocusMode"
-      >
-        <svg viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M2.6 6V2.6H6M10 2.6h3.4V6M13.4 10v3.4H10M6 13.4H2.6V10" />
-        </svg>
-        {{ wb.focusMode ? "退出专注" : "专注" }}
-        <kbd>F</kbd>
+    <!--
+      顶部命令条（参考经典修图软件的「工具栏」层：左边流程读数，右边视图与选片操作）。
+      这一层做了三处减法：
+        ① 面包屑里那句「固定工作区 · 胶片条横向滑动 · 网格一次看完」删掉 ——
+           那是写给开发看的自述，不是给用户的操作指引；经典软件的工具栏不挂这种句子。
+        ② 「专注」按钮删掉 —— 收起右栏这件事已经由右栏面板头那颗 chevron 承担，
+           一屏两个折叠按钮会被读成两件事（一个「关面板」、一个「换布局」）。
+           快捷键 F 留着，改为直接开关右栏（本页已无左栏，两者本就是同一件事）。
+        ③ 顶部那份重复的「出片」按钮删掉 —— 与底部出片条是同一个动作
+           （同一个 applyBatch），经典软件也只有页面右下角一个导出按钮。
+      面包屑的「← 创意工坊 / 工作台」压成一颗返回键：页头已经有「工作台」标题，
+      再写一遍是重复；面包屑真正有用的只有「往回走」这个动作。
+    -->
+    <div class="wb-bar">
+      <button class="wb-back" type="button" title="返回创意工坊" @click="router.push('/workshop')">
+        ← 创意工坊
       </button>
+      <span class="wb-bar-div" aria-hidden="true"></span>
+      <nav class="wb-steps" aria-label="出片流程">
+        <template v-for="(st, i) in wbSteps" :key="st.key">
+          <span v-if="i" class="stp-link" aria-hidden="true"></span>
+          <button
+            class="stp"
+            :class="st.state"
+            type="button"
+            :title="
+              st.state === 'done'
+                ? `${st.label}：${st.detail}（点击查看）`
+                : `${st.label}：${st.detail}（点击前往）`
+            "
+            @click="goToStep(st.key)"
+          >
+            <b>{{ st.state === "done" ? "✓" : i + 1 }}</b>
+            <span class="stp-l">{{ st.label }}</span>
+            <span class="stp-d">{{ st.detail }}</span>
+          </button>
+        </template>
+      </nav>
+      <div class="wb-bar-acts">
+        <div v-if="wb.total" class="seg2" role="group" aria-label="中栏视图">
+          <button
+            type="button"
+            :class="{ on: wb.viewMode === 'loupe' }"
+            title="单张对比"
+            @click="wb.setViewMode('loupe')"
+          >
+            单张
+          </button>
+          <button
+            type="button"
+            :class="{ on: wb.viewMode === 'grid' }"
+            title="网格选片（双击回单张）"
+            @click="wb.setViewMode('grid')"
+          >
+            网格
+          </button>
+        </div>
+        <button v-if="wb.total" class="main-act" type="button" @click="toggleAll">
+          {{ wb.selectedCount === wb.total ? "取消全选" : "全选" }}
+        </button>
+        <button
+          v-if="wb.selectedCount"
+          class="main-act danger"
+          type="button"
+          title="只移出工作集，原图不动"
+          @click="removeSelected"
+        >
+          删除所选
+        </button>
+        <span v-if="wb.selectedCount" class="sel-n">{{ wb.selectedCount }} 张已选</span>
+      </div>
     </div>
 
     <div class="wb-layout" :style="{ gridTemplateColumns: layoutCols }">
       <!-- ============ 中栏：步骤条 / 对比 / 网格 + 胶片条 + 出片条 ============ -->
       <section class="wb-main">
-        <!--
-          顶部步骤条：四步状态摘要（选组合→调参数→看效果→出片）+ 中栏操作。
-          状态由 store 派生（见 script wbSteps），点击跳对应卡 / 单张 / 出片条；
-          中栏自身的选区与视图切换留在同一行右端，不另占一行。
-        -->
-        <div class="wb-stepper">
-          <template v-for="(st, i) in wbSteps" :key="st.key">
-            <span v-if="i" class="stp-link" aria-hidden="true"></span>
-            <button
-              class="stp"
-              :class="st.state"
-              type="button"
-              :title="
-                st.state === 'done'
-                  ? `${st.label}：${st.detail}（点击查看）`
-                  : `${st.label}：${st.detail}（点击前往）`
-              "
-              @click="goToStep(st.key)"
-            >
-              <b>{{ st.state === "done" ? "✓" : i + 1 }}</b>
-              <span class="stp-l">{{ st.label }}</span>
-              <span class="stp-d">{{ st.detail }}</span>
-            </button>
-          </template>
-
-          <div class="main-actions">
-            <div v-if="wb.total" class="seg2" role="group" aria-label="中栏视图">
-              <button
-                type="button"
-                :class="{ on: wb.viewMode === 'loupe' }"
-                title="单张对比"
-                @click="wb.setViewMode('loupe')"
-              >
-                单张
-              </button>
-              <button
-                type="button"
-                :class="{ on: wb.viewMode === 'grid' }"
-                title="网格选片（双击回单张）"
-                @click="wb.setViewMode('grid')"
-              >
-                网格
-              </button>
-            </div>
-            <button v-if="wb.total" class="main-act" type="button" @click="toggleAll">
-              {{ wb.selectedCount === wb.total ? "取消全选" : "全选" }}
-            </button>
-            <button
-              v-if="wb.selectedCount"
-              class="main-act danger"
-              type="button"
-              title="只移出工作集，原图不动"
-              @click="removeSelected"
-            >
-              删除所选
-            </button>
-            <span v-if="wb.selectedCount" class="sel-n">{{ wb.selectedCount }} 张已选</span>
-            <!--
-              主 CTA 只在「有勾选」时出现在中栏（勾选 = 用户明确表态要处理哪几张）。
-              没勾选时底部出片条承担这个动作 —— 两处说的是同一件事，用同一个词。
-            -->
-            <button
-              v-if="wb.selectedCount"
-              class="apply-sel"
-              type="button"
-              :disabled="busy"
-              :title="estimateText"
-              @click="applyBatch"
-            >
-              出片
-            </button>
-          </div>
-        </div>
-
         <!-- 自选样片提示条：张数不限 -->
         <div v-if="wb.samplePhase === 'picking'" class="pick-banner">
           <span>正在选样片：点缩略图勾选，<b>张数不限</b>（已选 {{ wb.samplePaths.length }} 张）</span>
@@ -1506,63 +1484,38 @@ const previewNote = computed(() => {
             />
           </div>
 
-          <!--
-            底部出片条（BUG-2026-1122-008 的接棒者）：主 CTA 与费用预估钉在页面底部，
-            不随右栏滚动；输出设置也从原左栏「输出」区并入这里 —— 出片前必须同屏
-            看到「写到哪、处理哪几张、大概花多少钱」。格式/尺寸是后端固定口径，
-            只作展示不作选择（适配现有接口，不虚构后端没有的设置项）。
-          -->
-          <div ref="exportBar" class="wb-exportbar">
-            <button
-              class="dir-btn"
-              type="button"
-              :title="wb.outputDir || '选择输出目录'"
-              @click="pickOutputDir"
-            >
-              📁 {{ wb.outputDir || "选择输出目录" }}
-            </button>
-            <label class="row-check" title="产物目录会建为相册「创意工坊」并自动扫入">
-              <input v-model="wb.autoImport" type="checkbox" />
-              自动入相册
-            </label>
-            <span
-              class="xb-spec"
-              :title="`格式 JPG · 品质高；尺寸${chainPlan(wb.chain).steps.some((s) => s.op === 'local_upscale') ? '按倍数放大' : '保持原图'}`"
-            >
-              JPG{{ chainPlan(wb.chain).steps.some((s) => s.op === "local_upscale") ? " · 放大" : " · 原尺寸" }}
-            </span>
-            <span class="xb-plan" :title="`当前方案：${currentPlanLabel}`">{{ currentPlanLabel }}</span>
-            <span class="xb-cost" :title="estimateText">{{ estimateText }}</span>
-            <span class="xb-cta">
-              <button v-if="busy" class="cancel-inline" type="button" @click="onCancel">取消</button>
-              <button
-                class="apply-inline"
-                type="button"
-                :disabled="busy || !wb.total"
-                :title="estimateText"
-                @click="applyBatch"
-              >
-                {{ busy ? "处理中…" : `▶ 出片 · ${targetWord} ${targetCount} 张` }}
-              </button>
-            </span>
-          </div>
         </template>
       </section>
 
-      <!-- ============ 右栏：五段式（可折叠） ============ -->
-      <aside class="wb-right" :class="{ collapsed: wb.rightHidden }">
+      <!-- ============ 右栏：出片方案面板（整块面板 + 分段） ============ -->
+      <aside class="wb-right wb-card" :class="{ collapsed: wb.rightHidden }">
         <template v-if="!wb.rightHidden">
+          <!--
+            面板头：标题 + **全页唯一**的折叠开关。
+            经典修图软件把收起开关放在面板自己头上（Lightroom 每个面板右上角一颗
+            chevron），所以它天然只作用于「这一栏」；顶栏再挂一个「专注」就会被读成
+            另一个动作（一个像「关面板」、一个像「换布局」）。两处同义 → 只留这一颗，
+            F 键是它的快捷键。
+          -->
           <div class="rail-head">
             <span class="rail-head-t">出片方案</span>
-            <RailCollapseButton side="right" @collapse="wb.toggleRail('right')" />
+            <button
+              class="rail-toggle"
+              type="button"
+              title="收起右栏，画布吃满整宽（F）"
+              aria-label="收起右栏"
+              @click="wb.toggleRail('right')"
+            >
+              <RailChevron dir="right" />
+            </button>
           </div>
 
           <div class="rail-scroll">
             <!-- 1 推荐组合：三条路线 + 该路线的「起点选择」（配方 / 风格意图 / 起步链） -->
-            <section ref="stepCard1" class="wb-card">
-              <div class="card-h">
+            <section ref="stepCard1" class="wb-sec">
+              <div class="sec-h">
                 <span class="num">1</span><h3>推荐组合</h3>
-                <span class="card-extra">{{ currentPlanLabel }}</span>
+                <span class="sec-meta">{{ currentPlanLabel }}</span>
               </div>
               <div class="seg3">
                 <button
@@ -1665,11 +1618,11 @@ const previewNote = computed(() => {
             </section>
 
             <!-- 2 调整参数：路线定了之后的细调（配方=单步微调；组合=步骤链；AI=强度+高级选项） -->
-            <section ref="stepCard2" class="wb-card">
-              <div class="card-h">
+            <section ref="stepCard2" class="wb-sec">
+              <div class="sec-h">
                 <span class="num">2</span>
                 <h3>调整参数</h3>
-                <span class="card-extra">
+                <span class="sec-meta">
                   {{
                     wb.engine === "chain"
                       ? `${wb.chain.filter((s) => s.enabled).length} 步 · ${chainHasCloud(wb.chain) ? "含云端步" : "全本机免费"}`
@@ -1794,10 +1747,10 @@ const previewNote = computed(() => {
             </section>
 
             <!-- 3 样片 -->
-            <section v-if="wb.engine !== 'ai'" class="wb-card">
-              <div class="card-h">
+            <section v-if="wb.engine !== 'ai'" class="wb-sec">
+              <div class="sec-h">
                 <span class="num">3</span><h3>样片</h3>
-                <span class="card-extra">
+                <span class="sec-meta">
                   {{
                     wb.samplePhase === "idle"
                       ? "自动 5 张"
@@ -1862,8 +1815,8 @@ const previewNote = computed(() => {
             </section>
 
             <!-- 4 质检 -->
-            <section class="wb-card qc" :class="qcClass">
-              <div class="card-h">
+            <section class="wb-sec qc" :class="qcClass">
+              <div class="sec-h">
                 <span class="num">4</span><h3>出片质检</h3>
                 <span class="qc-badge" :class="qcClass">{{ qcText }}</span>
               </div>
@@ -1899,6 +1852,48 @@ const previewNote = computed(() => {
         />
       </aside>
     </div>
+
+    <!--
+      底部出片条：横贯整宽（不再只占中栏那半边）。
+      经典修图软件的导出条也是整窗一条，右栏与画布同宽收口 ——
+      否则右栏会「比画布矮一截」，整屏看着像拼歪了。
+      出片前必须同屏看到「写到哪、处理哪几张、大概花多少钱」；格式/尺寸是后端
+      固定口径，只作展示不作选择（适配现有接口，不虚构后端没有的设置项）。
+    -->
+    <div v-if="wb.total" ref="exportBar" class="wb-exportbar">
+      <button
+        class="dir-btn"
+        type="button"
+        :title="wb.outputDir || '选择输出目录'"
+        @click="pickOutputDir"
+      >
+        📁 {{ wb.outputDir || "选择输出目录" }}
+      </button>
+      <label class="row-check" title="产物目录会建为相册「创意工坊」并自动扫入">
+        <input v-model="wb.autoImport" type="checkbox" />
+        自动入相册
+      </label>
+      <span
+        class="xb-spec"
+        :title="`格式 JPG · 品质高；尺寸${chainPlan(wb.chain).steps.some((s) => s.op === 'local_upscale') ? '按倍数放大' : '保持原图'}`"
+      >
+        JPG{{ chainPlan(wb.chain).steps.some((s) => s.op === "local_upscale") ? " · 放大" : " · 原尺寸" }}
+      </span>
+      <span class="xb-plan" :title="`当前方案：${currentPlanLabel}`">{{ currentPlanLabel }}</span>
+      <span class="xb-cost" :title="estimateText">{{ estimateText }}</span>
+      <span class="xb-cta">
+        <button v-if="busy" class="cancel-inline" type="button" @click="onCancel">取消</button>
+        <button
+          class="apply-inline"
+          type="button"
+          :disabled="busy || !wb.total"
+          :title="estimateText"
+          @click="applyBatch"
+        >
+          {{ busy ? "处理中…" : `▶ 出片 · ${targetWord} ${targetCount} 张` }}
+        </button>
+      </span>
+    </div>
   </div>
 </template>
 
@@ -1920,53 +1915,27 @@ const previewNote = computed(() => {
   overflow: hidden;
 }
 
-.wb-crumb {
+/* ==========================================================================
+   顶部命令条（.wb-bar）—— 参考经典修图软件的「工具栏」层
+   一条工具栏吃两件事：左边是「流程读到哪了」，右边是「视图与选片怎么操作」。
+   工具栏是页面结构，不该再挂句子：原来那句「固定工作区 · 胶片条横向滑动 · …」
+   是写给开发看的自述，删掉后这一行才读得出「结构」而不是「说明」。
+   ========================================================================== */
+.wb-bar {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 10px var(--gutter) 0;
-  font-size: var(--fs-meta);
-  color: var(--fg-2);
+  gap: 10px;
+  padding: 8px var(--gutter);
+  border-bottom: 1px solid var(--c-rule);
 }
 .wb-back {
-  border: none;
-  background: none;
-  padding: 2px 4px;
-  font-size: var(--fs-meta);
-  color: var(--fg-2);
-  cursor: pointer;
-  border-radius: 5px;
-}
-.wb-back:hover {
-  color: var(--fg);
-}
-.wb-sep {
-  opacity: 0.5;
-}
-.wb-cur {
-  color: var(--fg);
-}
-.crumb-hint {
-  margin-left: auto;
-  font-size: 10.5px;
-  color: var(--fg-3, var(--fg-2));
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* 专注模式开关：面包屑右侧的小按钮。
-   有状态（aria-pressed）所以要能自己说出「现在是开着的」——
-   一次性动作和开关在同一排里，只有开关需要「按下」的外观。 */
-.focus-toggle {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 24px;
-  padding: 0 9px;
-  border: 1px solid var(--c-rule);
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid transparent;
   border-radius: var(--r-ui);
   background: none;
   color: var(--fg-2);
@@ -1975,62 +1944,39 @@ const previewNote = computed(() => {
   cursor: pointer;
   transition:
     color var(--dur-2) var(--ease-out),
-    border-color var(--dur-2) var(--ease-out),
     background var(--dur-2) var(--ease-out);
 }
-.focus-toggle:hover {
+.wb-back:hover {
   color: var(--fg);
-  border-color: color-mix(in srgb, var(--c-accent) 45%, transparent);
+  background: var(--hover);
 }
-.focus-toggle:focus-visible {
-  outline: none;
-  border-color: color-mix(in srgb, var(--c-accent) 60%, transparent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--c-accent) 28%, transparent);
-}
-.focus-toggle[aria-pressed="true"] {
-  color: var(--c-accent);
-  border-color: color-mix(in srgb, var(--c-accent) 55%, transparent);
-  background: color-mix(in srgb, var(--c-accent) 12%, transparent);
-}
-.focus-toggle svg {
-  width: 12px;
-  height: 12px;
+/* 竖线：把「往回走」和「流程读数」分开，一眼看出这两件事不同类 */
+.wb-bar-div {
   flex: none;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+  width: 1px;
+  height: 16px;
+  background: var(--c-rule);
 }
-/* 快捷键提示：常驻而不是只在悬停时出现 —— 提示自己就是这个功能的发现入口 */
-.focus-toggle kbd {
-  flex: none;
-  min-width: 13px;
-  padding: 0 3px;
-  border-radius: 3px;
-  background: var(--hover, rgba(120, 120, 130, 0.14));
-  color: var(--fg-3, var(--fg-2));
-  font: inherit;
-  font-size: 9.5px;
-  line-height: 1.5;
-  text-align: center;
-}
-.focus-toggle[aria-pressed="true"] kbd {
-  background: color-mix(in srgb, var(--c-accent) 22%, transparent);
-  color: var(--c-accent);
+/* 右端那组操作：视图切换 + 选片。贴右边缘，和左边的流程读数各占一端。 */
+.wb-bar-acts {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .wb-layout {
   flex: 1;
   min-height: 0;
   display: grid;
-  gap: 18px;
+  gap: 14px;
   padding: 12px var(--gutter) 0;
   align-items: stretch;
   transition: grid-template-columns var(--dur-2, 0.2s) var(--ease-out, ease);
 }
 
-/* ---------- 侧栏通用（折叠 = 一条窄轨，整条可点展开） ---------- */
+/* ---------- 右栏：一整块面板（折叠 = 一条窄轨，整条可点展开） ---------- */
 .wb-right {
   min-width: 0;
   min-height: 0;
@@ -2047,16 +1993,17 @@ const previewNote = computed(() => {
   padding-top: 0;
 }
 
-/* ---------- 顶部步骤条（本轮改版） ----------
-   四步状态摘要：完成 ✓ 金色、进行中实心金圆、待办灰。点击跳对应卡/视图/出片条。
-   不是向导 —— 页面仍是自由工作区，这只是「流程在哪一段」的仪表读数。 */
-.wb-stepper {
-  flex: none;
+/* ---------- 流程读数（①②③④） ----------
+   四步状态摘要：完成 ✓ 金色、进行中实心金圆、待办灰。点击跳对应段/视图/出片条。
+   不是向导 —— 页面仍是自由工作区，这只是「流程在哪一段」的仪表读数。
+   字阶只有两档：步名（正文档）比步摘要（次级档）大一档，扫一眼就分得清
+   哪个是「这一步叫什么」、哪个是「这一步现在是什么状态」。 */
+.wb-steps {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 8px;
+  gap: 2px;
+  min-width: 0;
+  overflow: hidden;
 }
 .stp {
   display: flex;
@@ -2067,7 +2014,7 @@ const previewNote = computed(() => {
   border: none;
   border-radius: var(--r-pill);
   background: none;
-  color: var(--fg-3, var(--fg-2));
+  color: var(--fg-2);
   font: inherit;
   font-size: var(--fs-meta);
   cursor: pointer;
@@ -2108,11 +2055,12 @@ const previewNote = computed(() => {
 }
 .stp-l {
   flex: none;
+  font-size: var(--fs-body);
 }
 .stp-d {
-  font-size: 10.5px;
+  font-size: var(--fs-meta);
   color: var(--fg-3, var(--fg-2));
-  max-width: 140px;
+  max-width: 150px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2127,14 +2075,6 @@ const previewNote = computed(() => {
   height: 1px;
   background: var(--c-rule);
 }
-.main-actions {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
 .side-note {
   margin: 8px 0 0;
   font-size: var(--fs-meta);
@@ -2175,13 +2115,6 @@ const previewNote = computed(() => {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-}
-.main-actions {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
 }
 .seg2 {
   display: flex;
@@ -2227,22 +2160,6 @@ const previewNote = computed(() => {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.apply-sel {
-  height: 26px;
-  padding: 0 13px;
-  border: none;
-  border-radius: var(--r-pill);
-  background: var(--c-accent);
-  color: #221803;
-  font-size: var(--fs-meta);
-  font-weight: 650;
-  cursor: pointer;
-}
-.apply-sel:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
 .pick-banner {
   flex: none;
   display: flex;
@@ -2298,10 +2215,10 @@ const previewNote = computed(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 6px 0 2px;
+  margin: 8px 0 0;
   font-size: var(--fs-meta);
   color: var(--fg-2);
-  min-height: 20px;
+  min-height: 22px;
 }
 .cmp-name {
   overflow: hidden;
@@ -2431,7 +2348,9 @@ const previewNote = computed(() => {
    行头：标题 + 工作集统计 + 导入/清空小钮；胶片条本体仍是 WorkbenchFilmstrip。 */
 .film-zone {
   flex: none;
-  margin-top: 6px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--c-rule);
 }
 .film-head {
   display: flex;
@@ -2524,13 +2443,43 @@ const previewNote = computed(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 8px;
+  padding: 9px 8px 9px 12px;
+  border-bottom: 1px solid var(--c-rule);
 }
 .rail-head-t {
-  font-size: 10.5px;
+  font-size: var(--fs-label);
   letter-spacing: 0.18em;
+  font-weight: 600;
   color: var(--fg-2);
   text-transform: uppercase;
+}
+/* 全页唯一的折叠开关：裸 chevron，不装盒子。
+   经典修图软件的面板收起键就是面板头上的一颗箭头（Lightroom 每个面板右上角），
+   位置本身就在说「它只作用于这一栏」，不需要额外的文字说明。 */
+.rail-toggle {
+  margin-left: auto;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--r-ui);
+  background: none;
+  color: var(--fg-2);
+  cursor: pointer;
+  transition:
+    color var(--dur-2) var(--ease-out),
+    background var(--dur-2) var(--ease-out);
+}
+.rail-toggle:hover {
+  color: var(--c-accent);
+  background: var(--hover);
+}
+.rail-toggle:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--c-accent) 28%, transparent);
 }
 .rail-scroll {
   flex: 1;
@@ -2539,7 +2488,9 @@ const previewNote = computed(() => {
   overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  /* 段与段之间靠各自的 padding + 发丝线分隔，这里不能再有 gap，
+     否则发丝线会被撑开成「两条线之间夹一段空白」。 */
+  gap: 0;
   padding-right: 2px;
   scrollbar-width: thin;
   scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
@@ -2552,39 +2503,57 @@ const previewNote = computed(() => {
   border-radius: 3px;
 }
 
-/* ── 材质统一（FEAT-086 管线）：工作台三类卡片面全部成为材质消费方 ──
-   此前它们只有 var(--wb-surface) 主题填充，切材质时外观完全不变（模糊、
-   壁厚阴影、液态高光与棱环统统没有）。现在填充/描边/模糊/阴影全部读主题
-   下发令牌：液态自动带 blur(16px) + 壁厚 inset 阴影 + 湿边高光层 + 1px 棱环
-   （高光/棱环由 main.css 的 body.mat-liquid .wb-card 系列规则补齐），
-   普通（plain）自动回落实心、关模糊。--wb-surface 只作令牌缺失时的兜底。 */
+/* ── 材质统一（FEAT-086 管线）：右栏面板面成为材质消费方 ──
+   填充/描边/模糊/阴影全部读主题下发令牌：液态自动带 blur(16px) + 壁厚 inset
+   阴影 + 湿边高光层 + 1px 棱环（高光/棱环由 main.css 的 body.mat-liquid .wb-card
+   系列规则补齐），普通（plain）自动回落实心、关模糊。--wb-surface 只作令牌缺失
+   时的兜底。
+
+   为什么右栏是**一整块**而不是四张卡：四块浮起来的圆角盒子会把右栏读成
+   「四件不相干的事」，而它其实是**一件**事（出片方案）的四个段落 ——
+   经典修图软件的右侧面板就是一整块，段落用小标题 + 发丝线分开。
+   少三道描边、三层阴影、三层模糊，页面立刻安静下来。 */
 .wb-card {
   position: relative;
   border: 1px solid var(--glass-border, var(--c-rule));
+  border-radius: var(--r-ui);
   background-color: var(--glass-bg, var(--wb-surface));
   -webkit-backdrop-filter: blur(var(--glass-blur, 0px)) saturate(var(--glass-saturate, 1))
     brightness(var(--glass-brightness, 1)) contrast(var(--glass-contrast, 1));
   backdrop-filter: blur(var(--glass-blur, 0px)) saturate(var(--glass-saturate, 1))
     brightness(var(--glass-brightness, 1)) contrast(var(--glass-contrast, 1));
   box-shadow: var(--shadow-1);
+  overflow: hidden;
 }
 /* 普通材质：与 body.mat-plain .glass-surface 同一口径 —— 关掉模糊与明度位移 */
 body.mat-plain .wb-card {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
-
-.wb-card {
-  border-radius: var(--r-ui);
-  padding: 12px 14px;
+/* 收起态：窄轨自己就是全部，再套一层面板面会多出一道框 */
+.wb-right.collapsed.wb-card {
+  border: none;
+  background: none;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
-.card-h {
+
+/* ---------- 右栏分段 ---------- */
+.wb-sec {
+  padding: 12px 12px 14px;
+}
+/* 段与段之间只隔一根发丝线：这是「一件事的四个段落」，不是四张卡 */
+.wb-sec + .wb-sec {
+  border-top: 1px solid var(--c-rule);
+}
+.sec-h {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 10px;
+  margin: 0 0 10px;
 }
-.card-h h3 {
+.sec-h h3 {
   margin: 0;
   flex: none;
   white-space: nowrap;
@@ -2594,10 +2563,10 @@ body.mat-plain .wb-card {
   font-weight: 600;
   color: var(--fg-2);
 }
-.card-extra {
+.sec-meta {
   margin-left: auto;
   min-width: 0;
-  font-size: 10.5px;
+  font-size: var(--fs-meta);
   color: var(--fg-3, var(--fg-2));
   white-space: nowrap;
   overflow: hidden;
@@ -2898,7 +2867,7 @@ body.mat-plain .wb-card {
   cursor: pointer;
 }
 
-.qc .card-h {
+.qc .sec-h {
   justify-content: flex-start;
 }
 .qc-badge {
@@ -2967,8 +2936,8 @@ body.mat-plain .wb-card {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 10px;
-  margin-top: 10px;
-  padding: 10px 12px;
+  margin: 10px var(--gutter) 12px;
+  padding: 9px 12px;
   border: 1px solid var(--glass-border, var(--c-rule));
   border-radius: var(--r-ui);
   background-color: var(--glass-bg, var(--wb-surface));
@@ -3080,7 +3049,19 @@ body.mat-plain .wb-exportbar {
   }
   .wb-layout {
     display: block;
-    padding: 12px var(--sp-5) 96px;
+    padding: 12px var(--sp-5) 0;
+  }
+  /* 工具栏允许换行：窄窗下「流程读数」和「视图/选片」各占一行，不挤成一团 */
+  .wb-bar {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+  .wb-bar-acts {
+    margin-left: auto;
+  }
+  /* 出片条随页面滚动（窄窗已不是固定工作区），左右留白跟内容区一致 */
+  .wb-exportbar {
+    margin: 10px var(--sp-5) 16px;
   }
   .wb-right {
     position: static;
@@ -3128,9 +3109,6 @@ body.mat-plain .wb-exportbar {
   }
   /* 窄窗下步骤条的详情摘要不再挤在同行（保留步号与步名） */
   .stp-d {
-    display: none;
-  }
-  .crumb-hint {
     display: none;
   }
 }

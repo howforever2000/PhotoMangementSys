@@ -3,6 +3,39 @@
   "description": "重点功能记录档案：记录功能的目的、实现方式和技术亮点，供项目发展与参考",
   "features": [
     {
+      "id": "FEAT-294",
+      "name": "工作台排版改版（参考经典修图软件）：顶部命令条 + 单块右栏面板 + 横贯整宽出片条；去掉重复的折叠按钮",
+      "module": "src/views/AiWorkbench.vue、src/stores/workbench.ts",
+      "status": "done",
+      "purpose": "用户反馈（截图）：创意工坊的「工作台」排版不够好看优雅，希望参考经典修图软件（Lightroom / Capture One）优化；同时指出当前界面有两个折叠按钮，应去掉一个。",
+      "implementation": {
+        "R1顶部命令条": "面包屑行与中栏步骤条合并为一条 .wb-bar 工具栏：左侧「← 创意工坊」返回键 + ①选组合→②调参数→③看效果→④出片 四步流程读数，右侧视图切换（单张/网格）+ 全选/删除所选 + 已选计数。删掉面包屑里那句「固定工作区 · 胶片条横向滑动 · 网格一次看完」—— 那是写给开发看的自述，不是给用户的操作指引；页头已有「工作台」标题，面包屑真正有用的只有「往回走」。",
+        "R2右栏单块面板": "四张浮起的卡片（.wb-card）收成**一整块面板**（aside 同时挂 .wb-card），段与段之间只用一根发丝线分隔（.wb-sec + .sec-h/.sec-meta），少三道描边、三层阴影、三层模糊。材质仍走 --glass-* 管线 —— .wb-card 是 main.css 材质管线的既有别名，不新增材质名、不新增全局规则；收起态显式去掉面板面（窄轨自己就是全部，再套一层面板会多出一道框）。",
+        "R3出片条横贯整宽": "底部出片条从中栏内部的一块提到 .wb-page 下、与两栏栅格内容区同宽的整宽命令条（经典软件的导出条也是整窗一条），右栏与画布同宽收口，不再出现「右栏比画布矮一截」。出片条在有照片时渲染（v-if=wb.total），空工作集时不占位。",
+        "R4折叠开关只留一个": "删除顶栏「专注 F」按钮；折叠动作统一由右栏面板头那颗裸 chevron（.rail-toggle + RailChevron）承担 —— 位置本身就在说「它只作用于这一栏」。F 快捷键保留，改为直接开关右栏（wb.toggleRail('right')），并像侧栏收纳一样被记住（utils/railLayout.ts 的既有口径）。stores/workbench.ts 的 focusMode / toggleFocusMode 随之删除：页面已无左栏，「两侧一起收起」与「收起右栏」本就是同一动作，留着就是死状态。",
+        "R5去重出片CTA": "顶部那份重复的「出片」按钮删除 —— 它与底部出片条调的是同一个 applyBatch，经典软件也只有右下角一个导出按钮。顶部命令条现在只做「读数 + 选择」，不做「提交」。",
+        "R6细节与窄窗": "画布与胶片条之间加一根发丝线分界；胶片条区上边距 10px + 内边距 8px；步骤字阶收敛为两档（步名 --fs-body / 步摘要 --fs-meta）；即席值全部换成设计令牌（--fs-*/--r-*/--dur-*/--ease-out）。窄窗（≤1180px）下工具栏允许换行、出片条随页面滚动、右栏折到画布下方。"
+      },
+      "highlights": [
+        "零新接口、零数据流改动：作业提交 ai.run、预览、导入、目录选择、取消全部原样，本轮只动模板与样式 + 删一个死状态。",
+        "「一个动作只留一个按钮」：折叠开关从 2 个（顶栏「专注」+ 面板头 chevron）收成 1 个；出片 CTA 从 2 处（顶栏 + 出片条）收成 1 处。",
+        "右栏从「四张卡」变「一块面板 + 四个段落」：这是本轮视觉上最大的减法 —— 层级从 4 层降到 2 层（面板 / 段落）。",
+        "浅色「陶砂」预设与深色星空预设下均已实拍确认（截图见工作区 _shot_wb3_clay.png / _shot_wb3_1600.png）。"
+      ],
+      "tests": [
+        "npx vue-tsc --noEmit exit 0",
+        "npm test（node --test）538/538 OK",
+        "npm run build exit 0（vite build 2.9s）",
+        "node _verify_wb3.cjs（Playwright 探针，dev server 1420）33/33 ALL PASS：命令条结构 / 四段面板 / 单一折叠开关 / chevron 与 F 键双路径 / 出片条整宽 / 步骤跳转 / 网格切换 / 1600→390 六档无横向溢出 / 无 pageerror"
+      ],
+      "related_files": [
+        "src/views/AiWorkbench.vue",
+        "src/stores/workbench.ts"
+      ],
+      "created_at": "2026-12-21T10:50:00+08:00",
+      "updated_at": "2026-12-21T10:50:00+08:00"
+    },
+    {
       "id": "FEAT-293",
       "name": "工作台两栏改版：顶部步骤条 + 底部出片条 + 照片选择收底部（撤左栏），按参考效果图落地且适配现有后端接口",
       "module": "src/views/AiWorkbench.vue（唯一改动文件）；复用 WorkbenchCompare/WorkbenchFilmstrip/WorkbenchGrid/WorkbenchSteps/WorkbenchTune/RecipePicker/JobStepsPanel/LocalModelHint/RailCollapseButton/RailStub",
@@ -12083,5 +12116,5 @@
       "updated_at": "2026-12-18T11:22:03+08:00"
     }
   ],
-  "updated": "2026-12-18T11:22:03+08:00"
+  "updated": "2026-12-21T10:50:00+08:00"
 }
