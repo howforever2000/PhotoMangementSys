@@ -424,6 +424,12 @@
           "values": ["auto", "off"],
           "default": "auto",
           "label": "人物打光"
+        },
+        "auto_align": {
+          "type": "enum",
+          "values": ["on", "off"],
+          "default": "on",
+          "label": "自动布光"
         }
       },
       "requires": { "models": ["depth_v2_small"] },

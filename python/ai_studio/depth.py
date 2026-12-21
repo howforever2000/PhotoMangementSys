@@ -25,14 +25,7 @@ def _feather(mask: np.ndarray, sigma: float) -> np.ndarray:
     """掩码高斯羽化到 [0,1]（人物保护的边界过渡；sigma < 0.5 原样返回）。"""
     if sigma < 0.5:
         return np.clip(mask.astype(np.float32), 0.0, 1.0)
-    m = cv2.GaussianBlur(mask.astype(np.float32), (0, 0), sigma)
-    return np.clip(m, 0.0, 1.0)
-
-
-def _feather(mask: np.ndarray, radius: float) -> np.ndarray:
-    """掩码高斯羽化到 [0,1]（人物保护的边界过渡；小半径原样返回）。"""
-    r = max(1, int(radius))
-    m = cv2.GaussianBlur(mask.astype(np.float32), (0, 0), r)
+    m = cv2.GaussianBlur(mask.astype(np.float32), (0, 0), float(sigma))
     return np.clip(m, 0.0, 1.0)
 
 
@@ -192,8 +185,13 @@ def subject_analysis(img: Image.Image):
         fx1, fy1 = max(0, x1 - mx), max(0, y1 - int(my * 1.2))   # 头顶多留发际
         fx2, fy2 = min(img.width, x2 + mx), min(img.height, y2 + my)
         mask[fy1:fy2, fx1:fx2] = 1.0
-    # 羽化：半径与最小框同尺度（小框小羽化），边界渐变不硬
-    r = max(6.0, min(usable, key=lambda f: (f["bbox"][2] - f["bbox"][0]))["bbox"][2] * 0.08)
+    # 羽化：半径与最小框同尺度（小框小羽化），边界渐变不硬。
+    # 取最小框的**宽度**而不是 x2：绝对坐标会让羽化半径随人脸在画面中的位置
+    # 漂移（同一个 80px 的框，靠左 x2=180 时羽化 14px，靠右 x2=450 时 36px），
+    # 主体保护边界成了一条几十像素宽的虚化斜坡。0.2×框宽与旧实现在靠左人脸
+    # 上的实际量级一致，只是不再随位置变。
+    narrow = min(f["bbox"][2] - f["bbox"][0] for f in usable)
+    r = max(6.0, narrow * 0.2)
     return usable, _feather(mask, r)
 
 
@@ -266,6 +264,55 @@ def _subject_face_light(img: Image.Image, faces: list, strength: float, light_di
         return img
 
 
+def _estimate_photo_light_dir(img: Image.Image):
+    """从原图低频明暗梯度估计「画面里已有的光从哪来」，返回 (az, el) 或 None。
+
+
+    新光与旧光方向打架是显假的最大来源：场景影子明明朝右、新光从左打就违和。
+    做法：整图降采样 → 灰度 → 大窗平滑（去纹理）→ 亮度重心相对几何重心的偏移
+    向量 = 受光侧偏移方向。强度（偏移幅度）低于阈值说明原图光已经均匀/顺光，
+    返回 None 保持用户设置。天空（过亮平滑区）按深度远景粗略剔除，
+    避免「天空亮」被当成「光从天上来」。
+    """
+    try:
+        scale = 256.0 / max(img.size)
+        small = img.convert("RGB")
+        if scale < 1.0:
+            small = small.resize((max(1, round(img.width * scale)), max(1, round(img.height * scale))), Image.BILINEAR)
+        arr = np.asarray(small, dtype=np.float32)
+        lum = arr @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
+        # 大窗平滑去纹理：留下的是「大块明暗分布」（低频光照，不是物体固有色细节）
+        smooth = cv2.GaussianBlur(lum, (0, 0), max(8.0, 0.08 * max(lum.shape)))
+        # 方向 = 平滑亮度对空间坐标的线性梯度（最小二乘斜率）——梯度指向受光侧。
+        # 用梯度而不是亮度重心：重心法会把「亮部=天空」误判成光向，且平滑渐变图
+        # 的重心被高光剔除逻辑反转；梯度直接回答「往哪边变亮」，天然抗天空干扰
+        # （天空亮但梯度平坦，左右梯度由地面明暗主导）。
+        ys, xs = np.mgrid[0:lum.shape[0], 0:lum.shape[1]].astype(np.float32)
+        xs_c, ys_c = xs - xs.mean(), ys - ys.mean()
+        denom_x = float((xs_c * xs_c).sum())
+        denom_y = float((ys_c * ys_c).sum())
+        if denom_x < 1e-6 or denom_y < 1e-6:
+            return None
+        gx = float((xs_c * smooth).sum() / denom_x)  # 每像素亮度随 x 的变化
+        gy = float((ys_c * smooth).sum() / denom_y)  # 每像素亮度随 y 的变化
+        # 归一化到与 relight.auto_light_dir 相同的「灰度级差」量纲，估计强度
+        span = max(1.0, float(smooth.max() - smooth.min()))
+        strength = float(np.hypot(gx * lum.shape[1], gy * lum.shape[0])) / max(span, 1.0)
+        if strength < 0.25:  # 明暗分布近均匀（顺光 / 平光）：不强加方向
+            return None
+        n = float(np.hypot(gx, gy))
+        if n < 1e-6:
+            return None
+        ux, uy = gx / n, gy / n
+        # (ux, uy) → az/el：depth_effects 的 L=(sin(az)cos(el), -sin(el), …)，
+        # 屏幕内分量 (sin(az)cos(el), -sin(el))。反解：el = asin(-uy)，az = atan2(ux, cos(el))
+        el = float(np.degrees(np.arcsin(np.clip(-uy, -0.95, 0.95))))
+        az = float(np.degrees(np.arctan2(ux, max(np.cos(np.radians(el)), 0.15)))) % 360.0
+        return az, max(0.0, min(85.0, el)), min(1.0, strength)
+    except Exception:  # noqa: BLE001 —— 估计失败不阻断打光
+        return None
+
+
 def _scene_light_dir(azimuth: float, elevation: float):
     """场景光 az/el → 屏幕内光向 (ux, uy)，y 向下；近正面光返回 None。
 
@@ -285,6 +332,14 @@ def _scene_light_dir(azimuth: float, elevation: float):
 def scene_relight(img, params, providers, ctx=EMPTY):
     if params.get("intensity") == 0:
         return img
+    # 自动布光（auto_align=on）：从原图低频明暗估计「已有光从哪来」，az/el 对齐它。
+    # 估计不出方向（原图光近均匀 / 顺光）→ None，保持用户参数原样。
+    aligned = None
+    if str(params.get("auto_align", "on") or "on") != "off":
+        aligned = _estimate_photo_light_dir(img)
+    if aligned is not None:
+        az, el, _conf = aligned
+        params = {**params, "azimuth": az, "elevation": el}
     out = depth_effects.relight(img, _near(img, ctx), params)
     # 人物打光（subject_light=auto）：识别到人脸时沿场景光向给人物一层乘性增益场。
     # 分析 / 解析缺模型静默降级（subject_analysis 返回空），场景光照常输出。

@@ -199,7 +199,7 @@ test("光影步骤共用深度模型，按重打光、虚化、加边框的顺�
   const plan = chainPlan(steps);
   assert.deepEqual(plan.steps.map((s) => s.op), ["scene_relight", "depth_bokeh", "frame"]);
   assert.deepEqual(plan.steps[0].params, {
-    azimuth: 45, elevation: 35, intensity: 0.8, kelvin: 5500, remove_original: "off", subject_light: "auto",
+    azimuth: 45, elevation: 35, intensity: 0.8, kelvin: 5500, remove_original: "off", subject_light: "auto", auto_align: "on",
   });
   assert.deepEqual(plan.steps[1].params, {
     aperture: 2.8, focus: 30, strength: 1, shape: "circle", subject_protect: "on",
@@ -227,6 +227,7 @@ test("光影滑杆显示真实单位、支持精确角度和光圈，枚举值�
   assert.deepEqual(field("shape").options.map((o) => o.value), ["circle", "hexagon"]);
   assert.deepEqual(field("remove_original").options.map((o) => o.value), ["off", "on"]);
   assert.deepEqual(field("subject_light").options.map((o) => o.value), ["auto", "off"]);
+  assert.deepEqual(field("auto_align").options.map((o) => o.value), ["on", "off"]);
   assert.deepEqual(field("subject_protect").options.map((o) => o.value), ["on", "off"]);
   assert.equal(enumText(bokeh, "shape"), "圆形");
   const modified = setParam([bokeh], bokeh.uid, "shape", "hexagon");

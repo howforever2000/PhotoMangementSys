@@ -66,6 +66,24 @@ class TestSubjectAnalysis(unittest.TestCase):
         mid = float(mask[60, 90])                          # 边界外一点：羽化过渡
         self.assertLess(mid, float(mask[100, 140]))
 
+    def test_mask_feather_follows_box_size_not_position(self):
+        """羽化半径由框宽决定，不随人脸在画面中的绝对位置漂移（旧实现误用 x2 坐标）。"""
+        img = Image.new("RGB", (640, 240), (128,) * 3)
+        widths = []
+        for x1 in (80, 480):
+            face = dict(self.face, bbox=(x1, 60, x1 + 80, 200))
+            with patch.object(depth.localmodels, "face_det_ready", return_value=True), \
+                    patch.object(depth.faceparse, "ready", return_value=True), \
+                    patch.object(depth.localmodels, "detect_faces", return_value=[face]):
+                _, mask = depth.subject_analysis(img)
+            row = mask[120]
+            cx = (face["bbox"][0] + face["bbox"][2]) // 2
+            inside = int(np.argmax(row[:cx] > 0.9))     # 过渡带内侧（框内）
+            outside = int(np.argmax(row > 0.1))         # 过渡带外侧（框外）
+            widths.append(inside - outside)
+        self.assertLessEqual(abs(widths[0] - widths[1]), 4)
+
+
 
 class TestSceneRelightSubjectLight(unittest.TestCase):
     def setUp(self):
@@ -181,6 +199,48 @@ class TestSubjectFaceLight(unittest.TestCase):
         with patch.object(faceparse, "predict", boom):
             out = depth._subject_face_light(self.img, [self.face], 0.55)
         np.testing.assert_array_equal(np.asarray(out), np.asarray(self.img))
+
+
+class TestAutoAlign(unittest.TestCase):
+    """自动布光：从原图低频明暗梯度估计已有光向。"""
+
+    def _grad_img(self, arr):
+        return Image.fromarray(arr.astype(np.uint8)[..., None].repeat(3, -1))
+
+    def test_left_lit_maps_to_left_azimuth(self):
+        y, x = np.mgrid[:320, :480].astype(np.float32)
+        img = self._grad_img(np.clip(200 - x / 480 * 120, 0, 255))
+        r = depth._estimate_photo_light_dir(img)
+        self.assertIsNotNone(r)
+        az, el, conf = r
+        self.assertGreater(az, 270)   # 光从左（屏幕内 ux<0）
+        self.assertLessEqual(conf, 1.0)
+
+    def test_right_lit_maps_to_right_azimuth(self):
+        y, x = np.mgrid[:320, :480].astype(np.float32)
+        img = self._grad_img(np.clip(80 + x / 480 * 120, 0, 255))
+        az, _, _ = depth._estimate_photo_light_dir(img)
+        self.assertLess(az, 90)
+
+    def test_top_lit_maps_to_high_elevation(self):
+        y, x = np.mgrid[:320, :480].astype(np.float32)
+        img = self._grad_img(np.clip(200 - y / 320 * 120, 0, 255))
+        _, el, _ = depth._estimate_photo_light_dir(img)
+        self.assertGreater(el, 45)
+
+    def test_uniform_light_returns_none(self):
+        self.assertIsNone(depth._estimate_photo_light_dir(Image.new("RGB", (320, 240), (128,) * 3)))
+
+    def test_auto_align_changes_result(self):
+        y, x = np.mgrid[:120, :160].astype(np.float32)
+        lit = self._grad_img(np.clip(190 - x / 160 * 110, 0, 255))
+        depth.clear()
+        with patch.object(config, "local_model_ready", return_value=True), patch.object(
+            depth, "_predict", lambda xx: np.full(xx.shape[2:], 0.5, np.float32)
+        ):
+            out_on = np.asarray(depth.scene_relight(lit, {"intensity": 1.0, "azimuth": 45, "elevation": 35}, None), np.float32)
+            out_off = np.asarray(depth.scene_relight(lit, {"intensity": 1.0, "azimuth": 45, "elevation": 35, "auto_align": "off"}, None), np.float32)
+        self.assertGreater(float(np.abs(out_on - out_off).mean()), 1.0)
 
 
 if __name__ == "__main__":

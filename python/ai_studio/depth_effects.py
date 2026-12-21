@@ -41,7 +41,23 @@ def _sample(field, xs, ys):
 
 
 def _shadow(z, lx, ly, lz, relief):
-    """沿屏幕内光线取样。越过光线的深度差产生遮挡，远处的半影更宽。"""
+    """沿屏幕内光线取样。越过光线的深度差产生遮挡，远处的半影更宽。
+
+
+    面光源半影：对光源盘取主方向 ± 两个抖动方向各走一遍，三路遮挡平均 ——
+    影子接触处三路都挡（硬），边缘只有部分方向挡（软），影缘出现自然渐变带，
+    物体不再被「刀刃阴影」钉在地上。抖动角 4° ≈ 太阳 0.5° 视直径的放大版，
+    半影带宽度肉眼可见但不会把投影糊掉。
+    """
+    occ = _shadow_ray(z, lx, ly, lz, relief)
+    for ang in (0.07, -0.07):  # ≈ ±4°
+        ca, sa = math.cos(ang), math.sin(ang)
+        occ += _shadow_ray(z, lx * ca - ly * sa, lx * sa + ly * ca, lz, relief)
+    return occ * (1.0 / 3.0)
+
+
+def _shadow_ray(z, lx, ly, lz, relief):
+    """单方向的光线步进遮挡（原 _shadow 主体）。"""
     h, w = z.shape
     edge = max(h, w)
     projection = math.hypot(lx, ly)
@@ -66,6 +82,40 @@ def _shadow(z, lx, ly, lz, relief):
         dest = occ[y0:y1, x0:x1]
         np.maximum(dest, blocker, out=dest)
     return cv2.GaussianBlur(occ, (0, 0), max(0.7, edge * 0.003))
+
+
+def _ambient_occlusion(near, size, edge):
+    """屏幕空间环境光遮蔽（SSAO）：凹角、缝隙、物体接地处的低频压暗。
+
+
+    与光向无关的几何暗部 —— 真实照片里墙角、树冠下、物体贴地处总有一圈「光进不来」
+    的暗带，缺了它物体就「浮」在场景上。实现：8 方向短程步进找邻近遮挡，
+    遮挡物比受光点近得越多、越密集，AO 越强；只取低频（大高斯），不碰纹理。
+    强度保守（最大 -0.16），天空区由调用方的 surface 掩码统一压掉。
+    """
+    z = cv2.resize(near, size, interpolation=cv2.INTER_AREA)
+    z = cv2.GaussianBlur(z, (0, 0), max(1.0, 0.004 * edge))
+    h, w = z.shape
+    reach = max(4, int(edge * 0.03))
+    occ = np.zeros((h, w), np.float32)
+    dirs = 8
+    for k in range(dirs):
+        ang = (k / dirs) * 2.0 * math.pi
+        dx, dy = math.cos(ang), math.sin(ang)
+        for dist in (reach * 0.4, reach * 0.75, reach):
+            sx, sy = int(round(dx * dist)), int(round(dy * dist))
+            if abs(sx) >= w or abs(sy) >= h:
+                continue
+            y0, y1 = max(0, -sy), min(h, h - sy)
+            x0, x1 = max(0, -sx), min(w, w - sx)
+            neighbor = z[y0 + sy:y1 + sy, x0 + sx:x1 + sx]
+            # 近邻比当前点「近」超过带宽 → 该方向有遮挡；比例随距离衰减
+            blocked = np.maximum(neighbor - z[y0:y1, x0:x1] - 0.01, 0.0)
+            occ[y0:y1, x0:x1] += blocked * (1.0 - dist / (reach * 1.2))
+    occ /= dirs * 0.35
+    occ = np.clip(occ, 0.0, 1.0)
+    # 只取低频：AO 是「缝里的暗」，高频部分属于纹理，交给原图
+    return cv2.GaussianBlur(occ, (0, 0), max(3.0, 0.012 * edge))
 
 
 def _sky_mask(near, size, edge):
@@ -159,8 +209,16 @@ def _light_field(rgb, near, params):
     # 方向光系数 1.15 + 高光带 0.35：受光面从 +17% 提亮提到 +40%（强度 1.0 口径），
     # 环境光地板 -0.18 加深背光面 —— 明暗对比翻倍后才配得上「光影重建」的名字。
     # 高光带随阴影衰减（被挡住的表面没有直射就没有镜面反射）。
-    direct = (1.15 * diffuse + 0.35 * spec) * (1 - 0.8 * shadow) * surface
-    ambient = (-0.18 - 0.14 * shadow) * surface
+    # SSAO：凹角 / 缝隙 / 接地处的几何暗部，与光向无关，任何角度都增强立体感。
+    ao = _ambient_occlusion(near, size, edge)
+    # 距离衰减：太阳建模成「有限远的光」。主体（深度高分位）全额受光，
+    # 远景按 (z_subject / z) 的 0.8 次幂衰减到约 65% —— 近景/远景拉开一档亮度层次，
+    # 「一盏灯挂在那里」的感觉。比例固定保守值，不加用户参数。
+    z_subject = float(np.percentile(z, 75))
+    falloff = np.power(np.clip(z_subject / np.maximum(z, 1e-4), 0.0, 1.0), 0.8)
+    falloff = 0.65 + 0.35 * falloff  # 远景保底 65%，近景 100%
+    direct = (1.15 * diffuse + 0.35 * spec) * (1 - 0.8 * shadow) * surface * (1.0 - 0.35 * ao) * falloff
+    ambient = (-0.18 - 0.14 * shadow - 0.16 * ao) * surface
     if params.get("remove_original", "off") == "on":
         # 单张图分不清物体固有色与光照。仅削弱低频明暗起伏，保留细节和黑位。
         small_rgb = cv2.resize(rgb, size, interpolation=cv2.INTER_AREA)
@@ -169,6 +227,26 @@ def _light_field(rgb, near, params):
         for _ in range(3):
             base = cv2.blur(base, (box, box))
         ambient += np.clip((base.mean() - base) * 0.40, -0.15, 0.25) * surface
+    # 天空色环境光：真实户外照片的阴影被天空染色（蓝天→冷调影、晚霞→暖调影）。
+    # 从天空区（surface 低）采样平均色转线性域，按「背光程度」染入 ambient ——
+    # 色相来自画面自身的天色，不是外加滤镜；天空区本身被 surface 归零不受影响。
+    sky_sel = (surface < 0.2)
+    if sky_sel.any():
+        sky_rgb = cv2.resize(rgb, size, interpolation=cv2.INTER_AREA)
+        sky_mean = sky_rgb[sky_sel].mean(axis=0) / 255.0
+        # 全程 float32：np.where 混 float32/float64 会升成 float64，
+        # cv2.merge 混深度直接报错（mv[i].depth() == depth）
+        sky_lin = np.where(
+            sky_mean <= 0.04045, sky_mean / 12.92, ((sky_mean + 0.055) / 1.055) ** 2.4
+        ).astype(np.float32)
+        sky_lin = sky_lin / max(float(sky_lin @ np.array([0.2126, 0.7152, 0.0722], np.float32)), 1e-4)
+        sky_lin = np.clip(sky_lin / np.max(sky_lin), 0.0, 1.6).astype(np.float32)
+        # 染色强度随背光面加深：受光面近中性，背光面透出天色
+        dye = (0.06 * np.clip(diffuse.max() - diffuse, 0.0, 1.0))[..., None] * sky_lin[None, None, :]
+        dye = np.ascontiguousarray(dye * surface[..., None], dtype=np.float32)
+        # dye 是 (H,W,3)，ambient/direct 是 (H,W)：拆成三个 2D 通道 merge
+        # （cv2.merge 不能混 2D/3D）；消费端按 [2:5] 重组 RGB
+        return cv2.merge((ambient, direct, dye[..., 0], dye[..., 1], dye[..., 2]))
     return cv2.merge((ambient, direct))
 
 
@@ -195,7 +273,12 @@ def relight(img: Image.Image, near: np.ndarray, params: dict) -> Image.Image:
             x = (np.arange(xs.start, xs.stop, dtype=np.float32) + 0.5) * (field.shape[1] / w) - 0.5
             y = (np.arange(ys.start, ys.stop, dtype=np.float32) + 0.5) * (field.shape[0] / h) - 0.5
             light = _sample(field, x, y)
-        delta = strength * (light[..., :1] + light[..., 1:] * tint)
+        # 通道拆分必须显式：0=ambient(标量)、1=direct(标量)、2:5=天空染色 RGB。
+        # 不能用 light[..., 1:]（5 通道时会带上 dye 一起乘 tint）。
+        delta = strength * (light[..., 0:1] + light[..., 1:2] * tint)
+        if light.shape[-1] > 2:
+            # 通道 2:5 是天空色环境光染色的 R/G/B（已含 surface 掩码与羽化）
+            delta = delta + strength * light[..., 2:5]
         linear = cv2.LUT(rgb[region], _DECODE)
         peak = np.maximum(np.maximum(linear[..., 0], linear[..., 1]), linear[..., 2])
         # 高光软肩：收敛因子取「刚好不溢出」的解析解（最亮通道顶格 sRGB 255），
@@ -231,8 +314,29 @@ def _layer_weight(coc, left, center, right):
     return np.maximum(weight, 0, out=weight)
 
 
-def _blur_layer(rgb, near, region, bounds, focus, scale, hexagon):
-    """预乘图层蒙版后再降采样和卷积，避免背景沾上前景色。按全图对齐采样网格。"""
+_COVERAGE_EPS = 1.0 / 64.0
+
+
+def _coc(near, mask, focus, scale):
+    """弥散圈半径场：深度差 × 长边标定；mask 非空时主体向 0 收敛。
+
+    主循环与分层卷积必须共用这一个口径 —— 源像素属于哪一层、目标像素按哪一层
+    混合，两边不一致就会出现「没有任何像素属于该层」的空层。
+    """
+    coc = (near - focus) * scale
+    if mask is not None:
+        coc *= 1.0 - mask
+    return coc
+
+
+def _blur_layer(rgb, near, mask, region, bounds, focus, scale, hexagon):
+    """预乘图层蒙版后再降采样和卷积，避免背景沾上前景色。按全图对齐采样网格。
+
+    源像素的层归属与 `bokeh` 主循环同一份 `_coc`（含主体掩码）。旧实现这里用
+    未加掩码的深度重算 CoC：掩码羽化带上目标像素按掩码后的 CoC 选了中间层，
+    而孔径内没有任何像素属于该层，覆盖率与颜色同时为 0 —— 整条羽化带被写成
+    纯黑（创意工坊里人物头部周围的黑色拱门）。
+    """
     ys, xs = region
     h, w = near.shape
     radius = abs(bounds[1])
@@ -253,7 +357,8 @@ def _blur_layer(rgb, near, region, bounds, focus, scale, hexagon):
         count = min(rows, sh - row)
         start = y0 + row * stride
         src = np.s_[start:min(y1, start + count * stride), x0:x1]
-        weight = _layer_weight((near[src] - focus) * scale, *bounds)
+        coc = _coc(near[src], None if mask is None else mask[src], focus, scale)
+        weight = _layer_weight(coc, *bounds)
         premul = cv2.LUT(rgb[src], _DECODE)
         premul *= weight[..., None]
         block = cv2.merge((*cv2.split(premul), weight))
@@ -274,11 +379,16 @@ def _blur_layer(rgb, near, region, bounds, focus, scale, hexagon):
 def bokeh(img: Image.Image, near: np.ndarray, params: dict, subject_mask=None) -> Image.Image:
     """以有符号弥散圈半径插值相邻景深层，焦平面逐像素保留原图。
 
+    `subject_mask`（主体识别保护，[H,W] float32 0~1）：1 = 主体人物。它只做两件事，
+    不改变「该多虚」（虚化强度仍由深度决定）：
 
-    `subject_mask`（主体识别保护，[H,W] float32 0~1）：1 = 主体人物。主体区域
-    的弥散圈半径向 0 收敛（人物保持锐利），掩码羽化边界上虚化强度线性过渡，
-    不产生硬边。深度已经把主体判在焦点上时两者自然一致；深度误判（人物与
-    背景同深度）时掩码兜底，避免「人脸被虚化」。
+      1. 掩码内像素的 CoC 在分层卷积里向 0 收敛 —— 人物的颜色不参与背景的虚化层，
+         背景不会被人物的深色「蹭」出一圈暗边；
+      2. 最后按掩码把原图合成回结果 —— 人物与羽化带内侧字节级保锐，羽化带上
+         虚化强度线性过渡，不产生硬边。
+
+    深度已经把主体判在焦点上时两者自然一致；深度误判（人物与背景同深度）时
+    掩码兜底，避免「人脸被虚化」。
     """
     strength = float(params.get("strength", 1))
     if strength <= 0:
@@ -310,11 +420,7 @@ def bokeh(img: Image.Image, near: np.ndarray, params: dict, subject_mask=None) -
         ys, xs = region
         coc = (near[region] - focus) * scale
         low, high = coc.min(), coc.max()
-        # 主体保护：掩码=1 处 CoC 向 0 收敛（保锐），羽化过渡带上按掩码比例收敛。
-        # 在分层循环之前修改 coc，让所有层共用同一份收敛后的半径场。
-        if subject_mask is not None:
-            coc = coc * (1.0 - subject_mask[region])
-            low, high = coc.min(), coc.max()
+        sharp = cv2.LUT(rgb[region], _DECODE)
         acc = np.zeros((*coc.shape, 3), dtype=np.float32)
         for bounds in zip(levels, levels[1:], levels[2:]):
             left, center, right = bounds
@@ -327,11 +433,25 @@ def bokeh(img: Image.Image, near: np.ndarray, params: dict, subject_mask=None) -
             roi = np.s_[y:y + th, x:x + tw]
             dest = np.s_[ys.start + y:ys.start + y + th, xs.start + x:xs.start + x + tw]
             if center == 0:
-                acc[roi] += cv2.LUT(rgb[dest], _DECODE) * weight[roi][..., None]
+                acc[roi] += sharp[roi] * weight[roi][..., None]
                 continue
-            layer = _blur_layer(rgb, near, dest, bounds, focus, scale, hexagon)
+            layer = _blur_layer(rgb, near, subject_mask, dest, bounds, focus, scale, hexagon)
             # 用本层实际覆盖率归一化后，按目标像素的连续 CoC 混合。
-            coeff = weight[roi] / np.maximum(layer[..., 3], 1e-9)
-            acc[roi] += layer[..., :3] * coeff[..., None]
+            alpha = layer[..., 3]
+            # 归一化只在孔径内确有本层像素时可信：深度断层与主体羽化带的陡梯度上，
+            # 目标像素的 CoC 会落在「邻居没人属于」的层，layer[..., :3] 与 alpha
+            # 同时趋 0 —— 直接相除再乘权重就是一片纯黑。覆盖率不足时退回目标像素
+            # 自身的颜色（虚化本就是加权平均，不能凭空写出比原图更暗的像素）。
+            trust = np.minimum(alpha * (1.0 / _COVERAGE_EPS), 1.0)[..., None]
+            color = layer[..., :3] / np.maximum(alpha, 1e-6)[..., None]
+            color *= trust
+            color += sharp[roi] * (1.0 - trust)
+            acc[roi] += color * weight[roi][..., None]
+        if subject_mask is not None:
+            # 归一化卷积会让边界两侧互相渗色：主体必须由原图按掩码合成回来。
+            m = subject_mask[region][..., None]
+            acc *= 1.0 - m
+            acc += sharp * m
         out[region] = _encode(acc)
     return Image.fromarray(out)
+

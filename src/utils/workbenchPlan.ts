@@ -244,6 +244,9 @@ function enumOptions(op: string, key: string): { value: string; label: string }[
   if (op === "scene_relight" && key === "subject_light") {
     return [{ value: "auto", label: "自动" }, { value: "off", label: "关闭" }];
   }
+  if (op === "scene_relight" && key === "auto_align") {
+    return [{ value: "on", label: "对齐原光" }, { value: "off", label: "手动" }];
+  }
   if (op === "depth_bokeh" && key === "shape") {
     return [{ value: "circle", label: "圆形" }, { value: "hexagon", label: "六边形" }];
   }
