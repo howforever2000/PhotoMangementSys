@@ -4,6 +4,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
+import cv2
 import numpy as np
 from PIL import Image
 
@@ -198,6 +199,36 @@ class TestBokeh(unittest.TestCase):
         """掩码形状不匹配时按无保护处理（不抛异常）。"""
         out = np.asarray(fx.bokeh(self.img, self.z, {"focus": 80}, subject_mask=np.ones((7, 9), np.float32)))
         self.assertEqual(out.shape, np.asarray(self.img).shape)
+
+    def test_feathered_subject_mask_never_writes_black(self):
+        """回归：主体掩码羽化带上不能出现「无覆盖」黑带。
+
+        深度两极化（主体恰好落焦、背景远）时，羽化带上的 CoC 扫过一批「孔径内
+        没有任何像素属于」的中间层；旧实现把那些层的 0/0 直接写进结果，人物周围
+        出现一条纯黑的拱门。
+        """
+        h, w = 300, 400
+        rgb = np.full((h, w, 3), 190, np.uint8)
+        rgb[120:280, 170:230] = 18
+        near = np.full((h, w), 0.15, np.float32)
+        near[120:280, 170:230] = 0.82
+        mask = np.zeros((h, w), np.float32)
+        mask[90:280, 125:275] = 1.0
+        mask = np.clip(cv2.GaussianBlur(mask, (0, 0), 16), 0, 1)
+        out = np.asarray(fx.bokeh(Image.fromarray(rgb), near,
+                                  {"focus": 18, "aperture": 8.2}, subject_mask=mask))
+        # 每一层都是源像素的加权平均，结果不可能比原图最暗处更暗。
+        self.assertGreaterEqual(int(out.min()), int(rgb.min()) - 1)
+
+    def test_depth_step_never_writes_black(self):
+        """无主体掩码时，焦内主体与远背景之间的深度断层同样不能写出黑缝。"""
+        rgb = np.full((300, 400, 3), 190, np.uint8)
+        rgb[120:280, 170:230] = 18
+        near = np.full((300, 400), 0.15, np.float32)
+        near[120:280, 170:230] = 0.82
+        out = np.asarray(fx.bokeh(Image.fromarray(rgb), near, {"focus": 18, "aperture": 8.2}))
+        self.assertGreaterEqual(int(out.min()), int(rgb.min()) - 1)
+
 
 
 if __name__ == "__main__":
