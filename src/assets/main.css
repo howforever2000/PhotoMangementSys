@@ -1046,10 +1046,15 @@ body.mat-frost .album-mini::after {
         linear-gradient(#000 0 0) content-box,
         linear-gradient(#000 0 0);
       mask-composite: exclude;
-      /* 边缘只留 12% 磨砂（rf 的 rim_frost 0.12）→ 位移看得见；
-         这层不叠 --glass-saturate 的强饱和，否则边缘会与中心的磨砂糊成一片。 */
-      backdrop-filter: blur(2.6px) url(#frost-lens);
-      -webkit-backdrop-filter: blur(2.6px) url(#frost-lens);
+      /* 边缘只留 12% 磨砂（rf 的 rim_frost 0.12）→ 位移看得见。
+         滤镜链的顺序对齐 rf 的 glass.hlsl：磨砂(blur) → 位移(displace) → 饱和 →
+         明度/对比。**分级必须也上到边缘**：rf 的 ApplyGradeTint 作用于整块玻璃，
+         不分中心与边缘；边缘漏掉 brightness/contrast 就会比中心暗一档，
+         读起来像一圈黑胶条而不是「清晰版的同块玻璃」。 */
+      backdrop-filter: blur(2.6px) url(#frost-lens) saturate(var(--glass-saturate))
+        brightness(var(--glass-brightness, 1)) contrast(var(--glass-contrast, 1));
+      -webkit-backdrop-filter: blur(2.6px) url(#frost-lens) saturate(var(--glass-saturate))
+        brightness(var(--glass-brightness, 1)) contrast(var(--glass-contrast, 1));
       /* 不叠填充：宿主已经有一层 --glass-bg（实测叠两次边缘亮度 113 -> 84）。 */
     }
   }
