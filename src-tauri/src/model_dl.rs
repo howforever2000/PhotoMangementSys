@@ -293,15 +293,6 @@ fn specs() -> Vec<DlSpec> {
         expect_min: 60_000_000,
         pin: None,
     }];
-    const LOCAL_GFPGAN: &[DlFile] = &[DlFile {
-        remote: "",
-        local: "local/gfpgan_1.4.onnx",
-        abs_url: Some(
-            "https://github.com/facefusion/facefusion-assets/releases/download/models-3.0.0/gfpgan_1.4.onnx",
-        ),
-        expect_min: 250_000_000,
-        pin: None,
-    }];
     // 本地美颜（FEAT-165）：BiSeNet ResNet-34 十九类人脸解析。
     // 源为 yakhyo/face-parsing 的 weights tag（MIT，与 facefusion 的
     // bisenet_resnet_34.onnx 同一套权重，但许可标注更明确）。
@@ -416,6 +407,7 @@ fn specs() -> Vec<DlSpec> {
             expect_bytes: 15_000_000,
         },
         // 本地增强：创意工坊「工具」组画质增强与 AI 本地组件共用（FEAT-164）
+        // 注：GFPGAN 人脸修复已随功能下线，不再登记下载项（创意工坊模型下载列表里也不该再出现它）。
         DlSpec {
             name: "local-esrgan",
             label: "本地增强 · Real-ESRGAN ×4 超分",
@@ -424,15 +416,6 @@ fn specs() -> Vec<DlSpec> {
             files: LOCAL_ESRGAN,
             required: false,
             expect_bytes: 69_000_000,
-        },
-        DlSpec {
-            name: "local-gfpgan",
-            label: "本地增强 · GFPGAN 人脸修复",
-            note: "340MB · 本机人脸修复（配合超分用，可选）",
-            repo: "",
-            files: LOCAL_GFPGAN,
-            required: false,
-            expect_bytes: 340_000_000,
         },
         // 本地美颜（FEAT-165）：只做磨皮时也能单独装，不强制连带超分
         DlSpec {
@@ -2076,11 +2059,11 @@ mod tests {
 
     /// GitHub 直链必须展开成「加速镜像在前、直连兜底在后」。
     ///
-    /// 这条守的是创意工坊四个本地增强模型的下载速度：它们全是 GitHub Release 直链，
-    /// 单源路径下双路竞速不生效，340MB 的 GFPGAN 实测要 90 分钟（0.06MB/s）。
+    /// 这条守的是创意工坊本地增强模型的下载速度：它们全是 GitHub Release 直链，
+    /// 单源路径下双路竞速不生效，实测直连可能慢到要几十分钟。
     #[test]
     fn github_links_expand_to_mirrors_with_direct_fallback() {
-        let direct = "https://github.com/facefusion/facefusion-assets/releases/download/models-3.0.0/gfpgan_1.4.onnx";
+        let direct = "https://github.com/facefusion/facefusion-assets/releases/download/models-3.0.0/real_esrgan_x4.onnx";
         let urls = expand_github_mirrors(direct);
         assert_eq!(
             urls.len(),
@@ -2156,11 +2139,11 @@ mod tests {
     #[test]
     fn segment_parts_also_match_cleanup_prefix() {
         let dir = std::path::Path::new("models");
-        let key = part_key("local-gfpgan", 0);
+        let key = part_key("local-faceparse", 0);
         let part = crate::model_dl_seg::part_path(dir, &key, "onnx", 0);
         let name = part.file_name().unwrap().to_string_lossy().to_string();
         assert!(
-            name.starts_with(&format!(".dl_{}_", "local-gfpgan")),
+            name.starts_with(&format!(".dl_{}_", "local-faceparse")),
             "分片 {name} 落在清理前缀内，说明分段产物与单流分片共用清理口径"
         );
     }

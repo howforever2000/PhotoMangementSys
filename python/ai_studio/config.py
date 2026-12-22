@@ -126,14 +126,6 @@ LOCAL_MODELS = [
         "required": True,
     },
     {
-        "id": "gfpgan_1.4",
-        "name": "GFPGAN 1.4 人脸修复",
-        "file": "gfpgan_1.4.onnx",
-        "sizeMb": 340,
-        "url": f"{_RELEASE}/gfpgan_1.4.onnx",
-        "required": False,
-    },
-    {
         # 本地美颜用：BiSeNet ResNet-34 十九类人脸解析。
         # 上游 yakhyo/face-parsing（MIT），与 facefusion 的 bisenet_resnet_34.onnx 是同一套权重；
         # 选 yakhyo 的 release 是因为许可标注更明确、直链长期稳定。

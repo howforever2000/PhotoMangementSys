@@ -2,7 +2,7 @@
  * 模型下载项的「归属分区」（FEAT-165）
  *
  * Rust 的 `model_dl` 下载表是**一张表**：相册识别的语义 / 人脸 / OCR / 人物检测，
- * 以及创意工坊的本地增强模型（`local-esrgan` / `local-gfpgan`）都登记在里面，
+ * 以及创意工坊的本地增强模型（`local-esrgan` / `local-faceparse` 等）都登记在里面，
  * 因此天然共用同一套下载器（多镜像、断点续传、进度、取消）。
  *
  * 但「共用下载器」不等于「共用入口」：扫描侧的 📦 模型管理只该关心识别链路，
@@ -28,10 +28,12 @@ export const WORKSHOP_MODEL_PREFIX = "local-";
  * 集中在这一处：`LocalModelHint`（下载行）、工作台「缺本地模型」判定、跨语言同步测试
  * 都读它。以前映射写死在 `LocalModelHint.vue` 的 `DL_NAMES` 里，别处要用就得再抄一份
  * 或者硬编码某个模型名（如深度模型），抄歪了就是「列表里有、判定里没有」。
+ *
+ * 注：GFPGAN 人脸修复已随功能下线（Python 清单与 Rust 下载表均已移除该项），
+ * 这里不再登记 `gfpgan_1.4` 的映射。
  */
 export const PYTHON_MODEL_DOWNLOAD: Readonly<Record<string, string>> = {
   real_esrgan_x4: "local-esrgan",
-  "gfpgan_1.4": "local-gfpgan",
   face_parsing_r34: "local-faceparse",
   face_landmark_68: "local-landmark",
   paddleocr_rec: "local-ocr-rec",

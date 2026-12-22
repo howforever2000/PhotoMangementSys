@@ -4,9 +4,10 @@
   - get_session    按路径缓存 onnxruntime 会话，优先 DirectML，失败回落 CPU
   - run_esrgan     分块超分（4× 模型），避免大图一次性占满内存
   - detect_faces   交给 facedetect 做 SCRFD 检测
-  - esrgan_ready / gfpgan_ready / face_det_ready / model_ready  模型是否已下载
+  - esrgan_ready / face_det_ready / model_ready  模型是否已下载
 
-（GFPGAN 人脸修复与 OCR 识别功能已下线，仅保留就绪判定供模型面板展示。）
+（GFPGAN 人脸修复与 OCR 识别功能已下线：GFPGAN 模型已从清单与下载表移除，
+OCR 识别仅保留就绪判定供模型面板展示。）
 
 onnxruntime 采用惰性导入：胶片/颜色/其它工具在没装 ORT 的环境也能正常跑，
 只有真正调用超分/人脸时才要求它可用。
@@ -119,10 +120,6 @@ def get_session(path: str, intra: int | None = None, cpu_only: bool = False):
 
 def esrgan_ready() -> bool:
     return os.path.isfile(config.local_model_path("real_esrgan_x4.onnx"))
-
-
-def gfpgan_ready() -> bool:
-    return os.path.isfile(config.local_model_path("gfpgan_1.4.onnx"))
 
 
 def face_det_ready() -> bool:

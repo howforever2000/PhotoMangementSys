@@ -11,8 +11,8 @@
  *   - 不传 `ids`：展开**创意工坊公共模型下载列表**（本机全部 `local-*` 模型），
  *     也就是「⚙ 模型设置 → 本地增强模型」那一页的内容。
  *
- * 两边 id 不是一套命名：Python 侧（`/local/models`）用 `real_esrgan_x4` / `gfpgan_1.4`，
- * Rust 下载表（`model_dl`）用 `local-esrgan` / `local-gfpgan` —— 映射集中在
+ * 两边 id 不是一套命名：Python 侧（`/local/models`）用 `real_esrgan_x4` / `face_parsing_r34`，
+ * Rust 下载表（`model_dl`）用 `local-esrgan` / `local-faceparse` —— 映射集中在
  * `utils/modelCatalog.ts` 的 `PYTHON_MODEL_DOWNLOAD`，本组件与工作台的缺模型判定共用一份，
  * 不再各抄一遍。工具组件继续按 Python id 传参，互不感知对方命名。
  */

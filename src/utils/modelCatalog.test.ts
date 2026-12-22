@@ -21,7 +21,7 @@ const LIST = [
   { name: "person-det" },
   { name: "local-esrgan" },
   { name: "chinese-clip-fp32" },
-  { name: "local-gfpgan" },
+  { name: "local-faceparse" },
   { name: "openvino-runtime" },
   { name: "ocr" },
 ];
@@ -29,7 +29,7 @@ const LIST = [
 describe("isWorkshopModel", () => {
   test("local- 前缀算创意工坊", () => {
     assert.equal(isWorkshopModel("local-esrgan"), true);
-    assert.equal(isWorkshopModel("local-gfpgan"), true);
+    assert.equal(isWorkshopModel("local-faceparse"), true);
   });
 
   test("识别链路模型不算创意工坊", () => {
@@ -57,7 +57,7 @@ describe("modelsInArea", () => {
   test("workshop 分区只留本地增强模型", () => {
     assert.deepEqual(
       modelsInArea(LIST, "workshop").map((d) => d.name),
-      ["local-esrgan", "local-gfpgan"],
+      ["local-esrgan", "local-faceparse"],
     );
   });
 
@@ -90,6 +90,10 @@ describe("PYTHON_MODEL_DOWNLOAD（Python id → Rust 下载注册名）", () => 
     assert.equal(DEPTH_MODEL_DOWNLOAD, "local-depth-v2-small");
     // 常量与映射同源：改映射不会让工作台的缺模型判定指向一个旧名字
     assert.equal(PYTHON_MODEL_DOWNLOAD.depth_v2_small, DEPTH_MODEL_DOWNLOAD);
+  });
+
+  test("已下线的人脸修复模型不再登记下载名", () => {
+    assert.equal(downloadNameOf("gfpgan_1.4"), undefined);
   });
 
   test("未登记的 id 返回 undefined，不编假的下载名", () => {
