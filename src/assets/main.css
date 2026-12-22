@@ -334,36 +334,57 @@ body.mat-liquid {
     var(--liquid-shadow-out);
 }
 
-/* —— 珍珠玻璃（FEAT-253）：skill 的 .m-liquid 光学模型 ——
-   来源：pearl-glass-admin-ui 的 assets/glass（blur 3px + saturate 1.6 + 12px 边缘环带）。
+/* —— 磨砂玻璃（FEAT-298）：移植 rustyfiles 的 rf-glass「HyperGlass」光学 ——
+   来源：https://github.com/gelenmedya/rustyfiles（MIT, (c) 2026 Ozer Guzel）
+         crates/rf-glass/src/gpu.rs 的 Look::regular + glass.hlsl 的 AcrylicGradeParams。
 
-   与液态的区别只在三个数（低模糊 / 高饱和 / 更亮更硬的棱）—— 填充色仍取
-   --glass-bg 同一套令牌，不换颜色（设计系统的原则：材质差别靠不透明度+模糊+饱和+白边拉开）。
+   移植的不是「一个模糊半径」，而是这套模型的三件事：
+     (1) 重磨砂：frost σ = 10.351 CSS px（rf 的口径是**高斯 σ**，不是 CSS 的 blur 半径）；
+     (2) 强饱和 2.252 + 明度/对比位移（暗玻璃 lum 0.80 / contrast 1.0，亮玻璃 lum 1.0 / contrast 0.9）；
+     (3) **边缘折射**：rf 的招牌是「一圈被弯折的边」—— rim 厚度 1.6 x bezel 0.421（最多 44px 宽），
+         边缘只留 12% 磨砂（rim_frost 0.12），所以弯折看得见。
 
-   低模糊（3px）+ 高饱和（1.6）意味着背景细节会被保留下来，
-   所以它的"玻璃感"必须由**白边与边缘环**承担，而不是由模糊承担。
-   两个棱色值直接覆写 --liquid-specular / --liquid-depth（共享下面两段规则），
-   这样不用为珍珠玻璃再写一份背景层与棱环。
-   注：这两个变量在 :root 里定义、store 不内联下发，所以 body 覆写能生效。 */
-body.mat-pearl {
-  --glass-blur: 3px;
-  --glass-saturate: 1.6;
-  /* 棱：珍珠的边更亮更硬（skill: --lg-rim .92 / --lg-rim-soft .34） */
-  --liquid-specular: rgba(255, 255, 255, 0.92);
+   (1) 的换算是**实测标定**出来的，不是照抄数字：
+       Chromium 的 backdrop-filter: blur(N)，有效高斯 σ ≈ N/2 —— 实测 N=8/10/16/20 时，
+       阶跃边 10%~90% 的爬升距离 = 2.563σ，反推 σ/N = 0.49~0.51（线性且过原点）。
+       rf 的 frost 是 σ = 10.351px，所以 CSS 侧必须写 blur(20.7px) 才是等效强度；
+       直接写 blur(10.351px) 只有一半的磨砂（rf 自己用 σ 口径，两者数字不能互换）。
+
+   棱色（--liquid-specular / --liquid-depth）由 theme store **内联下发**（按背景实际明度），
+   所以这里写的值会被内联值盖掉 —— 这是刻意的：rf 的 rim light 同样跟着背景明度走
+   （light -135°，即左上）。这里只留「store 未启动时」的兜底值。
+
+   折射必须走**双层**结构（见下方 ::before / ::after 段）：伪元素的 backdrop-filter
+   采样的是**宿主已模糊后**的画面，而不是真实背景 —— 实测（.visual/_probe_frost_layers.mjs）
+   单层结构下边缘弯折完全不可见（边缘 std = 0），双层才成立（边缘 std = 51 > 中心 0.06）。 */
+body.mat-frost {
+  /* 磨砂：σ 10.351 CSS px -> CSS blur(20.7px)（σ ≈ N/2，实测标定） */
+  --glass-blur: 20.7px;
+  /* rf 的 saturation 默认档：piece(sat, 62, 1.0, 2.252, 3.0) */
+  --glass-saturate: 2.252;
+  /* 边缘透镜环带厚度：rf 的 rim band = min(44px, 短边 x 0.421)。rf 在 600px 短边上给 44px，
+     那是「整块窗」的比例，卡片上读起来太厚 —— 这里取 18px。
+     --frost-edge 只给开折射的大面板用。 */
+  --frost-edge: 18px;
+  /* 棱：兜底值（真正生效的是 store 内联下发的两个棱色令牌） */
+  --liquid-specular: rgba(255, 255, 255, 0.46);
   --liquid-depth: rgba(0, 0, 0, 0.34);
-  /* 边缘透镜环带厚度（skill: --lg-edge 12px），只给开折射的大面板用 */
-  --pearl-edge: 12px;
-  /* 125° 单光源长镜面：低模糊下大面积高频光会脏，所以做成一条很淡的长镜 */
+  /* 135° 单光源长镜面：磨砂下大面积高频光会脏，所以做成一条很淡的长镜 */
   --liquid-highlight: linear-gradient(
     135deg,
     rgba(255, 255, 255, 0.12) 0%,
     rgba(255, 255, 255, 0.04) 34%,
     transparent 62%
   );
-  /* 壁厚只留三层：1px 硬边 + 内晕 + 环境影（比液态薄，因为模糊小、壁也就不厚） */
+  /* 壁厚：rf 的 rim light 方向是 -135°（左上），所以受光面在**上 + 左**、
+     背光面在**下 + 右** —— 四条 inset 边各 1px。
+     rf 自己的 rim 是「强度最大的那条边 + 对侧一条极淡的暗线」（rim gain 0.25 / shade 0.03），
+     这四层就是它在 CSS 里的等价物；最后一层是环境影（给悬浮）。 */
   --shadow-1:
     inset 0 1px 0 var(--liquid-specular),
+    inset 1px 0 0 var(--liquid-specular),
     inset 0 -1px 0 var(--liquid-depth),
+    inset -1px 0 0 var(--liquid-depth),
     0 18px 40px -24px rgba(0, 0, 0, 0.55);
 }
 
@@ -381,12 +402,15 @@ body.mat-pearl {
      ① 基础材质（填充 + 模糊 + shadow-1）
      ② 上亮下暗的立体描边
      ③ plain 档关闭模糊 / 关闭伪元素光学
-     ④ liquid 档 ::after 1.5px 棱环（**珍珠玻璃共用**，字色/棱色由它的令牌拉开）
-     ⑤ liquid 档静态光学背景层（湿边 + 底部透光 + 内部光池 + 135° 高光；**珍珠玻璃共用**）
+     ④ liquid 档 ::after 1.5px 棱环
+     ⑤ liquid 档静态光学背景层（湿边 + 底部透光 + 内部光池 + 135° 高光）
 
-   FEAT-253 珍珠玻璃额外多两段（只作用于 body.mat-pearl）：
-     ⑥ 真折射 ::before，三重门（[data-glass-variant="large"] + @media ≥900px + @supports）
-   —— 它复用 ④⑤ 而不另写一套，所以“一份光学 N 档材质”的成本是令牌，不是新规则。
+   FEAT-298 磨砂玻璃（frost）**不共用** ④⑤，而是自己一段（只作用于 body.mat-frost）：
+     ⑥ ::after = 中心磨砂层（blur + 强饱和 + 明度/对比位移）
+     ⑦ ::before = 边缘环带（大面板时被弯折的三重门：[data-glass-variant="large"]
+         + @media ≥900px + @supports）
+   —— 磨砂的结构必须独立：它的光学长在伪元素上，宿主自身保持不模糊
+      （否则伪元素采样到的是宿主已模糊的画面，边缘弯折完全不可见）。
 
    清单里的旧名（.glass-surface / .glass-card / .ai-panel / .wb-card /
    .rail-panel / .rail-action / .album-mini）是 69 处既有写法的兼容别名，
@@ -487,16 +511,7 @@ body.mat-liquid .ai-panel::after,
 body.mat-liquid .wb-card::after,
 body.mat-liquid .rail-panel::after,
 body.mat-liquid .rail-action::after,
-body.mat-liquid .album-mini::after,
-/* FEAT-253：珍珠玻璃共用这一层棱环（它自己的 --liquid-specular / --liquid-depth 更亮更硬） */
-body.mat-pearl .glass-surface::after,
-body.mat-pearl .glass-card::after,
-body.mat-pearl .m-glass::after,
-body.mat-pearl .ai-panel::after,
-body.mat-pearl .wb-card::after,
-body.mat-pearl .rail-panel::after,
-body.mat-pearl .rail-action::after,
-body.mat-pearl .album-mini::after {
+body.mat-liquid .album-mini::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -817,16 +832,7 @@ body.mat-liquid .ai-panel,
 body.mat-liquid .wb-card,
 body.mat-liquid .rail-panel,
 body.mat-liquid .rail-action,
-body.mat-liquid .album-mini,
-/* FEAT-253：珍珠玻璃共用这 5 层静态光学（它的光影强度由自己的令牌拉开） */
-body.mat-pearl .glass-surface,
-body.mat-pearl .glass-card,
-body.mat-pearl .m-glass,
-body.mat-pearl .ai-panel,
-body.mat-pearl .wb-card,
-body.mat-pearl .rail-panel,
-body.mat-pearl .rail-action,
-body.mat-pearl .album-mini {
+body.mat-liquid .album-mini {
   /* 静态光学全部落在元素自身（见 M3 图层分工）：
      ① 上缘湿边水光（一道极窄亮带：玻璃刚被擦过的湿感）
      ② 底部透光/厚度（浅底上是**暗**带：光从底缘穿进厚壁，板才看得出厚度）
@@ -866,52 +872,172 @@ body.mat-pearl .album-mini {
 }
 
 /* ==========================================================================
-   FEAT-253 · 珍珠玻璃的真折射（仅“大面板”开，默认不开）
+   FEAT-298 · 磨砂玻璃的光学（::after 磨砂层 + ::before 棱光带）
+   ──────────────────────────────────────────────────────────────────────
+   磨砂与液态的**结构**不同，所以它自己占一段，不复用液态的 5 层静态光学：
+
+     · 液态：宿主自己 blur，::after 画 1.5px 棱环，::before 画内部光池 —— 三层都是宿主的光学装饰。
+     · 磨砂：光学**必须**长在伪元素上（见下方「为什么宿主不能自己模糊」）。
+
+   为什么宿主不能自己模糊（本次移植最关键的一处结构差异）：
+     rf 的招牌光学是「**一圈被弯折的边** + 中间磨砂」。原生 GPU 路径里这两件事在同一个
+     shader 里做（STEP 4 先取磨砂后的金字塔，再按 rim shift 位移），所以边缘清晰、中间糊。
+
+     Web 端做不到「同一次采样里既清晰又位移」：backdrop-filter 的位移滤镜（url(#...)）
+     作用在**宿主之下已经渲染出来的那张图**上。实测（.visual/_probe_frost_layers.mjs，
+     Chromium/Edge，条纹背景）：
+
+       · 单层（宿主 blur + ::before 位移环）→ 边缘 std = 0，弯折**完全不可见**：
+         位移作用在一张已糊掉的图上，等于没位移。
+       · 双层（宿主不 blur）→ 边缘 std = 51、中心 std = 0.06：边缘保留细节且被弯折，中心磨砂。
+
+     所以磨砂档的结构是：**宿主不模糊**，两个伪元素分工 ——
+
+       ::after  = 中心区（排除环带）→ blur(var(--glass-blur)) saturate(...)   ← 磨砂
+       ::before = 边缘环带          → url(#frost-lens) + 轻模糊               ← 折射（可弯折）
+
+     填充色由宿主承担（--glass-bg），伪元素不再叠填充 —— 否则中心会被填两次、
+     边缘会被填三次（实测三种填充方案的边缘亮度：A/C = 113、B = 84，说明 B 确实叠重了）。
+
+   两层都用负 z-index + 宿主的 isolation:isolate：
+     · 负 z-index 让它们画在**内容之下**（否则文字会被一并弯折），
+     · isolation 把包含块封成 stacking context，负 z-index 才不会漏到页面底部。
+
+   与内联路径的关系：cardStyle 会内联下发 backdropFilter，而磨砂档的内联值是
+   none（见 applyMaterial.ts 的 materialBackdropCss）—— 光学全交给伪元素。
+   伪元素不受内联样式影响，所以走内联的卡片也能拿到完整的磨砂光学。
+   ========================================================================== */
+body.mat-frost .glass-surface,
+body.mat-frost .glass-card,
+body.mat-frost .m-glass,
+body.mat-frost .ai-panel,
+body.mat-frost .wb-card,
+body.mat-frost .rail-panel,
+body.mat-frost .rail-action,
+body.mat-frost .album-mini {
+  /* 磨砂档的宿主**不开** backdrop-filter（光学在伪元素上，见上方注释）。
+     这条必须显式写：内联 cardStyle 下发的是 "none"，类规则里的 none 会被内联盖掉，
+     但这里显式写出来是为了「类路径 + 无内联」的组合也正确（例如 .glass-surface 家族）。 */
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  /* isolation:isolate —— 磨砂层是 z-index:-1 的伪元素，宿主若不封成 stacking context，
+     它会漏到祖先的层叠上下文里、画在**宿主自己的背景之下**（= 看不见）。
+     这是负 z-index 图层的经典坑：负值是相对「最近的 stacking context」解析的。 */
+  isolation: isolate;
+}
+
+/* ---- 第 1 层（::after）：磨砂层 ---- */
+body.mat-frost .glass-surface::after,
+body.mat-frost .glass-card::after,
+body.mat-frost .m-glass::after,
+body.mat-frost .ai-panel::after,
+body.mat-frost .wb-card::after,
+body.mat-frost .rail-panel::after,
+body.mat-frost .rail-action::after,
+body.mat-frost .album-mini::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  /* 磨砂 + 强饱和（rf: sat 2.252）。明度/对比位移由 --glass-brightness/--glass-contrast
+     承担（store 按背景实际明度内联下发，rf 的 lum / contrast 口径）。 */
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate))
+    brightness(var(--glass-brightness, 1)) contrast(var(--glass-contrast, 1));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate))
+    brightness(var(--glass-brightness, 1)) contrast(var(--glass-contrast, 1));
+}
+
+/* 填充色由**宿主**承担（--glass-bg / cardStyle 的 backgroundColor），伪元素不再叠：
+   叠了就把中心涂两次、边缘涂三次（实测边缘亮度 113 -> 84，明显发闷）。
+   磨砂的边缘读数（棱光）在 --shadow-1 里：上缘 1px 镜面 + 下缘 1px 暗壁 ——
+   这正是 rf 的 rim light（gain 0.25，光源 -135° 左上）与 shade（0.03），
+   所以磨砂**不需要**液态那层 1.5px 棱环伪元素，::before 整个留给大面板的折射。 */
+
+
+/* ==========================================================================
+   FEAT-298 · 磨砂玻璃的边缘折射（仅“大面板”开，默认不开）
    ──────────────────────────────────────────────────────────────────────
    为什么不是所有卡片都折射：
      项目自己的红线（widget.css）已经证明「核显本一屏十几块位移滤镜撑不住」；
-     AlbumList 一屏能出几十张卡，全折射必掉帧。pearl-glass-admin-ui 自己也是
-     硬规「一屏 ≤3 块、单块 ≤25% 视口」。所以折射做成**显式开口**：
+     AlbumList 一屏能出几十张卡，全折射必掉帧。所以折射做成**显式开口**：
 
        1) 元素带 data-glass-variant="large"（组件里写 v-glass="large"）；
        2) 视口 ≥ 900px（小窗下的 WebView 不赌滤镜性能）；
        3) 浏览器支持 backdrop-filter: url()。
 
-   三个条件任一不成立 → 只剩静态珍珠光学（低模糊 + 高饱和 + 亮棱），
+   三个条件任一不成立 → 只剩静态磨砂光学（重模糊 + 强饱和 + 棱光），
    视觉依然成立，只是没有“背景被弯折”的证据。
 
-   ::before 用 z-index:-1 + isolation:isolate：
-     它必须画在**内容之下**（否则文字会被折射层一并弯折），而 z-index:0
-     的伪元素会盖在没有定位的内联内容之上 — 这是这类图层最经典的一个坑。
-     isolation 把包含块封成 stacking context，负 z-index 才 不会 漏到页面底部去。
+   ══════════════════════════════════════════════════════════════════════
+   为什么必须双层（这是本次移植最关键的一处结构差异）
+   ──────────────────────────────────────────────────────────────────────
+   rf 的招牌光学是「**一圈被弯折的边** + 中间磨砂」。原生 GPU 路径里这两件事在同一个
+   shader 里做（STEP 4 先取磨砂后的金字塔，再按 rim shift 位移），所以边缘清晰、中间糊。
 
-   与内联路径的关系：cardStyle 会内联下发 backdropFilter（仅静态链），
-   但它只影响宿主元素、影响不到伪元素 —— 所以走内联的卡片也能拿到折射层。
-   这是把折射放 ::before 而不是放宿主自身的第二个好处。
+   Web 端做不到「同一次采样里既清晰又位移」：backdrop-filter 的位移滤镜（url(#...)）
+   作用在**宿主之下已经渲染出来的那张图**上。实测（.visual/_probe_frost_layers.mjs，
+   Chromium/Edge，条纹背景）：
+
+     · 单层（宿主 blur + ::before 位移环）→ 边缘 std = 0，弯折**完全不可见**：
+       位移作用在一张已糊掉的图上，等于没位移。
+     · 双层（宿主不 blur）→ 边缘 std = 51、中心 std = 0.06：边缘保留细节且被弯折，中心磨砂。
+
+   所以大面板的结构是：**宿主不模糊**，两个伪元素分工 ——
+
+     ::after  = 中心区（排除环带）→ blur(var(--glass-blur)) saturate(...)   ← 磨砂
+     ::before = 边缘环带          → url(#frost-lens) + 轻模糊               ← 折射
+
+   两层都用负 z-index + 宿主的 isolation:isolate：
+     · 负 z-index 让它们画在**内容之下**（否则文字会被一并弯折），
+     · isolation 把包含块封成 stacking context，负 z-index 才不会漏到页面底部。
+
+   与内联路径的关系：cardStyle 会内联下发 backdropFilter，而磨砂档的内联值是
+   none（见 applyMaterial.ts 的 materialBackdropCss）—— 光学全交给伪元素。
+   伪元素不受内联样式影响，所以走内联的卡片也能拿到完整的磨砂光学。
    ========================================================================== */
 @media (min-width: 900px) {
-  @supports (backdrop-filter: url(#pearl-lens)) {
-    body.mat-pearl .m-glass[data-glass-variant="large"],
-    body.mat-pearl .glass-surface[data-glass-variant="large"],
-    body.mat-pearl .glass-card[data-glass-variant="large"],
-    body.mat-pearl .ai-panel[data-glass-variant="large"],
-    body.mat-pearl .wb-card[data-glass-variant="large"] {
+  @supports (backdrop-filter: url(#frost-lens)) {
+    body.mat-frost .m-glass[data-glass-variant="large"],
+    body.mat-frost .glass-surface[data-glass-variant="large"],
+    body.mat-frost .glass-card[data-glass-variant="large"],
+    body.mat-frost .ai-panel[data-glass-variant="large"],
+    body.mat-frost .wb-card[data-glass-variant="large"] {
       isolation: isolate;
+      /* 双层的前提：宿主自己不能有模糊，否则两层都继承它、边缘弯折消失 */
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
     }
-    body.mat-pearl .m-glass[data-glass-variant="large"]::before,
-    body.mat-pearl .glass-surface[data-glass-variant="large"]::before,
-    body.mat-pearl .glass-card[data-glass-variant="large"]::before,
-    body.mat-pearl .ai-panel[data-glass-variant="large"]::before,
-    body.mat-pearl .wb-card[data-glass-variant="large"]::before {
+
+    /* ---- 第 1 层：中心区 = 磨砂（排除边缘环带）---- */
+    body.mat-frost .m-glass[data-glass-variant="large"]::after,
+    body.mat-frost .glass-surface[data-glass-variant="large"]::after,
+    body.mat-frost .glass-card[data-glass-variant="large"]::after,
+    body.mat-frost .ai-panel[data-glass-variant="large"]::after,
+    body.mat-frost .wb-card[data-glass-variant="large"]::after {
+      /* 大面板的环带更宽：rf 的 rim band = min(44px, 短边 x 0.421) */
+      padding: var(--frost-edge);
+      -webkit-mask: linear-gradient(#000 0 0) content-box;
+      -webkit-mask-composite: xor;
+      mask: linear-gradient(#000 0 0) content-box;
+    }
+
+    /* ---- 第 2 层：边缘环带 = 折射（只弯折边缘的窄带）---- */
+    body.mat-frost .m-glass[data-glass-variant="large"]::before,
+    body.mat-frost .glass-surface[data-glass-variant="large"]::before,
+    body.mat-frost .glass-card[data-glass-variant="large"]::before,
+    body.mat-frost .ai-panel[data-glass-variant="large"]::before,
+    body.mat-frost .wb-card[data-glass-variant="large"]::before {
       content: "";
       position: absolute;
       inset: 0;
-      z-index: -1;
+      z-index: -2;
       border-radius: inherit;
       pointer-events: none;
-      /* 只做边缘：padding + mask exclude 裁出 --pearl-edge 宽的环带，
+      /* 只做边缘：padding + mask exclude 裁出 --frost-edge 宽的环带，
          中间保持原样（否则整面板都在位移，背景会变成一团水波）。 */
-      padding: var(--pearl-edge);
+      padding: var(--frost-edge);
       -webkit-mask:
         linear-gradient(#000 0 0) content-box,
         linear-gradient(#000 0 0);
@@ -920,8 +1046,11 @@ body.mat-pearl .album-mini {
         linear-gradient(#000 0 0) content-box,
         linear-gradient(#000 0 0);
       mask-composite: exclude;
-      backdrop-filter: url(#pearl-lens) brightness(1.07) saturate(1.25);
-      -webkit-backdrop-filter: url(#pearl-lens) brightness(1.07) saturate(1.25);
+      /* 边缘只留 12% 磨砂（rf 的 rim_frost 0.12）→ 位移看得见；
+         这层不叠 --glass-saturate 的强饱和，否则边缘会与中心的磨砂糊成一片。 */
+      backdrop-filter: blur(2.6px) url(#frost-lens);
+      -webkit-backdrop-filter: blur(2.6px) url(#frost-lens);
+      /* 不叠填充：宿主已经有一层 --glass-bg（实测叠两次边缘亮度 113 -> 84）。 */
     }
   }
 }

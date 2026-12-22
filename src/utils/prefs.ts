@@ -116,6 +116,22 @@ const BG_STYLES: BackgroundStyle[] = ["image", "gradient", "color"];
    FEAT-252：白名单来自注册表，不再手写。 */
 const MATERIAL_ALLOWED: Material[] = [...MATERIAL_IDS];
 
+/**
+ * 历史材质 id → 当前 id 的迁移表（FEAT-298）。
+ *
+ * 为什么需要它：材质 id 会随「换掉一档材质的实现」而改名，但用户的 localStorage 里
+ * 还留着旧 id。未注册的 id 一律回落到默认档（plain）—— 对「珍珠玻璃 → 磨砂玻璃」
+ * 这种**同一档位换了实现**的改名，那等于把用户从第三档静默踢回第一档。
+ * 所以这里把旧 id 显式映射到新 id：用户仍在第三档，只是这一档现在长成了磨砂玻璃。
+ *
+ * ⚠ 只映射「同档位换实现」的重命名。像 frosted / glazed 那种**被删掉的档位**
+ *   不能映射 —— 它们在 FEAT-100 时被移除，回落到 plain 才是对的。
+ */
+const MATERIAL_LEGACY: Record<string, Material> = {
+  /* FEAT-253 的「珍珠玻璃」→ FEAT-298 的「磨砂玻璃」：同一档位（第三档 / refraction）换实现 */
+  pearl: "frost",
+};
+
 function str(v: unknown, fallback: string): string {
   return typeof v === "string" ? v : fallback;
 }
@@ -128,6 +144,17 @@ function num(v: unknown, fallback: number, min: number, max: number): number {
 
 function oneOf<T extends string>(v: unknown, allowed: T[], fallback: T): T {
   return typeof v === "string" && (allowed as string[]).includes(v) ? (v as T) : fallback;
+}
+
+/**
+ * 材质 id 归一化：先查历史 id 迁移表，再查白名单，最后回落默认档。
+ * 迁移表命中时**不**回落 —— 见 MATERIAL_LEGACY 上方的说明。
+ */
+function normalizeMaterial(v: unknown): Material {
+  if (typeof v !== "string") return DEFAULTS.material;
+  const migrated = MATERIAL_LEGACY[v];
+  if (migrated) return migrated;
+  return oneOf(v, MATERIAL_ALLOWED, DEFAULTS.material);
 }
 
 /**
@@ -149,7 +176,7 @@ export function normalizePrefs(raw: unknown): Prefs {
     compAlpha: num(r.compAlpha, DEFAULTS.compAlpha, 0, 0.9),
     saturation: num(r.saturation, DEFAULTS.saturation, 0.4, 1.5),
     temperature: num(r.temperature, DEFAULTS.temperature, -1, 1),
-    material: oneOf(r.material, MATERIAL_ALLOWED, DEFAULTS.material),
+    material: normalizeMaterial(r.material),
     bgStyle: oneOf(r.bgStyle, BG_STYLES, DEFAULTS.bgStyle),
     bgColor: normalizeHex(str(r.bgColor, DEFAULTS.bgColor), DEFAULTS.bgColor),
     gradFrom,

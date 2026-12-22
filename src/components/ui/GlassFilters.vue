@@ -81,16 +81,22 @@
       </filter>
 
       <!--
-        珍珠玻璃边缘折射（FEAT-253）。与 #liquid-lens 的差别只在参数：
-          · baseFrequency 0.008 0.014（比液态的 0.012 0.016 更缓、波长更长）：
-            珍珠玻璃的模糊只有 3px，位移场频率一高就会变成“毛玻璃噪点”而不是“玻璃厚度”。
-          · feGaussianBlur stdDeviation 1.5（液态是 2）：同样因为位移要细一点、贴边才能读出环。
-          · scale 10：pearl-glass-admin-ui 给的两档是 7（小控件）/15（大面板），
-            本项目的“大面板”多在 300~600px 宽，取中间值避免边缘弯折太夸张。
-        ⚠ 只允许用在“大面板”上（main.css 里的 @media + [data-glass-variant="large"] 三重门）。
+        磨砂玻璃边缘折射（FEAT-298）。移植自 rustyfiles 的 rf-glass（MIT, © 2026 Özer Güzel）：
+        crates/rf-glass/src/gpu.rs 的 Look::regular —— rim 的厚度因子 1.6、bezel 0.421。
+
+        与 #liquid-lens 的差别：
+          · scale 18：rf 的 rim 是「厚边」（thickness 1.6 x bezel 0.421，最宽 44px），
+            弯折量比液态大；液态是 10。
+          · baseFrequency 0.008 0.014、feGaussianBlur stdDeviation 1.5：与液态同档 ——
+            位移场必须足够**缓**，读出来的才是「玻璃厚度」而不是「毛玻璃噪点」。
+            这条在本项目的旧珍珠玻璃上就踩过（模糊小时频率一高就成噪点）。
+
+        ⚠ 只允许用在「大面板」上（main.css 里的 @media ≥900px + [data-glass-variant="large"]
+          + @supports 三重门），且必须与 ::after 的磨砂层配对使用 ——
+          伪元素的 backdrop-filter 采样的是宿主之下的画面，所以宿主不能自己带模糊。
       -->
       <filter
-        id="pearl-lens"
+        id="frost-lens"
         x="-20%"
         y="-20%"
         width="140%"
@@ -108,7 +114,7 @@
         <feDisplacementMap
           in="SourceGraphic"
           in2="softNoise"
-          scale="10"
+          scale="18"
           xChannelSelector="R"
           yChannelSelector="G"
         />

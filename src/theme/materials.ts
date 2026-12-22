@@ -23,7 +23,7 @@
  */
 
 /** 材质 id。加材质时先进这个联合类型，再往 MATERIALS 里加一条。 */
-export type MaterialId = "plain" | "liquid" | "pearl";
+export type MaterialId = "plain" | "liquid" | "frost";
 
 /** 光学档位：none=纯实色 / static=静态光学（壁厚+光池+棱环，无位移）/ refraction=真折射 */
 export type MaterialOptics = "none" | "static" | "refraction";
@@ -50,6 +50,32 @@ export interface MaterialDef {
   tokenNames: readonly string[];
   /** 一屏建议最多几块该材质的面板（0 = 不限）；超过会有性能风险 */
   budgetMaxSurfaces: number;
+  /**
+   * 玻璃的**明度/对比分级**：[brightness, contrast]，两档各一套。
+   *
+   * 为什么放在注册表里（而不是写死在 CSS 或 store）：
+   *   这两个数决定「玻璃区域比周围亮/暗一档」的程度，而它们**依赖背景实际明度**，
+   *   不是依赖 mode。材质不同，分级也不同 ——
+   *   · 液态：浅底压一档（0.97）深底提一档（1.06），让板从平滞背景里浮出来；
+   *   · 磨砂（移植自 rustyfiles 的 rf-glass）：暗玻璃把背后压到 80%、对比保持 1.0；
+   *     亮玻璃保持亮度、对比降到 0.9（rf 的 AcrylicGradeParams / Look::regular）。
+   *
+   * 缺省 = 不做明度位移（1 / 1），实心卡片用它。
+   */
+  grade?: {
+    /** 浅底（按页面背景实际明度判定，不按 mode） */
+    light: readonly [number, number];
+    /** 深底 */
+    dark: readonly [number, number];
+  };
+  /**
+   * 棱色（上缘镜面 / 下缘暗壁）：深浅底各一套，按背景实际明度下发。
+   * 缺省 = 用 CSS 里的兜底值。
+   */
+  rim?: {
+    light: { specular: string; depth: string };
+    dark: { specular: string; depth: string };
+  };
 }
 
 export const MATERIALS: readonly MaterialDef[] = [
@@ -63,6 +89,8 @@ export const MATERIALS: readonly MaterialDef[] = [
     widget: "plain",
     tokenNames: ["--glass-blur", "--glass-saturate", "--shadow-1", "--shadow-2"],
     budgetMaxSurfaces: 0,
+    /* 实心卡片不做明度位移（压暗/提亮只会让它脏） */
+    grade: { light: [1, 1], dark: [1, 1] },
   },
   {
     id: "liquid",
@@ -84,26 +112,43 @@ export const MATERIALS: readonly MaterialDef[] = [
       "--liquid-shadow-out",
     ],
     budgetMaxSurfaces: 12,
+    /* FEAT-121 的既有取值：浅底压一档、深底提一档（背景平滞时靠它把玻璃「立起来」） */
+    grade: { light: [0.97, 1.04], dark: [1.06, 1.02] },
+    /* 棱色：浅底上白镜面要亮（0.9）、暗壁要淡（0.16）；深底反过来 */
+    rim: {
+      light: { specular: "rgba(255,255,255,0.9)", depth: "rgba(18,28,24,0.16)" },
+      dark: { specular: "rgba(255,255,255,0.46)", depth: "rgba(0,0,0,0.34)" },
+    },
   },
   {
-    id: "pearl",
-    label: "珍珠玻璃",
+    id: "frost",
+    label: "磨砂玻璃",
     hint:
-      "低模糊 + 高饱和 + 边缘透镜环；大面板可额外开真折射（一屏最多 3 块，见 v-glass=\"large\"）",
-    bodyClass: "mat-pearl",
+      "重模糊 + 高饱和 + 边缘折射环；大面板可额外开真折射（一屏最多 3 块，见 v-glass=\"large\"）",
+    bodyClass: "mat-frost",
     optics: "refraction",
     backdrop: true,
     widget: "glass",
     tokenNames: [
       "--glass-blur",
       "--glass-saturate",
+      "--glass-brightness",
+      "--glass-contrast",
       "--shadow-1",
       "--liquid-specular",
       "--liquid-depth",
       "--liquid-highlight",
-      "--pearl-edge",
+      "--frost-edge",
     ],
     budgetMaxSurfaces: 3,
+    /* rf 的 Look::regular：暗玻璃把背后压到 80%（lum 0.80）、对比保持 1.0；
+       亮玻璃保持亮度、对比降到 0.9。 */
+    grade: { light: [1, 0.9], dark: [0.8, 1] },
+    /* rf 的 rim gain 0.25 / shade 0.03：比液态更淡（磨砂厚，光本来就柔） */
+    rim: {
+      light: { specular: "rgba(255,255,255,0.62)", depth: "rgba(18,28,24,0.12)" },
+      dark: { specular: "rgba(255,255,255,0.34)", depth: "rgba(0,0,0,0.26)" },
+    },
   },
 ];
 

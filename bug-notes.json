@@ -8556,6 +8556,23 @@
       "log_hint": "WinError 5] 拒绝访问 ... .tmp -> .jpg",
       "created_at": "2026-12-18T09:55:00+08:00",
       "fixed_at": "2026-12-18T09:55:00+08:00"
+    },
+    {
+      "id": "BUG-2026-1222-003",
+      "date": "2026-12-22",
+      "status": "fixed",
+      "severity": "medium",
+      "title": "磨砂材质改选择器列表时吃掉了两条既有 CSS 规则的开花括号，导致液态的棱环与静态光学整段失效",
+      "symptom": "材质注册表探针的「视觉回归（纯增量）」7 项全红：.glass-surface/.glass-card/.ai-panel/.wb-card/.rail-panel/.rail-action/.album-mini 的声明块「丢失/改动」。典型丢失块：content:\"\"; position: absolute; inset: 0; border-radius: inherit（1.5px 棱环段）与 background-image: linear-gradient(180deg, color-mix(...))（5 层静态光学段）。",
+      "root_cause": "改 main.css 时用「替换选择器列表 + 注释」的手法把 frost 的选择器从 liquid 的规则里摘出去，替换文本末尾没带原规则的开花括号 {，于是 liquid 那条规则的选择器列表后面直接接了声明块 —— 该规则整体失效。纯增量探针（比对 HEAD 与当前的声明块集合）当场把它抓了出来。",
+      "fix": "补回两条规则的开花括号。教训：改选择器列表时，替换文本必须**完整包含**原规则的 { 与后续声明，或只在选择器列表内部增删行、不碰 {。探针 .visual/probe-material-registry.mjs 的纯增量比对保留 —— 它能在肉眼看不见的地方挡住这类改动。",
+      "related_files": [
+        "src/assets/main.css",
+        ".visual/probe-material-registry.mjs"
+      ],
+      "log_hint": "视觉回归：.glass-surface 的 5 个声明块全部保留（纯增量） — 丢失/改动",
+      "created_at": "2026-12-22T04:20:00+08:00",
+      "fixed_at": "2026-12-22T04:20:00+08:00"
     }
   ],
   "updated": "2026-12-22T11:35:00+08:00"

@@ -23,9 +23,20 @@ export const MATERIAL_ATTR = "data-material";
  * 材质对应的 backdrop-filter 值。
  * plain → "none"（必须显式下发：内联样式会盖掉类规则里的 none）。
  * 其余 → 引用令牌的滤镜串，令牌由 CSS 的 body.mat-* 块按档位给值。
+ *
+ * ⚠ FEAT-298：磨砂档（frost）例外 —— 它下发 "none"。
+ *   磨砂的光学由**伪元素**承担（::after = 中心磨砂，大面板再加 ::before = 边缘折射），
+ *   而伪元素的 backdrop-filter 采样的是**宿主之下**的画面。
+ *   宿主若自己也带一层模糊，伪元素就都继承了它：中心变成两次模糊（比 rf 更糊），
+ *   而边缘的折射作用在一张糊图上 —— 实测边缘 std = 0，弯折完全不可见
+ *   （.visual/_probe_frost_layers.mjs：双层结构边缘 std = 51 > 中心 0.06）。
+ *   所以磨砂档必须让宿主保持「不模糊」，磨砂与折射都交给伪元素。
  */
 export function materialBackdropCss(id: MaterialId): string {
-  if (!getMaterial(id).backdrop) return "none";
+  const def = getMaterial(id);
+  if (!def.backdrop) return "none";
+  /* 磨砂档：光学在伪元素上，宿主不能再叠一层模糊（见上方注释） */
+  if (def.optics === "refraction") return "none";
   return (
     "blur(var(--glass-blur)) saturate(var(--glass-saturate)) " +
     "brightness(var(--glass-brightness, 1)) contrast(var(--glass-contrast, 1))"

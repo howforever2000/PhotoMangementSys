@@ -2530,6 +2530,13 @@ body.mat-plain .wb-card {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
+/* 磨砂材质（FEAT-298）：宿主必须关掉自带模糊 —— 磨砂的光学长在 ::after（中心磨砂层）上，
+   伪元素采样的是宿主之下已渲染的画面；宿主自己再模糊一次，边缘折射就作用在糊图上、
+   完全看不见（实测边缘 std = 0）。 */
+body.mat-frost .wb-card {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
 /* 收起态：窄轨自己就是全部，再套一层面板面会多出一道框 */
 .wb-right.collapsed.wb-card {
   border: none;
@@ -2948,6 +2955,13 @@ body.mat-plain .wb-card {
   box-shadow: var(--shadow-1);
 }
 body.mat-plain .wb-exportbar {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+/* 磨砂材质（FEAT-298）：宿主必须关掉自带模糊 —— 磨砂的光学长在 ::after（中心磨砂层）上，
+   伪元素采样的是宿主之下已渲染的画面；宿主自己再模糊一次，边缘折射就作用在糊图上、
+   完全看不见（实测边缘 std = 0）。 */
+body.mat-frost .wb-exportbar {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }

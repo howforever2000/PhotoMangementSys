@@ -705,16 +705,22 @@ export const useThemeStore = defineStore("theme", () => {
        数值来源：浅底 #ecf3f0 上亮度差 < 2% ⇒ 无感；压一档（~6~10%）后板面可辨，
        且文字对比不受影响（文字色对玻璃等效底色现算，见 glassRgb）。 */
     const light = onLightBg.value;
-    body.style.setProperty("--glass-brightness", light ? "0.97" : "1.06");
-    body.style.setProperty("--glass-contrast", light ? "1.04" : "1.02");
-    body.style.setProperty(
-      "--liquid-specular",
-      light ? "rgba(255,255,255,0.9)" : "rgba(255,255,255,0.46)",
-    );
-    body.style.setProperty(
-      "--liquid-depth",
-      light ? "rgba(18,28,24,0.16)" : "rgba(0,0,0,0.34)",
-    );
+    /* FEAT-298：分级与棱色改由**注册表**下发（theme/materials.ts 的 grade / rim）。
+       以前这里是写死的两套数（液态专用），换个材质就得改 store —— 违背 FEAT-252
+       「加材质 = 加一条注册」的契约。现在每种材质自带它的分级表，store 只负责
+       按背景**实际明度**挑浅/深那一档并写下去。
+       ⚠ 内联值会盖掉 CSS 类里的同名令牌，所以 CSS 里的值只是「store 没跑起来时」的兜底。 */
+    const matDef = getMaterial(material.value);
+    const grade = (matDef.grade ?? { light: [1, 1], dark: [1, 1] } as const)[
+      light ? "light" : "dark"
+    ];
+    body.style.setProperty("--glass-brightness", String(grade[0]));
+    body.style.setProperty("--glass-contrast", String(grade[1]));
+    const rim = matDef.rim?.[light ? "light" : "dark"];
+    if (rim) {
+      body.style.setProperty("--liquid-specular", rim.specular);
+      body.style.setProperty("--liquid-depth", rim.depth);
+    }
     body.style.setProperty(
       "--liquid-shadow-out",
       light

@@ -12224,6 +12224,63 @@
       ],
       "created_at": "2026-12-18T11:22:03+08:00",
       "updated_at": "2026-12-18T11:22:03+08:00"
+    },
+    {
+      "id": "FEAT-298",
+      "name": "第三档材质换成磨砂玻璃：移植 rustyfiles 的 rf-glass（HyperGlass）光学",
+      "module": "src/theme/materials.ts、src/theme/applyMaterial.ts、src/assets/main.css、src/components/ui/GlassFilters.vue、src/stores/theme.ts、src/utils/prefs.ts",
+      "status": "done",
+      "purpose": "用户要求把预设里的「珍珠玻璃」换成 rustyfiles（gelenmedya/rustyfiles）的磨砂玻璃。移植的不是「一个模糊半径」，而是 rf-glass 那套光学模型：重磨砂 + 强饱和 + 明度/对比分级 + 边缘折射。原珍珠玻璃（FEAT-253，pearl-glass-admin-ui 的低模糊 3px + 高饱和 1.6）与 rf 的磨砂在观感上不是一回事：前者是「清晰玻璃 + 亮棱」，后者是「磨砂 + 一圈被弯折的边」。",
+      "implementation": {
+        "移植的取值": "rf crates/rf-glass/src/gpu.rs 的 Look::regular：frost σ=10.351 CSS px、saturation 2.252、rim thickness 1.6 × bezel 0.421（最多 44px）、rim_frost 0.12（边缘只留 12% 磨砂所以弯折看得见）、光源 -135°（左上）。明度/对比分级取 glass.hlsl 的 AcrylicGradeParams + Look::regular：暗玻璃 lum 0.80 / contrast 1.0，亮玻璃 lum 1.0 / contrast 0.9。",
+        "blur 的换算是实测标定的": "Chromium 的 backdrop-filter: blur(N) 的**有效高斯 σ ≈ N/2**（实测 N=8/10/16/20 时阶跃边 10%~90% 爬升距离 = 2.563σ，反推 σ/N = 0.49~0.51，线性过原点）。rf 的 frost 是 σ 口径，故 CSS 侧写 blur(20.7px) 才等效；照抄 10.351px 只有一半强度。探针：.visual/_probe_frost_layers.mjs。",
+        "结构必须双层（关键差异）": "rf 的招牌光学是「一圈被弯折的边 + 中间磨砂」，原生 GPU 路径在同一个 shader 里做（STEP 4 先取磨砂金字塔再位移）。Web 端做不到「同一次采样里既清晰又位移」：backdrop-filter 的位移滤镜作用在宿主之下**已渲染**的那张图上。实测（.visual/_probe_frost_layers.mjs，条纹背景）：单层（宿主 blur + ::before 位移环）边缘 std=0、弯折完全不可见；双层（宿主不 blur）边缘 std=51 > 中心 0.06。故磨砂档：宿主 backdrop-filter:none + isolation:isolate，::after=中心磨砂层、::before=边缘折射环。",
+        "折射仍走三重门": "data-glass-variant=\"large\" + @media ≥900px + @supports(backdrop-filter: url(#frost-lens))。填充由宿主承担，伪元素不再叠（实测叠两次边缘亮度 113→84，明显发闷）。",
+        "分级与棱色改由注册表下发": "materials.ts 新增 MaterialDef.grade（浅/深底各一组 [brightness, contrast]）与 MaterialDef.rim（浅/深底各一组镜面/暗壁色）；theme store 的 applyCompColor 不再写死液态那两套数，改按注册表 + 背景**实际明度**下发 —— 兑现 FEAT-252「加材质 = 加一条注册」的契约。液态沿用原值（外观不变）。",
+        "旧 id 迁移": "prefs.ts 新增 MATERIAL_LEGACY = { pearl: \"frost\" }。珍珠玻璃与磨砂玻璃是**同一档位换实现**，所以旧 localStorage 里的 pearl 必须迁到 frost，而不是按「未注册 → 默认档」回落 plain（那等于把用户从第三档静默踢回第一档）。被删档位 frosted/glazed 仍回落 plain。",
+        "磨砂不复用液态的两段规则": "液态的 ::after 是 1.5px 棱环、背景层是 5 层静态光学（湿边 + 光池 + 高光带）；磨砂的 ::after 已被中心磨砂层占用，::before 留给折射，所以磨砂独占一段。rf 的磨砂没有「内部光池」这种东西。"
+      },
+      "highlights": [
+        "注册成本仍是「一条注册 + 一段 CSS」：prefs 白名单、主题弹窗第三档按钮、仪表墙 glass 映射全部自动跟随。",
+        "两处数值不是抄来的而是量出来的：blur 的 σ 换算（σ≈N/2）与双层结构（边缘 std 0 → 51）。",
+        "视觉回归探针当场抓到本轮自己引入的一个真 bug：改选择器列表时吃掉了两条既有规则的开花括号（棱环段 + 静态光学段），探针的「纯增量」比对报了出来，已修。",
+        "磨砂宿主必须 isolation:isolate —— 否则 z-index:-1 的 ::after 漏到祖先层叠上下文、画在宿主自身背景之下（看不见）。这是负 z-index 图层的经典坑。"
+      ],
+      "tests": [
+        "npm test：541 全绿（新增 prefs 迁移断言 1 条 + materials.test 断言 2 条）。",
+        "npx vue-tsc --noEmit：0 error。npm run build：成功（3.10s）。",
+        ".visual/probe-material-registry.mjs：ALL PASS（含 7 个既有选择器家族的「纯增量」视觉回归比对）。",
+        "像素 A/B（.visual/_probe_frost_ab.mjs，Edge headless，条纹背景）：边缘环带 mean|Δ| frost vs norefract = 8.43，中心 1.41 —— 折射确实只发生在边缘。",
+        "计算样式复核（.visual/_probe_frost_verify.mjs）：宿主 backdrop-filter:none、::after = blur(20.7px) saturate(2.252) brightness(1.06) contrast(1.02)、::before = blur(2.6px) url(#frost-lens)、isolation:isolate。"
+      ],
+      "related_files": [
+        "src/theme/materials.ts",
+        "src/theme/applyMaterial.ts",
+        "src/theme/materials.test.ts",
+        "src/assets/main.css",
+        "src/components/ui/GlassFilters.vue",
+        "src/stores/theme.ts",
+        "src/utils/prefs.ts",
+        "src/utils/prefs.test.ts",
+        ".visual/probe-material-registry.mjs",
+        ".visual/mat-harness.html"
+      ],
+      "keywords": [
+        "磨砂玻璃",
+        "frost",
+        "mat-frost",
+        "第三档材质",
+        "rf-glass",
+        "rustyfiles",
+        "HyperGlass",
+        "双层结构",
+        "边缘折射",
+        "frost-lens",
+        "sigma 换算",
+        "FEAT-298"
+      ],
+      "created_at": "2026-12-22T04:20:00+08:00",
+      "updated_at": "2026-12-22T04:20:00+08:00"
     }
   ],
   "updated": "2026-12-22T11:35:00+08:00"

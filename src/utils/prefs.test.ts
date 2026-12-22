@@ -113,6 +113,16 @@ test("FEAT-100 材质收敛：旧版 frosted / glazed 迁移为 plain，liquid �
   assert.equal(normalizePrefs({ material: "plain" }).material, "plain");
 });
 
+test("FEAT-298 材质换实现：旧 id pearl 迁移到 frost（不回落 plain）", () => {
+  // 用户 localStorage 里存的是第三档的旧 id；换实现后必须仍在第三档，
+  // 而不是被「未注册 → 默认档」静默踢回普通卡片。
+  assert.equal(normalizePrefs({ material: "pearl" }).material, "frost");
+  assert.equal(normalizePrefs({ material: "frost" }).material, "frost");
+  // 被删掉的旧档位仍然回落 plain（不能被迁移表误伤）
+  assert.equal(normalizePrefs({ material: "frosted" }).material, "plain");
+  assert.equal(normalizePrefs({ material: "glazed" }).material, "plain");
+});
+
 test("空对象 / null / 坏 JSON 字段 → 全量回落默认，不抛错", () => {
   for (const input of [null, undefined, {}, { compColor: "not-a-color", compAlpha: "xx", material: "wood" }]) {
     const p = normalizePrefs(input);

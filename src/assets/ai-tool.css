@@ -33,6 +33,13 @@ body.mat-plain .ai-panel {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
+/* 磨砂材质（FEAT-298）：宿主必须关掉自带模糊 —— 磨砂的光学长在 ::after（中心磨砂层）上，
+   伪元素采样的是宿主之下已渲染的画面；宿主自己再模糊一次，边缘折射就作用在糊图上、
+   完全看不见（实测边缘 std = 0）。 */
+body.mat-frost .ai-panel {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
 
 .ai-2col {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);

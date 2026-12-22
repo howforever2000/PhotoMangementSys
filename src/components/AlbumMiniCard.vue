@@ -92,6 +92,15 @@ body.mat-plain .album-mini {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
+/* 磨砂材质（FEAT-298）：宿主不能带模糊 —— 磨砂的光学长在 ::after（中心磨砂层）
+   上，伪元素的 backdrop-filter 采样的是宿主之下**已渲染**的画面。
+   宿主自己再模糊一次，中心就糊两层，而边缘折射（::before）作用在糊图上、
+   完全看不见（实测边缘 std = 0）。本组件自带 backdrop-filter，
+   所以必须显式关掉（main.css 的 body.mat-frost .album-mini 规则管不到 scoped 规则之外的本组件样式）。 */
+body.mat-frost .album-mini {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
 
 .album-mini:hover {
   border-color: var(--color-primary);
