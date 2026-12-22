@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from . import config, depth_effects, faceparse, gpu_lock, localmodels
+from . import config, depth_effects, faceparse, gpu_lock, localmodels, relight_engine
 from .logutil import log
 from .renderopts import EMPTY
 
@@ -196,21 +196,23 @@ def subject_analysis(img: Image.Image):
 
 
 def _subject_face_light(img: Image.Image, faces: list, strength: float, light_dir=None):
-    """人物打光（自然柔光增益场）：按全图统一光向给每张脸补光。
+    """人物打光：68 点关键点重建面部曲面 → 方向光 / 自阴影 / 高光（EV 场）。
 
-    相对旧实现（sRGB YCbCr 线性增益 + 皮肤掩码羽化贴回）：
-      - 在线性光空间用柔和椭圆穹顶法线（wrap + softplus）做方向 EV 场，外圈按
-        宽等高线羽化，整圈渐变无硬边，因此不会出现「脸部光圈分层」；
-      - 脸部曝光自适应（只统计皮肤区）：暗脸补光更足、亮脸收敛，避免把亮脸推爆；
-      - 高光 headroom 压缩（色相安全，不硬 clip），肤色色度不随亮度漂移；
-      - 场景光向优先（同一颗太阳）；近正面时逐脸明暗梯度统一兜底。
-    解析框外扩 55%：让宽羽化外圈在 ROI 内部归零，裁切边不会截断光场。
-    分析缺模型 / 单脸无皮肤区时静默跳过（返回原图）。
+    相对旧实现（椭圆穹顶 + 均匀补光）：
+      - 几何：下颌 17 点给出每个高度的半宽，横向余弦钟形截面 + 纵向深度包络，
+        再叠鼻梁 / 鼻尖 / 眉弓 / 眼窝 / 颧骨 / 嘴 / 下巴 —— 法线来自真实曲面形状，
+        侧光下受光面在光向一侧，鼻梁背光侧有自阴影（高度场光线步进），高光是
+        Blinn 半程向量（只在皮肤上，带可见性）；
+      - EV 按皮肤区 shade 标准差标准化，明暗对比够强，不再是「整体抬一点」；
+      - 遮罩是椭圆软边（把眼 / 眼镜 / 发边一起纳入光照），边缘 6% 渐变归零；
+      - 关键点模型缺失 / 置信度低 / 几何不可信 → 回落 `relight.relight_roi` 椭圆
+        穹顶，没有关键点模型时行为与旧版一致；
+      - 场景光向优先（同一颗太阳），近正面光回退逐脸明暗梯度（与磨皮打光同口径）。
     """
     if strength <= 1e-3 or not faces:
         return img
     try:
-        from . import ops_local, relight
+        from . import landmark, ops_local, relight
 
         arr = np.asarray(img.convert("RGB"), dtype=np.uint8)
         analysis = []
@@ -226,17 +228,28 @@ def _subject_face_light(img: Image.Image, faces: list, strength: float, light_di
                 skin = faceparse.tone_mask(cls_map)
             except Exception:  # noqa: BLE001 —— 单脸解析失败跳过该脸
                 continue
-            analysis.append((f["bbox"], (bx1, by1, bx2, by2), cls_map, skin))
+            lm = None
+            try:
+                if landmark.ready():
+                    found = landmark.detect_68(img, f["bbox"], f.get("kps"))
+                    if found is not None and found[1] >= landmark.MIN_CONFIDENCE:
+                        cand = np.asarray(found[0], np.float32) - np.array([bx1, by1], np.float32)
+                        box_roi = (x1 - bx1, y1 - by1, x2 - bx1, y2 - by1)
+                        if relight_engine.landmarks_plausible(cand, box_roi):
+                            lm = cand
+            except Exception:  # noqa: BLE001 —— 关键点异常按缺失处理（回落椭圆穹顶）
+                lm = None
+            analysis.append((f["bbox"], (bx1, by1, bx2, by2), cls_map, skin, lm))
         if not analysis:
             return img
-        weights = [max(1.0, float((b[2] - b[0]) * (b[3] - b[1]))) for b, _, _, _ in analysis]
+        weights = [max(1.0, float((b[2] - b[0]) * (b[3] - b[1]))) for b, _, _, _, _ in analysis]
         # 光向：场景光屏幕内分量足够（侧光 / 顶光 / 逆光）→ 直接用场景光向；
         # 近正面（分量 < 0.25）→ 回退逐脸明暗梯度按面积加权（与磨皮打光同口径）。
         if light_dir is not None:
             ux, uy = float(light_dir[0]), float(light_dir[1])
         else:
             dirs = []
-            for bbox, box, cls_map, skin in analysis:
+            for _bbox, box, _cls_map, skin, _lm in analysis:
                 x1, y1, x2, y2 = box
                 roi = arr[y1:y2, x1:x2]
                 if skin.shape != roi.shape[:2]:
@@ -250,13 +263,12 @@ def _subject_face_light(img: Image.Image, faces: list, strength: float, light_di
                     dirs.append(relight.auto_light_dir(yy, skin, (x2 - x1) / 2.0, (y2 - y1) / 2.0))
             ux, uy = relight.unify_light_dirs(dirs, weights)
         result = arr
-        for bbox, box, cls_map, skin in analysis:
+        for bbox, box, cls_map, skin, lm in analysis:
             x1, y1, x2, y2 = box
             roi = result[y1:y2, x1:x2]
             bbox_roi = (bbox[0] - x1, bbox[1] - y1, bbox[2] - x1, bbox[3] - y1)
-            patch, alpha = relight.relight_roi(
-                roi, cls_map, skin, bbox_roi,
-                strength, (ux, uy), 0.0,
+            patch, alpha = relight_engine.face_light_roi(
+                roi, cls_map, skin, bbox_roi, lm, strength, (ux, uy),
             )
             if not (alpha > 0.01).any():
                 continue
@@ -370,7 +382,7 @@ def scene_relight(img, params, providers, ctx=EMPTY):
     # 自然感：默认关闭全图太阳光辉（旧 bloom 会在人物 / 高光周围形成光晕层）；
     # 需要时显式传 _glow="on"（内部单测仍覆盖该通道）。
     relight_params.setdefault("_glow", "off")
-    out = depth_effects.relight(img, _near(img, ctx), relight_params)
+    out = relight_engine.relight(img, _near(img, ctx), relight_params)
     if faces and str(params.get("subject_light", "auto") or "auto") != "off":
         az = float(params.get("azimuth", 45))
         el = float(params.get("elevation", 35))

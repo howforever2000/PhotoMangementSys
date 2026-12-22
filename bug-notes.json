@@ -3,6 +3,52 @@
   "description": "编程过程 Bug 记录档案：记录遇到的 bug、原因、解决方案，供后续编程参考",
   "records": [
     {
+      "id": "BUG-2026-1222-002",
+      "date": "2026-12-22",
+      "status": "resolved",
+      "severity": "medium",
+      "title": "光影重塑观感与蒙版提亮无区别、缺少立体打光感；旧场景/人脸光场只是整体或局部的 EV 抬升",
+      "module": "python/ai_studio/depth_effects.py relight/_light_field、relight.py relight_roi、depth.py scene_relight/_subject_face_light",
+      "symptom": [
+        "用户反馈：现行光影重塑效果与蒙版提亮区别不大，看不到明确的受光面/背光面、投影、高光与冷暖分离",
+        "旧场测量：1600px 预览下场景光场几乎全图正向抬升（人像 p10=0.00/p50=+0.05/p90=+0.40 EV，城市图中位 +0.19 EV 且约 11% 像素顶到 255）",
+        "人脸只有椭圆穹顶 + 均匀补光，缺少鼻梁/眼窝/下颌的解析几何、自阴影与高光；色温只随亮度或统一偏色"
+      ],
+      "root_cause": {
+        "summary": "v2 柔光场解决了光晕和过曝，但光场本质是标量遮罩式 EV 抬升，没有从几何/光照模型求解方向性受光、可见性与高光",
+        "detail": [
+          "depth_effects._light_field 只用深度法线 + wrap 漫反射叠环境增益，光场未按画面中位数居中，整体偏正；缺少投影、AO、高光、色温的独立项",
+          "relight.relight_roi 的人脸是椭圆穹顶 + 方向增益 + 径向掩码 + 补光，本质是柔化蒙版，没有个体解剖结构（鼻、眉、眼窝、颧骨、嘴、下巴）与自阴影",
+          "旧管线没有全分辨率线性光 GPU 合成路径，只能 CPU 在 sRGB 折点上处理"
+        ]
+      },
+      "solution": {
+        "summary": "新增第一性原理打光引擎（CPU 参考 + WGSL GPU 合成趟）：法线 → wrap 漫反射 → 投影/AO → Blinn 高光 → 色温冷暖 → 零均值方向性 EV → 线性光软肩合成；人脸用 68 点解析曲面 + 高度场自阴影 + 高光",
+        "steps": [
+          "新增 python/ai_studio/relight_engine.py：scene_field 做几何法线+光度法线、投影、AO、高光、色温、居中自适应与暗图补光；face_field 做 68 点解析曲面、32 步自阴影、SFS 微法线、高光、可信度门槛与回落；compose_u8 线性光 headroom 软肩",
+          "新增 python/ai_studio/gpu/relight_engine.py：WGSL 全分辨率合成趟（分段 sRGB、EV 双线性 clamp 采样、exp2、统一软肩），device guard 与失败回落 CPU",
+          "depth.scene_relight 切到 relight_engine.relight；_subject_face_light 接入关键点几何路径并保留 relight_roi 回落",
+          "新增 17 项契约测试 test_relight_engine.py，既有 test_relight_natural 指向新入口；登记对比图 docs/images/relight-engine/ 与设计文档"
+        ]
+      },
+      "lessons": [
+        "打光感不是 EV 的高低，而是方向性结构：输出 EV 中位数必须≈0、p10<0、p90>0，同时高光与色温分离，才不会看起来像提亮蒙版。",
+        "光场项必须分别建模再合成：法线/受光、投影、AO、高光、色温各自的物理意义不同，合并成一个「补光」旋钮就必然退化成蒙版。",
+        "人脸光照需要解析曲面而不是高斯/椭圆穹顶：鼻梁、眼窝、下颌的结构来自解剖几何与自阴影，只有方向梯度没有结构就会像均匀提亮。",
+        "GPU 只承接全分辨率逐像素合成（O(像素) 最重的一项），光照场留在低分辨率 CPU 计算；这样既复用现有 wgpu/WGSL 栈，又保持数值一致（≤1 LSB）与可按需回落。",
+        "没有可信关键点时必须显式回落旧路径，不能硬套几何曲面，否则模型缺失场景会崩坏。"
+      ],
+      "related_files": [
+        "python/ai_studio/relight_engine.py",
+        "python/ai_studio/gpu/relight_engine.py",
+        "python/ai_studio/depth.py",
+        "python/tests/test_relight_engine.py",
+        "docs/光影重塑第一性原理打光引擎.md"
+      ],
+      "created_at": "2026-12-22T11:35:00+08:00",
+      "fixed_at": "2026-12-22T11:35:00+08:00"
+    },
+    {
       "id": "BUG-2026-1222-001",
       "date": "2026-12-22",
       "status": "resolved",
@@ -8512,5 +8558,5 @@
       "fixed_at": "2026-12-18T09:55:00+08:00"
     }
   ],
-  "updated": "2026-12-21T16:45:00+08:00"
+  "updated": "2026-12-22T11:35:00+08:00"
 }

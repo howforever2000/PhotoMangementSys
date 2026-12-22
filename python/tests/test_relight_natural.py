@@ -17,7 +17,7 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from ai_studio import depth, depth_effects as fx, faceparse, relight  # noqa: E402
+from ai_studio import depth, depth_effects as fx, faceparse, relight, relight_engine  # noqa: E402
 
 
 def _luma(arr):
@@ -93,7 +93,7 @@ class TestSceneRelightNaturalDefaults(unittest.TestCase):
         with patch.object(
             depth, "subject_analysis", return_value=([], np.zeros((120, 160), np.float32))
         ), patch.object(depth, "_near", return_value=self.z), patch.object(
-            depth.depth_effects, "relight",
+            depth.relight_engine, "relight",
             side_effect=lambda img, near, p: seen.update(p) or img,
         ):
             depth.scene_relight(self.img, {"intensity": 0.8, "auto_align": "off"}, None)
@@ -107,7 +107,7 @@ class TestSceneRelightNaturalDefaults(unittest.TestCase):
 
     def test_default_output_has_no_spatial_halo_on_uniform_scene(self):
         out = self._run({"intensity": 0.8, "auto_align": "off"})
-        ref = np.asarray(fx.relight(
+        ref = np.asarray(relight_engine.relight(
             self.img, self.z,
             {"intensity": 0.8, "azimuth": 45, "elevation": 35, "kelvin": 5500, "_glow": "off"},
         ))
