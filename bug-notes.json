@@ -3,6 +3,80 @@
   "description": "编程过程 Bug 记录档案：记录遇到的 bug、原因、解决方案，供后续编程参考",
   "records": [
     {
+      "id": "BUG-2026-1222-006",
+      "date": "2026-12-22",
+      "status": "resolved",
+      "severity": "medium",
+      "title": "景深虚化并排对比拖不动对焦框 + 原图栏不该出现对焦框：镜像框无事件处理却继承 pointer-events:auto，且交互框被放在原图侧",
+      "module": "src/views/AiWorkbench.vue bokehFrameActive/sideFocusStyle、src/components/workshop/ai/BokehFocusFrame.vue mirror prop",
+      "symptom": [
+        "用户反馈：创意工坊景深虚化，并排对比时拖不动对焦框；且并排时原图不应该有对焦框",
+        "原实现：左栏（原图）放交互框、右栏（效果图）放只读镜像框（mirror prop）；镜像框分支渲染 .bfr-box.bfr-mirror，继承 .bfr-box 的 pointer-events:auto，但没有任何 pointerdown/move 处理 —— 用户在效果图上拖到的是这个「死」框，视觉有 cursor:grab 却拖不动",
+        "用户口径：原图就是原图，框（含拖动）只属于效果图 —— 原实现把交互框放反了侧"
+      ],
+      "root_cause": {
+        "summary": "镜像框是只读投影却没有关掉指针事件（组件头注释声称 pointer-events 关闭，实现没有兑现）；交互框在原图侧与用户口径相反",
+        "detail": [
+          ".bfr-mirror 与 .bfr-box 是同一元素的两个 class（v-if/v-else 共用 .bfr-box 基类），pointer-events:auto 对镜像分支同样生效；镜像分支没有事件处理，指针被吃掉且无响应",
+          "并排布局（.wbc-side 左原图右效果）里交互框被定位在左半栏（sideFocusStyle width=calc(50% - 1px)，无 left 偏移），即原图侧；用户期望框在效果图上"
+        ]
+      },
+      "solution": {
+        "summary": "删除镜像框方案（死代码清理）：AiWorkbench 并排时把唯一的交互框定位到右栏（left: calc(50% + 1px), width: calc(50% - 1px)），原图栏不渲染任何框；BokehFocusFrame 删除 mirror prop / 镜像模板分支 / .bfr-mirror 样式",
+        "steps": [
+          "AiWorkbench.vue：删镜像框实例，sideFocusStyle 并排时加 left: calc(50% + 1px)；分割线模式不变（铺满全框）",
+          "BokehFocusFrame.vue：删 mirror prop、镜像 div 分支、.bfr-mirror 样式，更新头注释记录结论",
+          "验证：vue-tsc 通过、558 单测全过、Vite 编译三文件 200、无 sideMirrorStyle/bfr-mirror 残余；Playwright DOM 实测右半栏定位几何精确对齐（800 容器 bfrLeft=401/bfrW=399）"
+        ]
+      },
+      "lessons": [
+        "「只读投影」必须在 CSS 层兑现 pointer-events:none，注释声明不等于实现。",
+        "交互件归属要跟用户口径走：框是「选哪里清晰」的操作件，效果图才是虚化主体；原图保持纯净。",
+        "删除死分支比修补更轻量：mirror 方案整体废弃后 prop/模板/样式一并清掉。"
+      ],
+      "related_files": [
+        "src/views/AiWorkbench.vue",
+        "src/components/workshop/ai/BokehFocusFrame.vue"
+      ],
+      "created_at": "2026-12-22T16:40:00+08:00",
+      "fixed_at": "2026-12-22T16:40:00+08:00"
+    },
+    {
+      "id": "BUG-2026-1222-005",
+      "date": "2026-12-22",
+      "status": "resolved",
+      "severity": "high",
+      "title": "相册管理按年份/地点不显示相册：localStorage 持久化的「未入库」筛选在全部入库后把可见集合过滤成 0，墙板纯空白无提示",
+      "module": "src/views/AlbumList.vue scanFilter/visibleAlbums、模板空态",
+      "symptom": [
+        "用户反馈：相册管理按年份和地点不显示相册了（截图：左栏「未入库 0」高亮，正文「0 个相册 · 清除筛选」，墙板全空）",
+        "数据明明还在：页头读数相册 135 个、照片 30359 张 —— 只是没有一张墙板瓦片"
+      ],
+      "root_cause": {
+        "summary": "album-scan-filter=out（未入库）持久化在 localStorage，135 册全部已入库后 out 筛选把 visibleAlbums 过滤成空数组；按时间/按地点两个模式共用这条筛选，墙板渲染空集合就是一片白",
+        "detail": [
+          "用户之前点过左栏「未入库」，这个选择跨会话持久（与 sortMode 同一套做法）；全部入库后这个筛选的合法结果就是 0 —— 但页面没有任何空态解释",
+          "EmptyState 只在 store.albums.length===0（真没相册）时出现；「有相册但被筛选藏光」没有对应 UI"
+        ]
+      },
+      "solution": {
+        "summary": "加筛选空态：normalAlbums>0 且 visibleAlbums===0（非手动模式）时显示 EmptyState（🔍 没有符合筛选的相册 + 「清除筛选」按钮调 clearAllFilters）；不悄悄重置持久化筛选，保持既有设计",
+        "steps": [
+          "AlbumList.vue 模板在原有 EmptyState 之前插入筛选空态分支；EmptyState props 契约与组件定义核对一致"
+        ]
+      },
+      "lessons": [
+        "持久化筛选是「看不见的条件」：结果为空时必须给空态 + 出口，白屏会被读成数据丢失。",
+        "空态有两种：真没数据 vs 被筛选藏光 —— 只做前一种，后者才是用户恐慌的来源。",
+        "诊断顺序：先看截图里的高亮筛选再看代码，数据面排除后基本就是筛选问题。"
+      ],
+      "related_files": [
+        "src/views/AlbumList.vue"
+      ],
+      "created_at": "2026-12-22T16:40:00+08:00",
+      "fixed_at": "2026-12-22T16:40:00+08:00"
+    },
+    {
       "id": "BUG-2026-1222-004",
       "date": "2026-12-22",
       "status": "resolved",
@@ -37,7 +111,13 @@
         "透明描边 ≠ 没有描边：inset:0 的伪元素只盖 padding box，border-color:transparent 会留一条未被滤镜/颗粒覆盖的原始填充环，必须 border:0。",
         "改既有声明块会触发材质探针的纯增量回归 —— 需要给磨砂加视觉时要追加独立规则块。"
       ],
-      "related_files": ["src/assets/main.css", "src/theme/materials.ts", "src/theme/materials.test.ts", ".visual/probe-frost-real.mjs", ".visual/probe-material-registry.mjs"],
+      "related_files": [
+        "src/assets/main.css",
+        "src/theme/materials.ts",
+        "src/theme/materials.test.ts",
+        ".visual/probe-frost-real.mjs",
+        ".visual/probe-material-registry.mjs"
+      ],
       "created_at": "2026-12-22T14:53:00+08:00",
       "fixed_at": "2026-12-22T14:53:00+08:00"
     },

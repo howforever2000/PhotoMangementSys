@@ -2099,6 +2099,19 @@ function onKey(e: KeyboardEvent) {
       />
     </main>
 
+    <!-- 筛选为空的空态（BUG-2026-1222-005）：左栏筛选（入库 / 年份 / 地点）把可见集合
+         收窄到 0 时，墙板什么都不渲染就是一片空白 —— 用户把「未入库」筛选留在了
+         localStorage 里，全部相册入库后按年份 / 地点切换都是白屏，还以为相册丢了。
+         这里给出显式解释 + 一键清除；不悄悄重置筛选，持久化视图是既有设计。 -->
+    <EmptyState
+      v-if="!store.isLoading && normalAlbums.length > 0 && visibleAlbums.length === 0 && sortMode !== 'manual'"
+      icon="🔍"
+      title="没有符合筛选的相册"
+      description="当前筛选条件下没有相册，清除筛选即可恢复整面相册墙。"
+      action-label="清除筛选"
+      @action="clearAllFilters"
+    />
+
     <!-- 空状态引导（需求 §2.1，手动模式不显示） -->
     <EmptyState
       v-if="!store.isLoading && store.albums.length === 0 && sortMode !== 'manual'"

@@ -50,6 +50,7 @@ import RecipePicker from "../components/workshop/ai/RecipePicker.vue";
 import JobStepsPanel from "../components/workshop/ai/JobStepsPanel.vue";
 import WorkbenchCompare from "../components/workshop/ai/WorkbenchCompare.vue";
 import WorkbenchCollageDrop from "../components/workshop/ai/WorkbenchCollageDrop.vue";
+import BokehFocusFrame from "../components/workshop/ai/BokehFocusFrame.vue";
 import WorkbenchSteps from "../components/workshop/ai/WorkbenchSteps.vue";
 import WorkbenchTune from "../components/workshop/ai/WorkbenchTune.vue";
 import WorkbenchFilmstrip from "../components/workshop/ai/WorkbenchFilmstrip.vue";
@@ -432,6 +433,54 @@ const collageDropLayout = computed<CollageDropGeometry | null>(() => {
   const fdoc = frameStep ? parseFrameDoc(fRaw) ?? defaultFrameDoc() : null;
   return collageDropGeometry(cdoc, fdoc, aspect.value > 0 ? aspect.value : 1.5);
 });
+
+/* ---------------- 景深虚化：画面上的绿色对焦框（取代「对焦距离」滑条） ---------------- */
+/** 链条里第一个启用的景深虚化步（多次插入时只服务第一步，不随机改到别的步） */
+const bokehStep = computed<WbChainStep | null>(
+  () => wb.chain.find((s) => s.enabled && s.op === "depth_bokeh") ?? null,
+);
+/**
+ * 对焦框只在「看照片本身」时出现：链条模式、单张对比、有当前照片，且
+ * 不是合成链（加边框 / 拼图）—— 那时中栏是成品画布，框的坐标对不上照片。
+ *
+ * 分割线与并排两种对比方式都显示：
+ *   - 分割线：一个交互框（左右是同一张照片的同一坐标）；
+ *   - 并排：交互框只放在右栏（效果图）上 —— BUG-2026-1222-006 用户口径：
+ *     原图就是原图，不该出现对焦框；框是「选哪里清晰」的操作件，只属于效果图。
+ */
+const bokehFrameActive = computed(
+  () =>
+    wb.engine === "chain" &&
+    !!bokehStep.value &&
+    wb.viewMode === "loupe" &&
+    !composeChain.value &&
+    (viewerMode.value === "split" || viewerMode.value === "side") &&
+    previewReady.value &&
+    !!currentPath.value,
+);
+/** 对焦框绑定的步骤参数（0 = 最近、100 = 最远；与 `depth_effects.bokeh` 同口径） */
+const bokehFocus = computed(() => {
+  const f = Number(bokehStep.value?.params.focus ?? 30);
+  return Number.isFinite(f) ? f : 30;
+});
+/** 对焦框换算出的对焦距离写回该步参数 → 既有的防抖即时预览链路自动重算 */
+function onBokehFocus(value: number): void {
+  const step = bokehStep.value;
+  if (!step) return;
+  wb.setChainParam(step.uid, "focus", value);
+}
+
+/**
+ * 并排模式的两栏定位：`.wbc-side` 是 flex 左右各半、中间 2px 缝。
+ * 对焦框铺满整个 overlay，再用 left/宽度框住右栏（效果图侧）；
+ * 左栏原图不放框（BUG-2026-1222-006）。框内部的 contain 坐标换算不用改。
+ */
+const sideHalf = "calc(50% - 1px)";
+const sideFocusStyle = computed<Record<string, string>>(() => ({
+  left: viewerMode.value === "side" ? "calc(50% + 1px)" : "",
+  width: viewerMode.value === "side" ? sideHalf : "",
+  overflow: "hidden",
+}));
 
 /**
  * 落格：把胶片条拖来的照片替换到拼图的某一格。
@@ -1356,17 +1405,36 @@ const previewNote = computed(() => {
                   <span v-else-if="hasDepth && previewOn">正在生成光影预览…</span>
                   <span v-else>尚未出片 · 先跑样片，或直接批量套用</span>
                 </template>
-                <template v-if="collageDropActive && collageDropLayout" #overlay>
+                <template v-if="(collageDropActive && collageDropLayout) || bokehFrameActive" #overlay>
                   <WorkbenchCollageDrop
+                    v-if="collageDropActive && collageDropLayout"
                     :cells="collageDropLayout.cells"
                     :aspect="collageDropLayout.aspect"
                     @drop="onCollageCellDrop"
                   />
+                  <!-- 景深虚化对焦框：框在哪、哪最清晰；拖动/方向键写回该步 focus 参数。
+                       并排模式下布局是「左原图 + 2px 缝 + 右效果」，两个半栏各占一半，
+                       交互框放左栏原图，右栏效果图放同一位置的只读镜像框。 -->
+                  <!-- 景深虚化对焦框：框在哪、哪最清晰；拖动/方向键写回该步 focus 参数。
+                       BUG-2026-1222-006：并排模式下框只放在右栏（效果图）上，
+                       左栏原图不放框 —— 原图就是原图；且效果图上拖的必须是
+                       可交互的主框，不能是只读投影。 -->
+                  <template v-if="bokehFrameActive">
+                    <BokehFocusFrame
+                      :photo-path="currentPath"
+                      :aspect="aspect"
+                      :focus="bokehFocus"
+                      :disabled="busy"
+                      :style="viewerMode === 'side' ? sideFocusStyle : undefined"
+                      @focus="onBokehFocus"
+                    />
+                  </template>
                 </template>
               </WorkbenchCompare>
             </div>
             <div v-if="current" class="cmp-cap">
               <span class="cmp-name">{{ current.name }}</span>
+              <span v-if="bokehFrameActive" class="cmp-bokeh-hint">绿框 = 对焦点（拖动选择）</span>
               <span v-if="currentVerdict" class="cmp-verdict" :class="currentVerdict.verdict">
                 {{ verdictLabel(currentVerdict) }}
               </span>
@@ -2230,6 +2298,16 @@ const previewNote = computed(() => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* 景深虚化对焦框的图例（绿框 = 对焦点）：跟其它标题项同排，绿色呼应画面里的框 */
+.cmp-bokeh-hint {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, #46e28c 55%, transparent);
+  color: #46e28c;
+  font-size: 10.5px;
+  white-space: nowrap;
 }
 /* 对比方式切换（FEAT-274）：两粒分段小按钮，选中态描金 */
 .cmp-mode {
