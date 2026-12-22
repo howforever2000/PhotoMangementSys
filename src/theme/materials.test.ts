@@ -100,8 +100,8 @@ test("FEAT-298 磨砂档：注册为折射档，且带 rf-glass 的光学分级"
   assert.equal(frost?.backdrop, true);
   assert.equal(frost?.widget, "glass");
   assert.ok((frost?.budgetMaxSurfaces ?? 0) > 0, "折射档必须登记预算");
-  /* rf 的 Look::regular：暗玻璃 lum 0.80 / contrast 1.0，亮玻璃 lum 1.0 / contrast 0.9 */
-  assert.deepEqual(frost?.grade?.dark, [0.8, 1]);
+  /* FEAT-299：深底由 rf 的 0.80 改为提亮 1.06（星空壁纸再压暗只会发灰）；亮底沿用 rf 的 [1, 0.9]。 */
+  assert.deepEqual(frost?.grade?.dark, [1.06, 1]);
   assert.deepEqual(frost?.grade?.light, [1, 0.9]);
   /* 棱色必须两档都给（浅底 / 深底） */
   assert.ok(frost?.rim?.light.specular && frost?.rim?.dark.specular);

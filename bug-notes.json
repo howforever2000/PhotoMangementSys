@@ -3,6 +3,45 @@
   "description": "编程过程 Bug 记录档案：记录遇到的 bug、原因、解决方案，供后续编程参考",
   "records": [
     {
+      "id": "BUG-2026-1222-004",
+      "date": "2026-12-22",
+      "status": "resolved",
+      "severity": "medium",
+      "title": "磨砂玻璃档观感差：1px 描边 + 四边 inset 棱光构成「白框」，rf 的暗玻璃分级 0.8 在星空壁纸上把板面压灰",
+      "module": "src/assets/main.css body.mat-frost 令牌块、src/theme/materials.ts frost.grade",
+      "symptom": [
+        "用户反馈「磨砂玻璃的效果并不好，是不是要去掉框的白边」",
+        "真实 /home 像素采样（卡片顶部无文字横带，luma/255）：上边行 81.8、下边行 82.9，玻璃本身只有 41.1 —— 边比玻璃亮一倍，是全卡最抢眼的元素",
+        "板面发灰发闷：rf 的 lum 0.80 是对亮壁纸压暗的「暗玻璃」口径，叠在星空壁纸（中位亮度 0.017）上只会更灰；重模糊后玻璃带高频能量 std 仅 1.4，无任何磨砂质感纹理"
+      ],
+      "root_cause": {
+        "summary": "白框 = 1px 半透明描边（.glass-card 通用立体边）+ --shadow-1 里四条 inset 1px 棱光边；发灰 = rf 的暗玻璃分级 lum 0.80 与本项目深色壁纸方向相反；无质感 = 深底低频壁纸重模糊后没有可读高频",
+        "detail": [
+          "FEAT-298 把 rf 的 grade.dark=[0.8,1] 原样移植，但 rf 的 lum 0.80 语义是「暗玻璃把亮背景压到 80%」；本项目默认星空壁纸本来就极暗，再压 0.8 把玻璃带亮度压到 41.1（背景 20.5）",
+          "--shadow-1 沿用了 rf rim light 的四边等价物（上/左镜面 + 下/右暗壁各 1px inset），加上 .glass-card 自带的 1px 描边，两条 1px 线在小卡片上合并成一圈白框",
+          "纯模糊在近黑背景上不产生任何可读差异（FEAT-121 已有结论），磨砂档没有颗粒/柔光，只剩「半透明灰板」"
+        ]
+      },
+      "solution": {
+        "summary": "三件事一起修：去 1px 描边（border:0）+ --shadow-1 只留环境影（去四边 inset）；深底分级改提亮 1.06；::after 上叠柔光渐变（--frost-sheen）与 6% 细颗粒（--frost-grain）",
+        "steps": [
+          "materials.ts：frost.grade.dark [0.8,1] → [1.06,1]，tokenNames 登记两个新令牌",
+          "main.css：磨砂档令牌块 --shadow-1 收成纯环境影 + 定义 --frost-sheen/--frost-grain；新增磨砂 .glass-card/.m-glass 的 border:0 规则（透明描边仍占 1px，会留一条没被滤镜覆盖的填充环，必须 border:0）",
+          "柔光/颗粒作为独立声明块追加在 ::after 之后 —— 不改既有声明块（材质探针「纯增量」契约）",
+          "同步 materials.test（grade.dark=[1.06,1]）、probe-material-registry、probe-frost-real（新增 A10b/A10c 断言）"
+        ]
+      },
+      "lessons": [
+        "「边比玻璃亮一倍」这类问题肉眼只觉得怪，量化采样一行就能定位 —— 先采样再改。",
+        "移植光学参数要看口径方向：rf 的 lum 0.80 是压暗亮壁纸，深色壁纸上要反过来提亮（与 FEAT-121 液态深底 1.06 同一原理）。",
+        "透明描边 ≠ 没有描边：inset:0 的伪元素只盖 padding box，border-color:transparent 会留一条未被滤镜/颗粒覆盖的原始填充环，必须 border:0。",
+        "改既有声明块会触发材质探针的纯增量回归 —— 需要给磨砂加视觉时要追加独立规则块。"
+      ],
+      "related_files": ["src/assets/main.css", "src/theme/materials.ts", "src/theme/materials.test.ts", ".visual/probe-frost-real.mjs", ".visual/probe-material-registry.mjs"],
+      "created_at": "2026-12-22T14:53:00+08:00",
+      "fixed_at": "2026-12-22T14:53:00+08:00"
+    },
+    {
       "id": "BUG-2026-1222-003",
       "date": "2026-12-22",
       "status": "resolved",

@@ -139,11 +139,16 @@ export const MATERIALS: readonly MaterialDef[] = [
       "--liquid-depth",
       "--liquid-highlight",
       "--frost-edge",
+      "--frost-sheen",
+      "--frost-grain",
     ],
     budgetMaxSurfaces: 3,
-    /* rf 的 Look::regular：暗玻璃把背后压到 80%（lum 0.80）、对比保持 1.0；
-       亮玻璃保持亮度、对比降到 0.9。 */
-    grade: { light: [1, 0.9], dark: [0.8, 1] },
+    /* FEAT-299：深底分级由 rf 的 0.80 改为 1.06（提亮）。
+       rf 的 Look::regular 里 lum 0.80 是「暗玻璃」对亮壁纸的压暗；我们的默认壁纸是星空
+       （中位亮度 0.017），再压到 0.8 只会把板面压成一块灰紫塑料——实测真实 /home 上
+       玻璃带亮度 41.1（背景 20.5），去掉 0.8 换成 1.06 后 54.5，才从壁纸上「立起来」，
+       与 FEAT-121 液态在深底提一档（1.06）同一条原理。亮底沿用 rf：lum 1 / contrast 0.9。 */
+    grade: { light: [1, 0.9], dark: [1.06, 1] },
     /* rf 的 rim gain 0.25 / shade 0.03：比液态更淡（磨砂厚，光本来就柔） */
     rim: {
       light: { specular: "rgba(255,255,255,0.62)", depth: "rgba(18,28,24,0.12)" },

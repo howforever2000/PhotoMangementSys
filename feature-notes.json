@@ -12289,7 +12289,41 @@
       ],
       "created_at": "2026-12-22T04:20:00+08:00",
       "updated_at": "2026-12-22T04:20:00+08:00"
+    },
+    {
+      "id": "FEAT-299",
+      "name": "磨砂玻璃去白框与观感修复：去 1px 描边与四边 inset 棱光、深底改提亮 1.06、加柔光渐变与细颗粒",
+      "module": "src/theme/materials.ts、src/assets/main.css、src/theme/materials.test.ts、.visual/probe-frost-real.mjs、.visual/probe-material-registry.mjs",
+      "status": "done",
+      "purpose": "用户反馈 FEAT-298 的磨砂玻璃「效果不好」并怀疑是框的白边。实测确认根因是三层叠加：1px 半透明描边 + --shadow-1 四条 inset 棱光边 + rf 的暗玻璃分级 0.8 把板面压到亮度 41（背景 20.5），边比玻璃亮一倍，读起来像「包了一圈塑料框的灰紫板」。",
+      "implementation": {
+        "去白框（量化依据）": ".visual/_frost_diag.mjs 在真实 /home 上采样卡片顶部无文字横带：现状上边行 luma 81.8、下边行 82.9，玻璃本身 41.1。去掉描边 + 四边 inset 后边行落到 49/50（与玻璃同档）。写 border:0 而非 border-color:transparent —— 透明描边仍占 1px，::after(inset:0) 只盖 padding box，会留下一条没被滤镜覆盖的原始填充环。",
+        "深底分级 0.8 → 1.06": "rf 的 lum 0.80 是「暗玻璃压亮壁纸」的口径；本项目默认壁纸是星空（中位亮度 0.017），再压只会发灰。改提亮 1.06 后玻璃带 41.1 → 54.5，与 FEAT-121 液态深底提一档同一条原理。亮底沿用 rf 的 [1, 0.9]。materials.ts 的 grade.dark 改为 [1.06, 1]。",
+        "柔光 + 颗粒补受光": "去掉硬边后受光交回给 ::after 上叠的两层静态背景：--frost-sheen（135deg，10% 白衰减到 48% 透明，单光源 -135°）+ --frost-grain（6% 细颗粒 SVG feTurbulence，0.9 频率）。颗粒解决深底星空重模糊后无可读纹理的问题（玻璃带高频能量 std 1.4 → 2.71），把「磨砂」从「半透明」里分出来。对照试过 4 档柔光强度与有/无颗粒组合。",
+        "追加热而不改": "柔光/颗粒作为独立声明块追加在磨砂 ::after 之后 —— 材质探针的「纯增量」契约要求既有选择器家族的声明块一字不改（先把两行塞进既有块时探针 7 个家族全部 FAIL，改回追加式后 ALL PASS）。新令牌 --frost-sheen / --frost-grain 登记进注册表 tokenNames。"
+      },
+      "highlights": [
+        "用户的直觉是对的：白框确实是观感差的主因之一，但不是全部 —— 分级 0.8 压暗 + 无纹理同样致命；三件事一起修才成立。",
+        "所有判断都有像素数据：边行 81.8 vs 玻璃 41.1（白框）、std 1.4→2.71（颗粒）、41.1→54.5（提亮）。",
+        "真实页面 A/B 差分确认折射仍只在边缘环带（bandL 16.6 / center 0.29）。"
+      ],
+      "tests": [
+        "npm test：558 全绿（materials.test 的 grade.dark 断言同步为 [1.06, 1]）。",
+        "npx vue-tsc --noEmit：0 error；npm run build：成功（3.95s）。",
+        ".visual/probe-material-registry.mjs：ALL PASS（7 个既有声明块家族纯增量全过）。",
+        ".visual/probe-frost-real.mjs：真实 /home 28 项断言 ALL PASS（含新增 A10b 柔光+颗粒、A10c border-top-width=0、A5 分级 1.06）。"
+      ],
+      "related_files": [
+        "src/theme/materials.ts",
+        "src/assets/main.css",
+        "src/theme/materials.test.ts",
+        ".visual/probe-frost-real.mjs",
+        ".visual/probe-material-registry.mjs"
+      ],
+      "keywords": ["磨砂玻璃", "白框", "去描边", "柔光", "颗粒", "frost-sheen", "frost-grain", "提亮", "FEAT-299"],
+      "created_at": "2026-12-22T14:53:00+08:00",
+      "updated_at": "2026-12-22T14:53:00+08:00"
     }
   ],
-  "updated": "2026-12-22T13:58:47+08:00"
+  "updated": "2026-12-22T14:53:00+08:00"
 }
