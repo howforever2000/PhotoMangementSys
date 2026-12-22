@@ -27,6 +27,11 @@ STYLES: dict[str, dict] = {
         "vibrance": 0.18,
         "warmth": 0.0,
         "wb": 0.65,
+        # 颜色层次（2026-12-21）：非主色收敛 / 互补去灰 / 高光降彩 / 暗部去杂
+        "pk": 0.14,
+        "cp": 0.10,
+        "high_desat": 0.08,
+        "shadow_clean": 0.04,
     },
     "vivid": {
         "name": "鲜明",
@@ -35,6 +40,10 @@ STYLES: dict[str, dict] = {
         "vibrance": 0.32,
         "warmth": 0.02,
         "wb": 0.70,
+        "pk": 0.20,
+        "cp": 0.14,
+        "high_desat": 0.10,
+        "shadow_clean": 0.05,
     },
     "warm": {
         "name": "暖调",
@@ -43,6 +52,10 @@ STYLES: dict[str, dict] = {
         "vibrance": 0.20,
         "warmth": 0.06,
         "wb": 0.55,
+        "pk": 0.14,
+        "cp": 0.10,
+        "high_desat": 0.07,
+        "shadow_clean": 0.04,
     },
     "cool": {
         "name": "冷调",
@@ -51,6 +64,10 @@ STYLES: dict[str, dict] = {
         "vibrance": 0.18,
         "warmth": -0.06,
         "wb": 0.60,
+        "pk": 0.14,
+        "cp": 0.10,
+        "high_desat": 0.08,
+        "shadow_clean": 0.04,
     },
 }
 
@@ -119,6 +136,58 @@ _GLOW_GAIN = 0.75     # glow=1 时满权重处增益 +75%（默认 10% 档 ≈ +
 # 旧版写死的 0.5 —— 自然档的既有行为一个字节都不变，只把另外三档的意图接回来。
 _WB_GAIN = 0.77
 
+# ---------------- 感知灰度层（2026-12-21）：L* 域影调 + 彩度联动 ----------------
+# 旧的影调四步（黑白场 / gamma / S 曲线）都乘在 RGB 三通道上：高饱和色被推亮时
+# 撞色域边界、被压暗时彩度跟着掉。现在统一在 CIELAB L*（0~100）上做，色相固定，
+# 彩度按明度比做幂函数联动（指数 0.6，夹在 0.85~1.15，放大时按 headroom 回收）。
+# 仍是纯逐色函数 → 照原样烘进 33³ LUT。
+_L_MEAN_BAND = (0.43, 0.53)   # L*/100 的合理曝光带（≈ 旧 luma 带 [0.40, 0.50]）
+_CHROMA_TONE_GAMMA = 0.6      # 彩度随明度联动指数：高光滚降时彩度自然收敛、暗部不压灰
+_CHROMA_TONE_LO = 0.85
+_CHROMA_TONE_HI = 1.15
+
+# ---------------- 颜色层次：主色 / 互补（逐色可烘 LUT） ----------------
+# 主色按「面积最多」取：有色像素（C≥12、L*≥12）的 36 格色相直方图，按彩度显著度加权，
+# 环形平滑两遍后贪心取峰（间隔 ≥40°、最多 5 个、覆盖率 ≥4%）。无有效主色（黑白/低饱和）
+# 返回空表 → 整层跳过（no-op）。
+_PALETTE_BINS = 36
+_PALETTE_MIN_SEP = 40.0
+_PALETTE_MIN_CHROMA = 12.0
+_PALETTE_MIN_L = 12.0
+_PALETTE_MAX_PEAKS = 5
+_PALETTE_MIN_COVERAGE = 0.04
+_PALETTE_MIN_COLORED_FRAC = 0.03
+_PALETTE_SIGMA_P = 28.0       # 主色保护高斯宽（度）
+_PALETTE_SIGMA_C = 24.0       # 互补去灰高斯宽（度）
+_PALETTE_CODOM_DEG = 35.0     # 互补色相落在另一主色 ±35° 内 → 视为双主色和谐，不压
+_PALETTE_NEUTRAL_LO = 4.0     # 近中性像素（C<4）色相不稳定，不参与主色/互补调制
+_PALETTE_NEUTRAL_HI = 12.0
+_SKIN_HUE_CENTER = 52.0       # Lab 肤色色相带（度）：30°~70° 软保护
+_SKIN_HUE_SIGMA = 20.0
+_SKIN_PROTECT = 0.75          # 肤色带内主色/互补调制向 1 拉回的比例
+_CHROMA_REDUCE_FLOOR = 0.72   # 非主色/互补/影调带叠加后的彩度缩减下限（防发灰）
+
+# ---------------- 影调带：暗部 / 高光分别调节 ----------------
+_SH_LO, _SH_HI = 0.18, 0.42   # 暗部权重 1→0 的 L* 过渡带（L*/100）
+_HI_LO, _HI_HI = 0.58, 0.85   # 高光权重 0→1 的过渡带
+_BAND_CAST_MIN = 3.0          # 带内偏色与中间调差 <3 Lab 单位视为一致，不修
+_BAND_CAST_GAIN = 0.25        # 只修差异的 1/4
+_BAND_CAST_CAP = 2.5          # 单带修正幅度上限（Lab 单位）
+
+# ---------------- 人像 / 肤色蒙版（LUT 之后的空间步骤） ----------------
+# 调色 LUT 是逐色的，蒙版带空间信息，不能进 LUT：protect_portrait 在查表后按蒙版
+# 把肤色色相/彩度拉回原图锚点（肤色不能改变太多），并做自然偏白（小幅提亮 + 轻微
+# 收彩 + 色相往黄 1.2°）。全部零模型、确定性；蒙版覆盖率过低 → 原样返回。
+_PORTRAIT_FAIR_L = 1.4        # 满力度中间调 L* 提亮量（自然偏白一点）
+_PORTRAIT_FAIR_CHROMA = 0.04  # 彩度相对收（白皙=白净，不是更红）
+_PORTRAIT_FAIR_HUE = 1.2      # 色相往黄偏（度）
+_PORTRAIT_PROTECT = 0.85      # 肤色向原图色相/彩度锚点拉回比例
+_PORTRAIT_HL_FULL = 65.0      # L*≤65 提亮满权重
+_PORTRAIT_HL_SAFE = 82.0      # L*≥82（额头油光/鼻尖反光）完全不动
+_PORTRAIT_SH_LO = 8.0         # L*≤8 深阴影不动
+_PORTRAIT_SH_HI = 25.0        # L*≥25 满权重
+_PORTRAIT_MIN_COVERAGE = 0.002
+
 
 @dataclass(frozen=True)
 class GradeStats:
@@ -139,6 +208,14 @@ class GradeStats:
     pivot: float = 0.45     # S 曲线的不动点（已换算到影调之后的亮度域）
     # 「光晕」的高光点亮（0~1，缺省 0 = 不加）—— 与 clarity 局部层次同一个生效强度
     glow: float = 0.0
+    # ---- 颜色层次（2026-12-21）：全部带默认值，缺省 = 整层不启用（旧构造仍恒等） ----
+    palette: tuple = ()            # ((色相度, 覆盖率), ...)，空 = 无主色（黑白/低饱和）
+    pk: float = 0.0                # 非主色收敛强度（0 = 关）
+    cp: float = 0.0                # 互补去灰强度（0 = 关）
+    high_desat: float = 0.0        # 高光彩度收敛（0 = 关）
+    shadow_clean: float = 0.0      # 暗部去杂（0 = 关）
+    shadow_cast: tuple = (0.0, 0.0)  # 暗部相对中间调的偏色修正 (da, db)
+    high_cast: tuple = (0.0, 0.0)    # 高光相对中间调的偏色修正 (da, db)
 
     def as_meta(self) -> dict:
         return {
@@ -152,6 +229,13 @@ class GradeStats:
             "contrast": round(self.contrast, 4),
             "pivot": round(self.pivot, 4),
             "glow": round(self.glow, 4),
+            "palette": [[round(float(h), 1), round(float(c), 4)] for h, c in (self.palette or ())],
+            "pk": round(self.pk, 4),
+            "cp": round(self.cp, 4),
+            "highDesat": round(self.high_desat, 4),
+            "shadowClean": round(self.shadow_clean, 4),
+            "shadowCast": [round(float(v), 3) for v in (self.shadow_cast or (0.0, 0.0))],
+            "highCast": [round(float(v), 3) for v in (self.high_cast or (0.0, 0.0))],
         }
 
 
@@ -236,6 +320,22 @@ def _clamp_output(stats: GradeStats) -> GradeStats:
         contrast=float(np.clip(stats.contrast, 1.0, _CONTRAST_MAX)),
         pivot=float(np.clip(stats.pivot, 0.12, 0.70)),
         glow=float(np.clip(stats.glow, 0.0, 1.0)),
+        palette=tuple(
+            (float(h) % 360.0, float(np.clip(c, 0.0, 1.0)))
+            for h, c in (stats.palette or ())
+        ),
+        pk=float(np.clip(stats.pk, 0.0, 0.35)),
+        cp=float(np.clip(stats.cp, 0.0, 0.35)),
+        high_desat=float(np.clip(stats.high_desat, 0.0, 0.35)),
+        shadow_clean=float(np.clip(stats.shadow_clean, 0.0, 0.35)),
+        shadow_cast=(
+            float(np.clip((stats.shadow_cast or (0.0, 0.0))[0], -3.0, 3.0)),
+            float(np.clip((stats.shadow_cast or (0.0, 0.0))[1], -3.0, 3.0)),
+        ),
+        high_cast=(
+            float(np.clip((stats.high_cast or (0.0, 0.0))[0], -3.0, 3.0)),
+            float(np.clip((stats.high_cast or (0.0, 0.0))[1], -3.0, 3.0)),
+        ),
     )
 
 
@@ -264,16 +364,18 @@ def _analyze_small(small_u8: np.ndarray, style: str = DEFAULT_STYLE,
     cfg = STYLES.get(style) or STYLES[DEFAULT_STYLE]
     small = small_u8.astype(np.float32) / 255.0
     lum = _luma(small)
+    # 感知灰度层：黑白场 / gamma / S 曲线都改在 L*（0~100）上定义，先算一次浮点 Lab
+    lab_s = _rgb_to_lab_f(small)
+    l01 = np.clip(lab_s[..., 0] / 100.0, 0.0, 1.0)
 
-    black, white = _levels(lum, small)
+    black, white = _levels(l01, small)
 
-    # 中间调 gamma：目标从常数 0.46 改为「合理曝光带 [0.40, 0.50]」——
-    # 均亮已在带内的图 gamma=1（不动亮度）；欠曝图向上修、过曝图向下修，
-    # gamma 区间同步收紧到 [0.85, 1.30]（原 [0.75, 1.35] 的 0.75 端正是
-    # 把正常图拉亮 20% 的那档）。
-    mean_lum = float(np.clip(lum.mean(), 0.02, 0.98))
-    target = float(np.clip(mean_lum, 0.40, 0.50))
-    gamma = float(np.clip(np.log(target) / np.log(max(mean_lum, 1e-4)), 0.85, 1.30))
+    # 中间调 gamma：目标从常数 0.46 改为「合理曝光带」—— L*/100 的 [0.43, 0.53]
+    # 对应旧 luma 的 [0.40, 0.50]；均亮已在带内的图 gamma=1（不动亮度）；欠曝图
+    # 向上修、过曝图向下修，区间收紧到 [0.85, 1.30]。
+    mean_l = float(np.clip(l01.mean(), 0.02, 0.98))
+    target = float(np.clip(mean_l, _L_MEAN_BAND[0], _L_MEAN_BAND[1]))
+    gamma = float(np.clip(np.log(target) / np.log(max(mean_l, 1e-4)), 0.85, 1.30))
 
     # 白平衡：灰世界假设。**自适应地决定要不要动**：
     #   - 用中间调像素（亮度 8%~92% 分位之间）统计，排除死黑死白与高光溢出；
@@ -305,12 +407,23 @@ def _analyze_small(small_u8: np.ndarray, style: str = DEFAULT_STYLE,
     def toward(derived: float, neutral: float) -> float:
         return neutral + (derived - neutral) * s
 
-    # S 曲线的不动点：取**影调之后**的亮度中位数（拉伸 + gamma 之后的位置），
+    # S 曲线的不动点：取**影调之后**的感知明度中位数（拉伸 + gamma 之后的位置），
     # 这样「加对比」不会顺带改变整体明暗 —— pivot 两侧对称地拉开。
     span = max(white - black, 1e-4)
-    median = float(np.percentile(lum, 50.0))
+    median = float(np.percentile(l01, 50.0))
     pivot = float(np.clip((median - black) / span, 0.02, 0.98) ** gamma)
     contrast = 1.0 + float(cfg.get("contrast", 0.0)) * _CONTRAST_GAIN
+
+    # 颜色层次：主色（按面积取 3~5 个）+ 影调带偏色（只在带间明显不一致时修）
+    # 力度 0 时全部归零/空表 → 逐色映射严格恒等（既有语义）。
+    palette = _analyze_palette(lab_s) if s > 1e-6 else ()
+    sh_cast, hi_cast = _analyze_bands(lab_s) if s > 1e-6 else ((0.0, 0.0), (0.0, 0.0))
+    pk = float(cfg.get("pk", 0.0)) * s
+    cp = float(cfg.get("cp", 0.0)) * s
+    high_desat = float(cfg.get("high_desat", 0.0)) * s
+    shadow_clean = float(cfg.get("shadow_clean", 0.0)) * s
+    sh_cast = (sh_cast[0] * s, sh_cast[1] * s)
+    hi_cast = (hi_cast[0] * s, hi_cast[1] * s)
 
     return _clamp_output(
         GradeStats(
@@ -329,6 +442,13 @@ def _analyze_small(small_u8: np.ndarray, style: str = DEFAULT_STYLE,
             pivot=pivot,
             # 高光点亮与 clarity 用同一个生效强度（0 = 不加，与旧版逐字节一致）。
             glow=float(np.clip(glow, 0.0, 1.0)),
+            palette=palette,
+            pk=pk,
+            cp=cp,
+            high_desat=high_desat,
+            shadow_clean=shadow_clean,
+            shadow_cast=sh_cast,
+            high_cast=hi_cast,
         )
     )
 
@@ -560,48 +680,402 @@ def _vibrance_lch(x: np.ndarray, amount: float) -> np.ndarray:
 # 唯一的不同是末尾**不裁剪**，所以本文件只定义那个函数，不定义常量。
 
 
+# ---------------- 颜色层次 / 影调带 / 人像蒙版实现（2026-12-21） ----------------
+# 下面除 _skin_mask / protect_portrait（LUT 之后的空间步骤）外，全部只依赖单个输入颜色，
+# 因此 eval_colors 仍可原样烘成 33³ LUT。
+_LAB_D = 6.0 / 29.0
+
+
+def _smoothstep_np(v, lo: float, hi: float):
+    """标量/数组通用 smoothstep：v≤lo → 0，v≥hi → 1，中间三次缓动。"""
+    t = np.clip((np.asarray(v, dtype=np.float32) - lo) / max(hi - lo, 1e-6), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _hue_dist_deg(h, center: float):
+    """环形色相角距离（度），结果 ∈ [0, 180]。"""
+    d = (np.asarray(h, dtype=np.float32) - center + 180.0) % 360.0 - 180.0
+    return np.abs(d)
+
+
+def _rgb_to_lab_f(rgb: np.ndarray) -> np.ndarray:
+    """浮点 sRGB（0~1）→ CIELAB（float32）。
+
+    与 colortransfer.rgb_to_lab 同一套矩阵/白点/分段函数，区别是不走 uint8 量化：
+    逐色映射（LUT 烘焙）与蒙版回拉都在浮点域完成，避免每一步都损失 8bit 精度。
+    """
+    x = np.maximum(np.asarray(rgb, dtype=np.float32), 0.0)
+    lin = np.where(x <= 0.04045, x / 12.92, np.power((x + 0.055) / 1.055, 2.4))
+    xyz = (lin @ colortransfer._M.T) / colortransfer._WHITE
+    d3 = _LAB_D ** 3
+
+    def f(t):
+        return np.where(t > d3, np.cbrt(t), t / (3.0 * _LAB_D * _LAB_D) + 4.0 / 29.0)
+
+    fx, fy, fz = f(xyz[..., 0]), f(xyz[..., 1]), f(xyz[..., 2])
+    return np.stack([116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)],
+                    axis=-1).astype(np.float32)
+
+
+def _lab_to_rgb_f(lab: np.ndarray, clip_upper: bool = True) -> np.ndarray:
+    """CIELAB → 浮点 sRGB。clip_upper=False 时允许 >1（上限 1.6），留给高光肩部收口。"""
+    arr = np.asarray(lab, dtype=np.float32)
+    L, a, b = arr[..., 0], arr[..., 1], arr[..., 2]
+    fy = (L + 16.0) / 116.0
+    fx = fy + a / 500.0
+    fz = fy - b / 200.0
+
+    def finv(t):
+        return np.where(t > _LAB_D, t * t * t, 3.0 * _LAB_D * _LAB_D * (t - 4.0 / 29.0))
+
+    xyz = np.stack([finv(fx), finv(fy), finv(fz)], axis=-1) * colortransfer._WHITE
+    lin = np.maximum(xyz @ colortransfer._MINV.T, 0.0)
+    lin = np.minimum(lin, 1.0 if clip_upper else 4.0)
+    srgb = np.where(lin <= 0.0031308, lin * 12.92,
+                    1.055 * np.power(np.maximum(lin, 1e-8), 1.0 / 2.4) - 0.055)
+    return np.clip(srgb, 0.0, 1.0 if clip_upper else 1.6).astype(np.float32)
+
+
+def _analyze_palette(lab_s: np.ndarray) -> tuple:
+    """主色检测（按面积）：返回 ((色相度, 覆盖率), ...) 按覆盖率降序，空表 = 无主色。
+
+    只看「有效有色像素」（C≥12 且 L*≥12）；色相 36 格直方图按彩度显著度加权，
+    环形 1-2-1 平滑两遍后贪心取峰：峰间至少 40°、最多 5 个、覆盖率（±30° 内有色
+    像素占比）至少 4%。黑白/低饱和图直接返回空表 → 整层不启用（no-op）。
+    """
+    L = lab_s[..., 0]
+    a = lab_s[..., 1]
+    b = lab_s[..., 2]
+    C = np.hypot(a, b)
+    total = int(L.size)
+    if total <= 0:
+        return ()
+    colored = (C >= _PALETTE_MIN_CHROMA) & (L >= _PALETTE_MIN_L)
+    n_col = int(colored.sum())
+    if n_col < max(50, int(_PALETTE_MIN_COLORED_FRAC * total)):
+        return ()
+    hc = np.degrees(np.arctan2(b[colored], a[colored])) % 360.0
+    cc = C[colored]
+    w = _smoothstep_np(cc, _PALETTE_MIN_CHROMA, 30.0)
+    bin_w = 360.0 / _PALETTE_BINS
+    bins = np.floor(hc / bin_w).astype(np.int32) % _PALETTE_BINS
+    hist = np.bincount(bins, weights=w, minlength=_PALETTE_BINS).astype(np.float64)
+    if float(hist.sum()) <= 0.0:
+        return ()
+    for _ in range(2):
+        hist = 0.25 * np.roll(hist, 1) + 0.5 * hist + 0.25 * np.roll(hist, -1)
+    peaks: list[tuple[float, float]] = []
+    for idx in np.argsort(hist)[::-1]:
+        if hist[idx] <= 0.0 or len(peaks) >= _PALETTE_MAX_PEAKS:
+            break
+        hue = float((idx + 0.5) * bin_w)
+        if any(float(_hue_dist_deg(hue, p[0])) < _PALETTE_MIN_SEP for p in peaks):
+            continue
+        cov = float((_hue_dist_deg(hc, hue) <= 30.0).mean())
+        if cov < _PALETTE_MIN_COVERAGE:
+            continue
+        peaks.append((hue, cov))
+    if not peaks:
+        return ()
+    peaks.sort(key=lambda p: -p[1])
+    return tuple(peaks)
+
+
+def _analyze_bands(lab_s: np.ndarray):
+    """影调带偏色分析：返回 (shadow_cast, high_cast)，各为相对中间调的 (da, db) 修正量。
+
+    中间调 = L*/100 ∈ [0.35, 0.65]；暗部 < 0.30；高光 > 0.70。某带均值与中间调
+    差 < 3 Lab 单位视为一致不修；否则只修差异的 1/4，且单带幅度上限 2.5。
+    """
+    L = lab_s[..., 0]
+    a = lab_s[..., 1]
+    b = lab_s[..., 2]
+    l01 = np.clip(L / 100.0, 0.0, 1.0)
+    mid = (l01 >= 0.35) & (l01 <= 0.65)
+    if not mid.any():
+        return (0.0, 0.0), (0.0, 0.0)
+    ma = float(a[mid].mean())
+    mb = float(b[mid].mean())
+    out = []
+    for m in (l01 < 0.30, l01 > 0.70):
+        if not m.any():
+            out.append((0.0, 0.0))
+            continue
+        da = float(a[m].mean()) - ma
+        db = float(b[m].mean()) - mb
+        mag = float(np.hypot(da, db))
+        if mag <= _BAND_CAST_MIN:
+            out.append((0.0, 0.0))
+            continue
+        k = min(_BAND_CAST_GAIN, _BAND_CAST_CAP / mag)
+        out.append((-da * k, -db * k))
+    return out[0], out[1]
+
+
+def _tone_active(stats: GradeStats) -> bool:
+    """影调层是否有任何一步不是恒等（全恒等时跳过 Lab 往返，保证 strength=0 严格恒等）。"""
+    return (abs(stats.black) > 1e-6 or abs(stats.white - 1.0) > 1e-6
+            or abs(stats.gamma - 1.0) > 1e-3 or abs(stats.contrast - 1.0) > 1e-3)
+
+
+def _tone_lab(x: np.ndarray, stats: GradeStats) -> np.ndarray:
+    """感知灰度层：黑白场 / gamma / S 曲线统一在 CIELAB L* 上做，彩度按明度比联动。
+
+    旧做法把这三步乘在 RGB 三通道上：高饱和色被推亮时撞色域边界、被压暗时彩度
+    跟着掉。现在只改 L*，色相保持，彩度乘 (L_new/L_old)^0.6（夹在 0.85~1.15，
+    放大时按 headroom 回收），返回浮点 RGB（可能 >1，留给高光肩部收口）。
+    """
+    lab = _rgb_to_lab_f(x)
+    l_in = np.clip(lab[..., 0] / 100.0, 0.0, 1.0)
+    span = max(stats.white - stats.black, 1e-4)
+    l = np.clip((l_in - stats.black) / span, 0.0, 1.0)
+    if abs(stats.gamma - 1.0) > 1e-3:
+        l = np.power(l, stats.gamma)
+    if abs(stats.contrast - 1.0) > 1e-3:
+        l = _contrast_curve(l, stats.pivot, stats.contrast).astype(np.float32)
+    ratio = l / np.maximum(l_in, 1e-3)
+    mult = np.clip(np.power(np.maximum(ratio, 1e-4), _CHROMA_TONE_GAMMA),
+                   _CHROMA_TONE_LO, _CHROMA_TONE_HI)
+    a0 = lab[..., 1]
+    b0 = lab[..., 2]
+    if bool(np.any(mult > 1.0001)):
+        base = np.stack([l * 100.0, a0, b0], axis=-1)
+        hr = _chroma_headroom(base)
+        mult = np.where(mult > 1.0001, np.minimum(mult, np.maximum(hr, 1.0)), mult)
+    out_lab = np.stack([l * 100.0, a0 * mult, b0 * mult], axis=-1)
+    return _lab_to_rgb_f(out_lab, clip_upper=False)
+
+
+def _grade_chroma(x: np.ndarray, stats: GradeStats) -> np.ndarray:
+    """颜色层次层（一次 Lab 往返完成）：饱和度/自然饱和度 + 主色互补 + 影调带。
+
+    1. 整体饱和度 × 自然饱和度（淡色多动、艳色少动，沿用 _C_SOFT 权重）；
+    2. 主色原理：非主色（按色相高斯距离）彩度 × (1 - pk)，主色本身保持；
+    3. 互补色原理：主色的互补色相（±24°）彩度 × (1 - cp)；若互补色相正好是
+       另一个主色（双主色和谐）则不压；
+    4. 影调带：高光降彩 (1 - high_desat) / 暗部去杂 (1 - shadow_clean)；
+    5. 肤色带（Lab 色相 52°±20°）把以上调制向 1 拉回 _SKIN_PROTECT；
+    6. 缩减下限 _CHROMA_REDUCE_FLOOR 防发灰；放大按 headroom 回收；
+    7. 带内偏色修正 (shadow_cast / high_cast) 按 L* 权重叠加。
+
+    参数全部中性时原样返回（strength=0 严格恒等）。
+    """
+    sat = float(stats.saturation)
+    vib = float(stats.vibrance)
+    pal = tuple(stats.palette or ())
+    pk = float(stats.pk) if pal else 0.0
+    cp = float(stats.cp) if pal else 0.0
+    hd = float(stats.high_desat)
+    sc = float(stats.shadow_clean)
+    sh_cast = stats.shadow_cast or (0.0, 0.0)
+    hi_cast = stats.high_cast or (0.0, 0.0)
+    sh_a, sh_b = float(sh_cast[0]), float(sh_cast[1])
+    hi_a, hi_b = float(hi_cast[0]), float(hi_cast[1])
+    neutral = (abs(sat - 1.0) < 1e-3 and vib < 1e-3
+               and pk < 1e-4 and cp < 1e-4 and hd < 1e-4 and sc < 1e-4
+               and abs(sh_a) < 1e-4 and abs(sh_b) < 1e-4
+               and abs(hi_a) < 1e-4 and abs(hi_b) < 1e-4)
+    if neutral:
+        return x
+
+    lab = _rgb_to_lab_f(x)
+    L, a, b = lab[..., 0], lab[..., 1], lab[..., 2]
+    C = np.hypot(a, b)
+    h = np.degrees(np.arctan2(b, a)) % 360.0
+    l01 = np.clip(L / 100.0, 0.0, 1.0)
+
+    scale = np.full_like(C, sat)
+    if vib > 1e-4:
+        w_v = np.clip(1.0 - C / _C_SOFT, 0.0, 1.0)
+        scale = scale * (1.0 + vib * w_v)
+
+    mod = np.ones_like(C)
+    if pal and (pk > 1e-4 or cp > 1e-4):
+        w_c = _smoothstep_np(C, _PALETTE_NEUTRAL_LO, _PALETTE_NEUTRAL_HI)
+        if pk > 1e-4:
+            prot = np.zeros_like(C)
+            for hue, _cov in pal:
+                g = np.exp(-0.5 * (_hue_dist_deg(h, hue) / _PALETTE_SIGMA_P) ** 2)
+                prot = np.maximum(prot, g)
+            mod = mod * (1.0 - pk * w_c * (1.0 - prot))
+        if cp > 1e-4:
+            comp = np.zeros_like(C)
+            max_cov = max(float(cv) for _hh, cv in pal) or 1.0
+            for idx_p, (hue, cov) in enumerate(pal):
+                comp_h = (hue + 180.0) % 360.0
+                codom = any(
+                    j2 != idx_p and float(_hue_dist_deg(comp_h, oh)) <= _PALETTE_CODOM_DEG
+                    for j2, (oh, _oc) in enumerate(pal)
+                )
+                if codom:
+                    continue
+                gate = float(cov) / max_cov
+                g = np.exp(-0.5 * (_hue_dist_deg(h, comp_h) / _PALETTE_SIGMA_C) ** 2)
+                comp = np.maximum(comp, gate * g)
+            mod = mod * (1.0 - cp * w_c * comp)
+    w_sh = 1.0 - _smoothstep_np(l01, _SH_LO, _SH_HI)
+    w_hi = _smoothstep_np(l01, _HI_LO, _HI_HI)
+    if hd > 1e-4:
+        mod = mod * (1.0 - hd * w_hi)
+    if sc > 1e-4:
+        mod = mod * (1.0 - sc * w_sh)
+    mod = np.maximum(mod, _CHROMA_REDUCE_FLOOR)
+
+    skin_w = np.exp(-0.5 * (_hue_dist_deg(h, _SKIN_HUE_CENTER) / _SKIN_HUE_SIGMA) ** 2)
+    mod = 1.0 - (1.0 - mod) * (1.0 - _SKIN_PROTECT * skin_w)
+
+    scale = scale * mod
+    if bool(np.any(scale > 1.0001)):
+        hr = _chroma_headroom(lab)
+        scale = np.where(scale > 1.0001, np.minimum(scale, np.maximum(hr, 1.0)), scale)
+
+    a_new = a * scale
+    b_new = b * scale
+    if abs(sh_a) + abs(sh_b) + abs(hi_a) + abs(hi_b) > 1e-4:
+        cast_w = 1.0 - 0.5 * skin_w
+        a_new = a_new + (sh_a * w_sh + hi_a * w_hi) * cast_w
+        b_new = b_new + (sh_b * w_sh + hi_b * w_hi) * cast_w
+    out_lab = np.stack([L, a_new, b_new], axis=-1)
+    return _lab_to_rgb_f(out_lab, clip_upper=True)
+
+
+def _skin_mask(src_u8: np.ndarray):
+    """零模型、确定性的显示域 YCbCr 肤色蒙版（0~1，羽化后）；无肤色返回 None。
+
+    阈值参考 film_engine._skin_mask_from 并略放宽：y∈(0.22,0.90)、cr∈(0.54,0.72)、
+    cb∈(0.38,0.55)，三段 smoothstep 软边；覆盖率 <0.2% 返回 None（灰片/风景不做
+    无意义的空间处理）。羽化半径 clip(min(h,w)*0.002, 2, 12) 像素。
+    """
+    from PIL import Image, ImageFilter
+
+    x = src_u8.astype(np.float32) / 255.0
+    r, g, b = x[..., 0], x[..., 1], x[..., 2]
+    y = 0.299 * r + 0.587 * g + 0.114 * b
+    cb = 0.564 * (b - y) + 0.5
+    cr = 0.713 * (r - y) + 0.5
+
+    def band(v, lo, hi, soft):
+        return _smoothstep_np(v, lo, lo + soft) * (1.0 - _smoothstep_np(v, hi - soft, hi))
+
+    m = (band(y, 0.22, 0.90, 0.06)
+         * band(cr, 0.54, 0.72, 0.04)
+         * band(cb, 0.38, 0.55, 0.04))
+    if float((m > 0.05).mean()) < _PORTRAIT_MIN_COVERAGE:
+        return None
+    h, w = src_u8.shape[:2]
+    radius = float(np.clip(min(h, w) * 0.002, 2.0, 12.0))
+    m8 = np.clip(m * 255.0 + 0.5, 0, 255).astype(np.uint8)
+    blurred = Image.fromarray(m8, mode="L").filter(ImageFilter.GaussianBlur(radius))
+    return np.asarray(blurred, dtype=np.float32) / 255.0
+
+
+def protect_portrait(src_u8: np.ndarray, graded_u8: np.ndarray,
+                     strength: float = 1.0) -> np.ndarray:
+    """人像蒙版保护（LUT 之后的空间步骤）：肤色向原图锚点回拉 + 自然偏白一点。
+
+    - 色相/彩度：w = 0.85 * strength 把调色后的肤色拉向「原图色相 + 往黄 1.2°、
+      彩度略收 4%」；源彩度 <3 的像素色相不稳定，不拉色相（只做彩度/明度）；
+    - 明度：中间调小幅提亮 1.4 * strength L*（自然偏白一点），L*≥82 的油光区与
+      L*≤8 的深阴影完全不动（smoothstep 权重）；
+    - 只在蒙版覆盖像素（mask>0.01）上混合，其余像素逐字节保持 graded 原值；
+    - 无蒙版或 strength=0 时返回原 graded_u8 对象（不拷贝、不改变调用方语义）。
+    """
+    s = float(max(0.0, min(1.0, float(strength or 0.0))))
+    if s <= 1e-6:
+        return graded_u8
+    # GPU 优先：WGSL 蒙版 + 羽化 + Lab 回拉全程驻留，整图不读回；
+    # 小于 160k 像素或 GPU 不可用/失败（返回 None）回退下面的 CPU 参考实现。
+    h, w = src_u8.shape[:2]
+    if h * w >= 160_000:
+        try:
+            from .gpu import portrait_apply
+            gpu_out = portrait_apply.protect_portrait_u8(src_u8, graded_u8, s)
+        except Exception:  # noqa: BLE001 —— GPU 通路异常不改变语义，回退 CPU
+            gpu_out = None
+        if gpu_out is not None:
+            return gpu_out
+    mask = _skin_mask(src_u8)
+    if mask is None:
+        return graded_u8
+    active = mask > 0.01
+    if not bool(active.any()):
+        return graded_u8
+
+    src_lab = _rgb_to_lab_f(src_u8[active].astype(np.float32) / 255.0)
+    grd_lab = _rgb_to_lab_f(graded_u8[active].astype(np.float32) / 255.0)
+    as_, bs = src_lab[..., 1], src_lab[..., 2]
+    Lg, ag, bg = grd_lab[..., 0], grd_lab[..., 1], grd_lab[..., 2]
+    Cs = np.hypot(as_, bs)
+    Cg = np.hypot(ag, bg)
+    hs = np.degrees(np.arctan2(bs, as_))
+    hg = np.degrees(np.arctan2(bg, ag))
+
+    w = _PORTRAIT_PROTECT * s
+    c_target = Cs * (1.0 - _PORTRAIT_FAIR_CHROMA * s)
+    c_new = Cg + (c_target - Cg) * w
+    hue_w = _smoothstep_np(Cs, 3.0, 10.0)
+    dh = ((hs + _PORTRAIT_FAIR_HUE * s * hue_w - hg + 180.0) % 360.0) - 180.0
+    h_new = hg + dh * w * hue_w
+    a_new = c_new * np.cos(np.radians(h_new))
+    b_new = c_new * np.sin(np.radians(h_new))
+
+    w_hi = 1.0 - _smoothstep_np(Lg, _PORTRAIT_HL_FULL, _PORTRAIT_HL_SAFE)
+    w_sh = _smoothstep_np(Lg, _PORTRAIT_SH_LO, _PORTRAIT_SH_HI)
+    L_new = np.clip(Lg + _PORTRAIT_FAIR_L * s * w_hi * w_sh, 0.0, 98.0)
+
+    # 色域收口：高亮肤色的色相回拉/提亮可能把目标色推出 sRGB（R 通道溢出被硬裁成
+    # 一片 255）。按 headroom 只收彩度、保持 L 与色相，并留 1.5% 余量避免贴边截断。
+    target_lab = np.stack([L_new, a_new, b_new], axis=-1)
+    hr = _chroma_headroom(target_lab)
+    scale = np.where(hr < 1.0, hr * 0.985, 1.0)
+    if bool(np.any(scale < 1.0)):
+        a_new = a_new * scale
+        b_new = b_new * scale
+        target_lab = np.stack([L_new, a_new, b_new], axis=-1)
+    out_rgb = _lab_to_rgb_f(target_lab, clip_upper=True)
+    # 高光侧软收口：与全链路的肩部同一套数学，避免回拉后的亮肤色贴到 250+ 被硬裁。
+    out_rgb = _shoulder(out_rgb)
+    m = mask[active][:, None]
+    grd_f = graded_u8[active].astype(np.float32)
+    blended = grd_f * (1.0 - m) + out_rgb * 255.0 * m
+    res = graded_u8.copy()
+    res[active] = np.clip(blended + 0.5, 0, 255).astype(np.uint8)
+    return res
+
+
 def eval_colors(stats: GradeStats, rgb: np.ndarray) -> np.ndarray:
     """逐色映射：0~1 的 RGB 进，0~1 的 RGB 出。**不得引入任何空间运算**。
 
-    顺序固定为：白平衡 → 黑白场拉伸 → 中间调 → 对比度 S 曲线 → 色温 → 饱和度
-    → 自然饱和度 → 高光肩部。先做白平衡再做影调，是因为灰世界增益是线性乘法，放前面才不会被
+    顺序固定为：白平衡 → 感知灰度层（L* 域黑白场/中间调/S 曲线 + 彩度联动）→
+    高光点亮（glow）→ 色温 → 颜色层次（饱和度/自然饱和度/主色互补/影调带）→
+    高光肩部。先做白平衡再做影调，是因为灰世界增益是线性乘法，放前面才不会被
     后面的曲线把它补偿掉。
 
-    饱和度与自然饱和度这两步在 **LCh** 里做（固定色相角与明度、只缩放彩度 C），
-    见 `_saturate_lch` / `_vibrance_lch`；其余五步维持原样。
+    影调三步统一在 CIELAB L* 上做（见 _tone_lab）：只改明度、色相固定、彩度按
+    明度比幂函数联动 —— 旧版乘在 RGB 三通道上，高饱和色被推亮/压暗时会撞色域
+    边界，彩度与色相一起漂。颜色层次见 _grade_chroma（同样只依赖单个输入颜色）。
 
-    中间步骤一律 `np.clip()` 收口，**只在最后压一次肩部**：
-    肩部是有损压缩，叠加 N 次等于把 knee 逐级降低（实测每步都压会让 P99 掉 30 级）。
+    中间步骤一律收口，**只在最后压一次肩部**：肩部是有损压缩，叠加 N 次等于把
+    knee 逐级降低（实测每步都压会让 P99 掉 30 级）。
     """
     x = np.clip(rgb, 0.0, 1.0).astype(np.float32)
 
-    # 1) 白平衡。增益 >1 会直接把单通道推过 1.0，此处**必须用肩部而非硬裁剪**：
+    # 1) 白平衡。增益 >1 会直接把单通道推过 1.0，此处必须用肩部而非硬裁剪：
     #    硬裁剪在此丢掉的层次，后面的肩部再压也救不回来（实测 DSC01493 残留 1%）。
     x = x * np.array([stats.gain_r, stats.gain_g, stats.gain_b], dtype=np.float32)
     x = _shoulder(x) if max(stats.gain_r, stats.gain_g, stats.gain_b) > 1.005 else np.clip(x, 0.0, 1.0)
 
-    # 2) 黑白场拉伸
+    # 2) 感知灰度层：黑白场拉伸 / 中间调 gamma / 对比度 S 曲线都在 L* 上做。
+    #    影调真的改变了明度时才压肩部（拉伸/提亮/加对比会推高高光）。
     span = max(stats.white - stats.black, 1e-4)
-    x = np.clip((x - stats.black) / span, 0.0, 1.0)
+    stretch = 1.0 / span
+    if _tone_active(stats):
+        x = _tone_lab(x, stats)
+        if stretch > 1.02 or stats.gamma < 0.999 or stats.contrast > 1.001:
+            x = _shoulder(np.maximum(x, 0.0))
 
-    # 3) 中间调 gamma。gamma<1 是提亮，会等比推高所有通道，必须用肩部收口，
-    #    否则暗部提亮的同时把高光整体推出边界（DSC01755 gamma=1.22 残留 0.78%）。
-    if abs(stats.gamma - 1.0) > 1e-3:
-        x = np.power(x, stats.gamma)
-        x = _shoulder(x) if stats.gamma < 0.999 else np.clip(x, 0.0, 1.0)
-
-    # 3.5) 对比度 S 曲线 —— 层次感的来源（此前整条管线缺这一环）。
-    #    在**亮度**上算、再按比例回乘到三个通道：色相与饱和度不被对比度带偏
-    #    （直接对三通道各做一次 S 曲线会让高饱和色的色相漂移）。
-    if abs(stats.contrast - 1.0) > 1e-3:
-        lum = _luma(x)
-        lum_new = _contrast_curve(lum, stats.pivot, stats.contrast)
-        x = x * (lum_new / np.maximum(lum, 1e-4))[..., None]
-        # 对比度会把高光推过 1.0，必须用肩部收口而不是硬裁剪。
-        x = _shoulder(x) if stats.contrast > 1.0 else np.clip(x, 0.0, 1.0)
-
-    # 3.6) 「光晕」的高光点亮：按当前亮度的 smoothstep 权重把高光侧再推亮一档
-    #     （glow=0 整段不执行 → 旧行为逐字节不变）。只能逐色算，所以能进 LUT。
+    # 3) 「光晕」的高光点亮：按当前亮度的 smoothstep 权重把高光侧再推亮一档
+    #    （glow=0 整段不执行 → 旧行为逐字节不变）。只能逐色算，所以能进 LUT。
     if stats.glow > 1e-3:
         lum = _luma(x)
         t_g = np.clip((lum - _GLOW_LO) / max(_GLOW_HI - _GLOW_LO, 1e-3), 0.0, 1.0)
@@ -615,24 +1089,20 @@ def eval_colors(stats: GradeStats, rgb: np.ndarray) -> np.ndarray:
         x = x * np.array([1.0 + w, 1.0, 1.0 - w], dtype=np.float32)
         x = _shoulder(x) if w > 0 else np.clip(x, 0.0, 1.0)
 
-    # 5) 饱和度：在 LCh 里固定色相角与明度、只缩放彩度 C。
-    #    为什么不用 RGB 线性缩放：通道硬裁会同时改变明度与色相（见 _saturate_lch 注释）。
-    if abs(stats.saturation - 1.0) > 1e-3:
-        x = _saturate_lch(x, stats.saturation)
+    # 5) 颜色层次：饱和度 + 自然饱和度 + 主色/互补调制 + 影调带降彩与偏色修正。
+    #    在 Lab 里固定色相与明度、只缩放彩度 C（带 headroom 回收，避免硬裁歪色相）。
+    x = _grade_chroma(x, stats)
 
-    # 6) 自然饱和度：只提「还不够艳」的颜色，本来就艳的少动（同样只动 C，带色域回收）
-    if stats.vibrance > 1e-3:
-        x = _vibrance_lch(x, stats.vibrance)
-
-    # 7) 收口：只要链路里发生过「会推高单通道」的动作就压肩部。
+    # 6) 收口：只要链路里发生过「会推高单通道」的动作就压肩部。
     #    三个来源：黑白场拉伸（1/span）、白平衡增益、色温偏移。
     #    已曝光正确且无偏色的图（拉伸=1、gain=1、warmth=0）跳过，不无故压暗高光。
-    stretch = 1.0 / span
     gain_dev = max(abs(stats.gain_r - 1.0), abs(stats.gain_g - 1.0), abs(stats.gain_b - 1.0))
     pushed = stretch > 1.02 or gain_dev > 0.02 or abs(stats.warmth) > 0.01
     if pushed:
         x = _shoulder(x)
     return x
+
+
 
 
 def build_lut(stats: GradeStats, size: int = 33) -> tuple[np.ndarray, int]:
@@ -650,20 +1120,27 @@ def build_lut(stats: GradeStats, size: int = 33) -> tuple[np.ndarray, int]:
 
 
 def grade(img_u8: np.ndarray, style: str = DEFAULT_STYLE, strength: float = 1.0,
-          lut_size: int = 33, glow: float = 0.0,
+          lut_size: int = 33, glow: float = 0.0, portrait: bool = True,
           ) -> tuple[np.ndarray, GradeStats, tuple[np.ndarray, int]]:
-    """一步到位：分析 → 建 LUT → 套用。返回 (成片, 统计, LUT)。
+    """一步到位：分析 → 建 LUT → 套用 →（可选）人像肤色保护。返回 (成片, 统计, LUT)。
 
     暴露 LUT 是为了让调用方可以导出 .cube 复用，而不必重算统计。
     独立自然饱和度微调已拆到 `vibrance_adjust` / `local_vibrance` 算子（FEAT-206），
     调色管线自身只按风格派生值走（FEAT-186 的配方级 vibrance_extra 链路已随
     内嵌滑条一并移除）。
+
+    `portrait=True`（缺省）：查表后再做一次空间步骤 `protect_portrait` —— 人像蒙版
+    内的肤色向原图锚点回拉并自然偏白一点（详见该函数）。它带空间信息、写不进 LUT，
+    所以导出的 .cube 只含逐色调色部分；无肤色/strength=0 时原样返回，不改变旧行为。
     """
     from . import lutcube
 
     stats = analyze(img_u8, style=style, strength=strength, glow=glow)
     lut = build_lut(stats, size=lut_size)
-    return lutcube.apply_cube(img_u8, lut, strength=1.0), stats, lut
+    out = lutcube.apply_cube(img_u8, lut, strength=1.0)
+    if portrait and float(strength) > 1e-6:
+        out = protect_portrait(img_u8, out, float(strength))
+    return out, stats, lut
 
 def vibrance_adjust(img_u8: np.ndarray, amount: float) -> np.ndarray:
     """独立自然饱和度单步（FEAT-206）：配方链里「调色之后的最后一扳手」。

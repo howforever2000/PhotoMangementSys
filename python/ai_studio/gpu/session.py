@@ -30,7 +30,7 @@ import numpy as np
 from .. import autograde, clarity, film_engine, film_render, film_styles
 from .. import ops as ops_mod
 from .. import ops_local
-from . import clarity_apply, device, engine, film_apply, lut_apply, sample
+from . import clarity_apply, device, engine, film_apply, lut_apply, portrait_apply, sample
 
 SESSION_OPS = ("auto_grade", "local_film", "local_clarity", "local_vibrance")
 _MIN_PIXELS = 160_000
@@ -154,6 +154,15 @@ def _run(dev, arr: np.ndarray, prepared: list):
                 lut, n = autograde.build_lut(stats, size=33)
                 lut_apply.apply_lut_buf(dev, cur, h, w, lut, n, 1.0, None, nxt, hold)
                 cur, nxt = nxt, cur
+                if d["strength"] > 1e-6:
+                    # 人像肤色保护是 LUT 之后的空间步骤：直接在驻留缓冲上跑 WGSL
+                    # 蒙版 + 羽化 + 回拉（src=post-clarity 源图 nxt，graded=cur），
+                    # 整图不读回；无肤色/无操作返回 None → 保持 cur 不变。
+                    dst = portrait_apply.apply_portrait_buf(
+                        dev, nxt, cur, h, w, d["strength"], hold
+                    )
+                    if dst is not None:
+                        cur = dst
             elif kind == "film":
                 sample_arr = sample.extract_sample_u8(dev, cur, h, w, 3, hold)
                 stats = film_engine.analyze_sample(sample_arr)

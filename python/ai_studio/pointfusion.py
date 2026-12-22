@@ -109,16 +109,35 @@ def fuse(img: Image.Image, run: List[Dict[str, Any]]) -> Image.Image:
     if run[0].get("op") == "auto_grade":
         p = _params(run[0])
         # 调用方已经用 can_fuse 保证光晕=0（否则不是点运算，不能烘进 LUT）
+        strength = float(p.get("strength", 1.0))
         stats = autograde.analyze(
             arr,
             style=str(p.get("style", autograde.DEFAULT_STYLE)),
-            strength=float(p.get("strength", 1.0)),
+            strength=strength,
         )
         lut, n = autograde.build_lut(stats, size=_LUT_SIZE)
-    else:
-        # 纯 local_vibrance 串：以恒等网格为复合起点（amount=0、saturation=0 即恒等）。
-        lut, n = autograde.build_vibrance_lut(0.0, size=_LUT_SIZE)
+        out = lutcube.apply_cube(arr, (lut, n), strength=1.0)
+        # 人像肤色保护（protect_portrait）是 LUT 之后的空间步骤，顺序必须在调色之后、
+        # 后续 local_vibrance 之前（与逐步执行同序），所以有调色时改为两段查表：
+        # 调色 LUT → 人像保护 → vibrance 复合表。
+        if strength > 1e-6:
+            out = autograde.protect_portrait(arr, out, strength)
+        vib_lut, vn = autograde.build_vibrance_lut(0.0, size=_LUT_SIZE)
+        has_vib = False
+        for step in run[1:]:
+            if step.get("op") != "local_vibrance":
+                continue
+            sat, vib = _vib_pair(step)
+            if abs(sat) < 1e-6 and abs(vib) < 1e-6:
+                continue
+            vib_lut = autograde._chroma_lch(vib_lut, sat, vib).astype(np.float32)
+            has_vib = True
+        if has_vib:
+            out = lutcube.apply_cube(out, (vib_lut, vn), strength=1.0)
+        return Image.fromarray(out)
 
+    # 纯 local_vibrance 串：以恒等网格为复合起点（amount=0、saturation=0 即恒等）。
+    lut, n = autograde.build_vibrance_lut(0.0, size=_LUT_SIZE)
     for step in run:
         if step.get("op") != "local_vibrance":
             continue

@@ -31,6 +31,7 @@ from ai_studio.gpu import (  # noqa: E402
     device,
     film_apply,
     lut_apply,
+    portrait_apply,
     session as gpu_session,
     skin_apply,
     skintone_apply,
@@ -340,6 +341,64 @@ class TestGpuSkin(unittest.TestCase):
 
 
 @unittest.skipUnless(_gpu_ok(), "无可用 GPU 计算适配器（或已显式关闭）")
+class TestGpuPortrait(unittest.TestCase):
+    """人像蒙版保护（autograde.protect_portrait）的 GPU 通路：
+
+    对齐口径：Lab 回拉/提亮/肩部逐式一致；唯一差异是蒙版羽化（PIL 高斯 → 3 遍盒式
+    近似），只在肤色边缘带来 ≤1~2 级差（与 TestGpuSkin 的磨皮掩码同一量级）。
+    """
+
+    def _pair(self, w: int = 640, h: int = 480):
+        src = synth(w, h)
+        lut = autograde.build_lut(autograde.analyze(src, "natural", 1.0), size=33)
+        graded = lutcube.apply_cube(src, lut, 1.0)
+        return src, graded
+
+    def test_parity_with_cpu(self):
+        src, graded = self._pair()
+        with _GpuEnv("0"):
+            cpu = autograde.protect_portrait(src, graded, 1.0)
+        with _GpuEnv("auto"):
+            got = portrait_apply.protect_portrait_u8(src, graded, 1.0)
+        self.assertIsNotNone(got)
+        d = diff(cpu, got)
+        self.assertLessEqual(d["mean"], 0.15)
+        self.assertLessEqual(d["p99"], 2.0)
+        self.assertLessEqual(d["max"], 8)
+
+    def test_no_skin_returns_original(self):
+        gray = np.full((480, 640, 3), 128, dtype=np.uint8)
+        with _GpuEnv("auto"):
+            out = portrait_apply.protect_portrait_u8(gray, gray, 1.0)
+        self.assertIs(out, gray)
+
+    def test_strength_zero_returns_original(self):
+        src, graded = self._pair()
+        with _GpuEnv("auto"):
+            out = portrait_apply.protect_portrait_u8(src, graded, 0.0)
+        self.assertIs(out, graded)
+
+    def test_env_off_returns_none(self):
+        src, graded = self._pair()
+        with _GpuEnv("0"):
+            self.assertIsNone(portrait_apply.protect_portrait_u8(src, graded, 1.0))
+
+    def test_small_image_skips_gpu(self):
+        src = synth(320, 240)
+        with _GpuEnv("auto"):
+            self.assertIsNone(portrait_apply.protect_portrait_u8(src, src, 1.0))
+
+    def test_grade_gpu_matches_cpu_within_tolerance(self):
+        src = synth(640, 480)
+        with _GpuEnv("0"):
+            cpu, _s, _l = autograde.grade(src, "natural", 1.0)
+        with _GpuEnv("auto"):
+            gpu, _s, _l = autograde.grade(src, "natural", 1.0)
+        d = diff(cpu, gpu)
+        self.assertLessEqual(d["mean"], 1.5)
+        self.assertLessEqual(d["max"], 25)
+
+@unittest.skipUnless(_gpu_ok(), "无可用 GPU 计算适配器（或已显式关闭）")
 class TestGpuSession(unittest.TestCase):
     """计划级 GPU 驻留会话（gpu/session.py）：与单算子 GPU 链逐字节一致 + 事件不变。"""
 
@@ -442,6 +501,7 @@ class TestGpuFallback(unittest.TestCase):
             self.assertIsNone(clarity_apply.apply_clarity_u8(img, 0.4))
             face, mask = _face_roi()
             self.assertIsNone(skin_apply.retouch_blemishes_u8(face, mask, 0.4, 10.0))
+            self.assertIsNone(portrait_apply.protect_portrait_u8(img, img, 1.0))
 
     def test_env_off_is_bit_identical_to_cpu_path(self):
         img = synth(640, 480)

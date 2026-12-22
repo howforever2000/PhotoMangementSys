@@ -1004,3 +1004,160 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   c_dst[i] = q.x | (q.y << 8u) | (q.z << 16u) | (255u << 24u);
 }
 """
+
+# ---------------------------------------------------------------- 人像蒙版（autograde._skin_mask）
+# 零模型、确定性显示域 YCbCr 阈值蒙版，与 CPU `_skin_mask` 逐式对齐：
+#   y = 0.299r+0.587g+0.114b, cb = 0.564(b-y)+0.5, cr = 0.713(r-y)+0.5
+#   m = band(y,0.22,0.90,0.06) * band(cr,0.54,0.72,0.04) * band(cb,0.38,0.55,0.04)
+# 顺带用原子计数统计 `m > 0.05` 的像素数（覆盖率早退：< 0.2% 视为无肤色，不做后续模糊）。
+WGSL_PORTRAIT_MASK = """
+struct PtMaskP { w: u32, h: u32, pad0: u32, pad1: u32 };
+@group(0) @binding(0) var<uniform> MP: PtMaskP;
+@group(0) @binding(1) var<storage, read> m_src: array<u32>;
+@group(0) @binding(2) var<storage, read_write> m_mask: array<f32>;
+@group(0) @binding(3) var<storage, read_write> m_cnt: array<atomic<u32>>;
+
+fn sstep_m(v: f32, a: f32, b: f32) -> f32 {
+  let t = clamp((v - a) / max(b - a, 1e-6), 0.0, 1.0);
+  return t * t * (3.0 - 2.0 * t);
+}
+
+fn band_m(v: f32, lo: f32, hi: f32, soft: f32) -> f32 {
+  return sstep_m(v, lo, lo + soft) * (1.0 - sstep_m(v, hi - soft, hi));
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= MP.w || gid.y >= MP.h) { return; }
+  let i = gid.y * MP.w + gid.x;
+  let px = m_src[i];
+  let r = f32(px & 255u) / 255.0;
+  let g = f32((px >> 8u) & 255u) / 255.0;
+  let b = f32((px >> 16u) & 255u) / 255.0;
+  let y = 0.299 * r + 0.587 * g + 0.114 * b;
+  let cb = 0.564 * (b - y) + 0.5;
+  let cr = 0.713 * (r - y) + 0.5;
+  let m = band_m(y, 0.22, 0.90, 0.06)
+        * band_m(cr, 0.54, 0.72, 0.04)
+        * band_m(cb, 0.38, 0.55, 0.04);
+  m_mask[i] = m;
+  if (m > 0.05) { atomicAdd(&m_cnt[0], 1u); }
+}
+"""
+
+# ---------------------------------------------------------------- 人像肤色保护（autograde.protect_portrait）
+# 仅在羽化蒙版 m > 0.01 的像素上做：Lab 域肤色向原图锚点回拉（色相 + 往黄 1.2°、彩度略收）
+# + 中间调自然偏白 + headroom 色域收口 + 高光肩部；其余像素逐字节保持 graded 原值。
+# 常量占位符 `__PT_*__` 由 `gpu/portrait_apply.py::_apply_wgsl()` 从 `autograde` 现役常量
+# 注入（避免抄两份漂移；WGSL 满是花括号，不能用 str.format）。
+WGSL_PORTRAIT_APPLY = LAB_WGSL_FUNCS + """
+struct PtP {
+  w: u32, h: u32, pad0: u32, pad1: u32,
+  s: f32, pad2: f32, pad3: f32, pad4: f32,
+};
+@group(0) @binding(0) var<uniform> PP: PtP;
+@group(0) @binding(1) var<storage, read> p_src: array<u32>;
+@group(0) @binding(2) var<storage, read> p_grd: array<u32>;
+@group(0) @binding(3) var<storage, read> p_mask: array<f32>;
+@group(0) @binding(4) var<storage, read_write> p_dst: array<u32>;
+
+fn sstep_p(v: f32, a: f32, b: f32) -> f32 {
+  let t = clamp((v - a) / max(b - a, 1e-6), 0.0, 1.0);
+  return t * t * (3.0 - 2.0 * t);
+}
+
+// Lab → 线性 sRGB（不裁剪，与 autograde._lab_to_linear 同式）
+fn lab_to_lin_pt(l: f32, a: f32, b: f32) -> vec3<f32> {
+  let fy = (l + 16.0) / 116.0;
+  let fx = fy + a / 500.0;
+  let fz = fy - b / 200.0;
+  let X = finv1(fx) * 0.95047;
+  let Y = finv1(fy);
+  let Z = finv1(fz) * 1.08883;
+  let r = 3.240454912185669 * X - 1.5371389389038086 * Y - 0.4985315799713135 * Z;
+  let g = -0.969266414642334 * X + 1.8760108947753906 * Y + 0.041556086391210556 * Z;
+  let bl = 0.055643416941165924 * X - 0.20402584969997406 * Y + 1.057225227355957 * Z;
+  return vec3<f32>(r, g, bl);
+}
+
+fn in_gamut_pt(l: f32, a: f32, b: f32) -> bool {
+  let lin = lab_to_lin_pt(l, a, b);
+  let eps = __PT_GAMUT_EPS__;
+  return lin.r >= -eps && lin.r <= 1.0 + eps
+      && lin.g >= -eps && lin.g <= 1.0 + eps
+      && lin.b >= -eps && lin.b <= 1.0 + eps;
+}
+
+// Lab → 浮点 sRGB（与 autograde._lab_to_rgb_f(clip_upper=True) 同式：线性值夹 [0,1]）
+fn lab_to_rgb_f(l: f32, a: f32, b: f32) -> vec3<f32> {
+  let lin = clamp(lab_to_lin_pt(l, a, b), vec3<f32>(0.0), vec3<f32>(1.0));
+  let enc = 1.055 * pow(max(lin, vec3<f32>(1e-8)), vec3<f32>(0.4166666666666667)) - vec3<f32>(0.055);
+  let srgb = select(enc, lin * 12.92, lin <= vec3<f32>(0.0031308));
+  return clamp(srgb, vec3<f32>(0.0), vec3<f32>(1.6));
+}
+
+// 高光肩部（autograde._shoulder：knee 0.86 → target 0.97 的 smoothstep 软收口）
+fn shoulder_p(x: f32) -> f32 {
+  let knee = __PT_SHOULDER_KNEE__;
+  let tgt = __PT_SHOULDER_TARGET__;
+  let hi = clamp((x - knee) / max(1.0 - knee, 1e-4), 0.0, 1.0);
+  let eased = hi * hi * (3.0 - 2.0 * hi);
+  return select(x, knee + (tgt - knee) * eased, x > knee);
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= PP.w || gid.y >= PP.h) { return; }
+  let i = gid.y * PP.w + gid.x;
+  let gp = p_grd[i];
+  let m = p_mask[i];
+  if (m <= 0.01) {
+    p_dst[i] = gp;
+    return;
+  }
+  let sp = p_src[i];
+  let sl = rgb_u8_to_lab(f32(sp & 255u), f32((sp >> 8u) & 255u), f32((sp >> 16u) & 255u));
+  let gl = rgb_u8_to_lab(f32(gp & 255u), f32((gp >> 8u) & 255u), f32((gp >> 16u) & 255u));
+  let s = PP.s;
+  let Cs = sqrt(sl.y * sl.y + sl.z * sl.z);
+  let Cg = sqrt(gl.y * gl.y + gl.z * gl.z);
+  let hs = degrees(atan2(sl.z, sl.y));
+  let hg = degrees(atan2(gl.z, gl.y));
+
+  let w = __PT_PROTECT__ * s;
+  let c_target = Cs * (1.0 - __PT_FAIR_CHROMA__ * s);
+  let c_new = Cg + (c_target - Cg) * w;
+  let hue_w = sstep_p(Cs, 3.0, 10.0);
+  let dh = (((hs + __PT_FAIR_HUE__ * s * hue_w - hg + 180.0) % 360.0) + 360.0) % 360.0 - 180.0;
+  let h_new = hg + dh * w * hue_w;
+  let hrad = h_new * 0.017453292519943295;
+  var a_new = c_new * cos(hrad);
+  var b_new = c_new * sin(hrad);
+
+  let w_hi = 1.0 - sstep_p(gl.x, __PT_HL_FULL__, __PT_HL_SAFE__);
+  let w_sh = sstep_p(gl.x, __PT_SH_LO__, __PT_SH_HI__);
+  let L_new = clamp(gl.x + __PT_FAIR_L__ * s * w_hi * w_sh, 0.0, 98.0);
+
+  // 色域收口：与 _chroma_headroom 同一套二分（只缩放 a/b，保持 L 与色相），
+  // hr < 1 时再留 1.5% 余量，避免亮肤色贴边被硬裁。
+  var lo = 0.0;
+  var hi = __PT_LCH_CEIL__;
+  for (var k: i32 = 0; k < __PT_LCH_ITERS__; k = k + 1) {
+    let mid = (lo + hi) * 0.5;
+    if (in_gamut_pt(L_new, a_new * mid, b_new * mid)) { lo = mid; } else { hi = mid; }
+  }
+  let hr = lo;
+  if (hr < 1.0) {
+    let sc = hr * 0.985;
+    a_new = a_new * sc;
+    b_new = b_new * sc;
+  }
+
+  let rgb = lab_to_rgb_f(L_new, a_new, b_new);
+  let sh = vec3<f32>(shoulder_p(rgb.r), shoulder_p(rgb.g), shoulder_p(rgb.b));
+  let grd_f = vec3<f32>(f32(gp & 255u), f32((gp >> 8u) & 255u), f32((gp >> 16u) & 255u));
+  let blended = grd_f * (1.0 - m) + sh * 255.0 * m;
+  let q = vec3<u32>(floor(clamp(blended + 0.5, vec3<f32>(0.0), vec3<f32>(255.0))));
+  p_dst[i] = q.x | (q.y << 8u) | (q.z << 16u) | (255u << 24u);
+}
+"""

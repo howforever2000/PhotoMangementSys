@@ -131,6 +131,10 @@ def run(req, progress, cancel) -> dict:
             res.warnings.append(
                 "光晕（局部层次）是邻域运算、写不进 .cube：导出的 .cube 只含调色与高光点亮（不含局部层次）"
             )
+        if strength > 1e-6:
+            res.warnings.append(
+                "人像/肤色保护是空间蒙版、写不进 .cube：导出的 .cube 只含逐色调色（不含肤色保护）"
+            )
         try:
             cube_path = os.path.join(out_dir, "自适应调色_autograde.cube")
             with open(cube_path, "w", encoding="utf-8") as fh:

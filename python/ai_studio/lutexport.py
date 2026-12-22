@@ -44,8 +44,18 @@ def lut_eligible(plan: Dict[str, Any]) -> bool:
     if not steps:
         return False
     for st in steps:
-        if str(st.get("op") or "") not in POINT_OPS:
+        op = str(st.get("op") or "")
+        if op not in POINT_OPS:
             return False
+        if op == "auto_grade":
+            # 2026-12-21：自动调色在 LUT 之后还有一步人像肤色保护（空间蒙版），
+            # 点函数无法表达成片 → strength>0 时判否，调用方回退正常渲染（预览与
+            # 出片口径一致）。strength=0 仍可精确进 LUT（此时恒等）。
+            try:
+                if float((st.get("params") or {}).get("strength", 1.0)) > 1e-6:
+                    return False
+            except (TypeError, ValueError):
+                return False
     return True
 
 

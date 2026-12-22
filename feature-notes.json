@@ -12320,9 +12320,65 @@
         ".visual/probe-frost-real.mjs",
         ".visual/probe-material-registry.mjs"
       ],
-      "keywords": ["磨砂玻璃", "白框", "去描边", "柔光", "颗粒", "frost-sheen", "frost-grain", "提亮", "FEAT-299"],
+      "keywords": [
+        "磨砂玻璃",
+        "白框",
+        "去描边",
+        "柔光",
+        "颗粒",
+        "frost-sheen",
+        "frost-grain",
+        "提亮",
+        "FEAT-299"
+      ],
       "created_at": "2026-12-22T14:53:00+08:00",
       "updated_at": "2026-12-22T14:53:00+08:00"
+    },
+    {
+      "id": "FEAT-300",
+      "name": "自动调色 5.7：L* 域感知影调 + 颜色层次（主色/互补/影调带）+ 人像肤色保护（YCbCr 蒙版，GPU/CPU 双路 WGSL）+ 景深虚化对焦框交互（bokehFocus 纯函数）",
+      "module": "python/ai_studio/{autograde.py, gpu/{shaders.py, portrait_apply.py, session.py, __init__.py}, pointfusion.py, lutexport.py, workflows/auto_grade.py, op_catalog.json}、python/tests/{test_autograde_color_layers.py, test_gpu_filters.py, test_depth_effects.py}、src/utils/{bokehFocus.ts, bokehFocus.test.ts, workbenchPlan.test.ts}、src/components/workshop/ai/WorkbenchSteps.vue",
+      "status": "done",
+      "purpose": "旧影调四步乘在 RGB 三通道上：高饱和色被推亮时撞色域边界、压暗时彩度跟着掉；且调色对人像没有肤色保护，风格化容易把肤色带偏。本次：① 影调统一改在 CIELAB L* 上做（色相固定、彩度按明度比幂函数联动）；② 新增颜色层次（主色保护/互补去灰/高光降彩/暗部去杂，逐色可烘 LUT）；③ 新增人像肤色保护（零模型 YCbCr 蒙版 + Lab 回拉 + 自然偏白，LUT 之后的空间步骤，GPU/CPU 双路）；④ 景深虚化取消对焦距离滑条，改为画面上拖动绿色对焦框（模拟相机 AF），参数 focus 仍是唯一真相源。",
+      "implementation": {
+        "A1 L* 域影调（autograde._tone_lab）": "L*/100 域做黑白场/gamma/S 曲线（合理曝光带 L* 0.43~0.53）；彩度联动指数 0.6、夹 [0.85,1.15]，放大时按 headroom 回收；仍逐色可烘 33³ LUT。",
+        "A2 颜色层次（autograde._analyze_palette/_grade_chroma）": "主色取 36 格色相直方图（彩度加权 + 环形平滑 + 贪心取峰：间隔≥40°、≤5 峰、覆盖率≥4%）；主色保护 σ28°、互补去灰 σ24°（互补落在另一主色 ±35° 内视为双主色和谐不压）；近中性 C<4 不参与；肤色带 30°~70° 软保护 0.75；叠加后彩度缩减下限 0.72 防发灰；影调带（暗部 L*<0.42 / 高光>0.58）偏色只修差异 1/4、上限 2.5 Lab。STYLES 四风格各配 pk/cp/high_desat/shadow_clean 权重。",
+        "A3 人像肤色保护（autograde.protect_portrait + gpu/portrait_apply.py）": "CPU：YCbCr 阈值蒙版（y 0.22~0.90 / cr 0.54~0.72 / cb 0.38~0.55）→ PIL 高斯羽化 → Lab 域肤色回拉（色相往黄 1.2°、彩度收 0.04、protect 0.85）+ 中间调偏白（L*+1.4）+ headroom 收口 + 高光肩部（L*≥82 完全不动）；GPU：WGSL_PORTRAIT_MASK（原子计数覆盖率早退 <0.2%）+ WGSL_PORTRAIT_APPLY（常量占位符 __PT_*__ 由 CPU 现役常量注入防漂移，3 遍盒式羽化近似），h*w<32 万或覆盖率不足返回 None 回落 CPU；计划级会话 gpu/session.py 在驻留缓冲上直接跑，不读回。",
+        "A4 LUT 导出口径（pointfusion/lutexport/workflows）": "protect_portrait 是空间蒙版写不进 .cube：lut_eligible 对 auto_grade strength>0 判否回退正常渲染；pointfusion.fuse 调色串改为三段查表（调色 LUT → 人像保护 → vibrance 复合表，与逐步执行同序）；workflows/auto_grade 导出 .cube 时追加警告文案。",
+        "A5 对焦框交互（src/utils/bokehFocus.ts）": "纯函数：框中心 → 深度网格双线性采样 → 换算 focus 参数（0%最近~100%最远）；位置从 focus 反推，参数唯一真相源；op_catalog 的 focus 参数标 hidden，WorkbenchSteps 只读显示当前值并提示拖框；文档 docs/JPEG光影与景深.md 同步。",
+        "A6 GPU 保留字修复": "WGSL_PORTRAIT_APPLY 里 let target 撞 WGSL 保留字，wgpu 编译失败静默回退 CPU（GPU 加速失效）；改名 tgt 修复。"
+      },
+      "highlights": [
+        "影调与彩度解耦：高光滚降时彩度自然收敛、暗部不压灰，高饱和色不再撞色域边界；",
+        "颜色层次零模型、逐色可烘 LUT，主色/互补/影调带三层调制带肤色软保护与防发灰下限；",
+        "人像肤色保护 GPU 通路与 CPU 逐式对齐（均值差 ≤0.15、p99 ≤2 级），蒙版羽化仅边缘带 ≤1~2 级差；",
+        "对焦框交互参数唯一真相源，focus 仍随链条记忆/复位/提交，GPU 会话整图不读回。"
+      ],
+      "tests": [
+        "python/tests/test_autograde_color_layers.py（新）+ test_gpu_filters.py TestGpuPortrait（新 6 用例）+ test_depth_effects.py（新增 2 项黑带回归）全部通过",
+        "python/.venv-vcr/Scripts/python.exe -m pytest python/tests/ -q → 645 passed + 9 subtests（含 GPU 35 passed）",
+        "npm test → 558 tests OK（含 bokehFocus.test.ts 新增）；npm run build（vue-tsc + vite）通过",
+        "修复前 GPU 4 failed（WGSL 保留字 target），修复后 35 passed"
+      ],
+      "related_files": [
+        "python/ai_studio/autograde.py",
+        "python/ai_studio/gpu/portrait_apply.py",
+        "python/ai_studio/gpu/shaders.py",
+        "python/ai_studio/gpu/session.py",
+        "python/ai_studio/pointfusion.py",
+        "python/ai_studio/lutexport.py",
+        "python/ai_studio/workflows/auto_grade.py",
+        "python/ai_studio/op_catalog.json",
+        "python/tests/test_autograde_color_layers.py",
+        "python/tests/test_gpu_filters.py",
+        "python/tests/test_depth_effects.py",
+        "src/utils/bokehFocus.ts",
+        "src/utils/bokehFocus.test.ts",
+        "src/components/workshop/ai/WorkbenchSteps.vue",
+        "docs/JPEG光影与景深.md"
+      ],
+      "created_at": "2026-12-22",
+      "updated_at": "2026-12-22"
     }
   ],
   "updated": "2026-12-22T14:53:00+08:00"

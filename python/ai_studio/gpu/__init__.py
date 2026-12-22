@@ -7,6 +7,7 @@
   lut_apply.py   通用 3D LUT 查表（替代 lutcube 的 97³ 稠密表查表）
   film_apply.py  胶片整链（prep → 光晕/蒙版/颗粒 → 主链一趟）
   clarity_apply.py 局部层次（下采样 → 小图细节带 → 全分辨率合成）
+  portrait_apply.py 人像肤色保护（YCbCr 蒙版 + 羽化 + 肤色回拉/自然偏白）
 
 设计红线：
   - 任何模块的公开入口在不可用/失败时返回 None（调用方走原 CPU 路径），绝不抛错；

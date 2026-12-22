@@ -8739,6 +8739,18 @@
       "log_hint": "视觉回归：.glass-surface 的 5 个声明块全部保留（纯增量） — 丢失/改动",
       "created_at": "2026-12-22T04:20:00+08:00",
       "fixed_at": "2026-12-22T04:20:00+08:00"
+    },
+    {
+      "id": "BUG-2026-1222-007",
+      "date": "2026-12-22",
+      "status": "resolved",
+      "severity": "high",
+      "title": "WGSL 着色器用保留字 target 作变量名，GPU 人像保护通路编译失败静默回退 CPU",
+      "module": "python/ai_studio/gpu/shaders.py (WGSL_PORTRAIT_APPLY::shoulder_p)",
+      "symptom": "python/tests/test_gpu_filters.py 4 failed：TestGpuSession.test_events_and_step_timings 断言 gpu_session.eligible 为 False，日志 GPUValidationError: Shader parsing error: name 'target' is a reserved keyword (wgsl:100)；TestGpuPortrait 3 用例随会话失败。",
+      "root_cause": "WGSL 规范里 target 是保留关键字，wgpu 编译 WGSL_PORTRAIT_APPLY 直接失败；调用链把编译异常按『GPU 不可用』note_failure 静默回落 CPU，GPU 加速整串失效且无报错弹窗。",
+      "fix": "shoulder_p 内 let target 改名 let tgt（引用处同步）；修复后 35 passed 全过。",
+      "lesson": "新写 WGSL 时避开规范保留字（target/const/static/fn/asm 等）；GPU 通路失败只静默回落时，测试里必须有一条断言 eligible==true 的用例兜底，否则加速失效不可见。"
     }
   ],
   "updated": "2026-12-22T12:37:37+08:00"
