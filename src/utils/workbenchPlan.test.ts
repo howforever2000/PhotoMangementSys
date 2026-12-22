@@ -217,7 +217,10 @@ test("光影滑杆显示真实单位、支持精确角度和光圈，枚举值�
   assert.equal(field("azimuth").max, 360);
   assert.equal(field("elevation").value, "35°");
   assert.equal(field("kelvin").value, "5500K");
-  assert.equal(field("focus").value, "30%");
+  // 景深虚化：对焦位置改由画面上的绿色对焦框决定，focus 是 hidden 契约参数 ——
+  // 不再渲染滑条（只剩模拟光圈一根），但仍以默认值进链条与计划。
+  assert.equal(field("focus"), undefined);
+  assert.equal(bokeh.params.focus, 30);
   assert.equal(field("aperture").value, "f/2.8");
   assert.equal(field("aperture").step, 0.1);
   assert.equal(applySlider(light, "azimuth", 270).azimuth, 270);

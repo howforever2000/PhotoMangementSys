@@ -438,7 +438,7 @@
     {
       "id": "depth_bokeh",
       "label": "景深虚化",
-      "desc": "选择相对对焦距离，通过模拟光圈控制焦外虚化和光斑形状；识别到人物时默认保持主体清晰。",
+      "desc": "在画面上拖动绿色对焦框选择对焦点（对焦框里最清晰），用模拟光圈控制焦外虚化与光斑形状；识别到人物时默认保持主体清晰。",
       "backend": "local",
       "stage": 9,
       "group": "light",
@@ -460,7 +460,8 @@
           "default": 30,
           "step": 1,
           "unit": "%",
-          "label": "相对对焦距离"
+          "label": "对焦点",
+          "hidden": true
         },
         "strength": {
           "type": "range",

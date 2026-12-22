@@ -256,8 +256,18 @@ function fileNameOf(path: string): string {
             <p v-if="step.op === 'scene_relight'" class="wbs-tip">
               方位从正前方 0° 起，90° 在右侧，180° 在背后，270° 在左侧。仰角 90° 为顶光。天空远景不做表面光照；补光为 photo-flash 式加法——只给受光面叠加新增光、背光侧不压暗原图，检测到人脸时自动叠加柔和的人脸补光。
             </p>
+            <!-- 对焦位置不再给滑条：由画面上的绿色对焦框决定（BokehFocusFrame），这里只读显示当前值 -->
+            <div v-if="step.op === 'depth_bokeh'" class="wbs-field">
+              <div class="wbs-field-h">
+                <span>对焦点</span>
+                <span class="wbs-val">{{ numParam(step, "focus") }}%</span>
+              </div>
+              <p class="wbs-tip wbs-tip-tight">
+                在画面中拖动绿色对焦框选择对焦点（0% 最近 → 100% 最远），框里的内容最清晰。
+              </p>
+            </div>
             <p v-if="step.op === 'depth_bokeh'" class="wbs-tip">
-              对焦距离从最近处 0% 到最远处 100%。光圈数值越小，焦外越模糊。开启主体保护后，识别到的人物始终清晰、虚化只落在背景。
+              光圈数值越小，焦外越模糊。开启主体保护后，识别到的人物始终清晰、虚化只落在背景。
             </p>
             <div v-for="p in paramViews(step)" :key="p.key" class="wbs-field">
               <div class="wbs-field-h">
@@ -669,5 +679,9 @@ function fileNameOf(path: string): string {
   font-size: 10.5px;
   line-height: 1.55;
   color: var(--fg-3, var(--fg-2));
+}
+/* 字段内紧跟头行的说明：不再额外撑开间距（与字段头行同一组） */
+.wbs-tip-tight {
+  margin-top: 0;
 }
 </style>
