@@ -12,6 +12,9 @@
  *   - 参数写回走 `param` 事件（父级沿用既有「改链参数 → 防抖预览」链路），
  *     组件不持有参数状态，也不发预览请求。
  *
+ * 着色与后端 `relight_engine` 同口径：曲面底色保持不动，只把新增光（wrap-Lambert +
+ * 高光 + 色温）叠在受光面，背光侧不压暗 —— 看到的就是「只加不减」的加法补光。
+ *
  * 降级：深度模型没下 / 读图失败 / 非 Tauri 环境（纯浏览器开发）时退回「球体与地面」
  * 演示网格，3D 台仍然可用（仍然只改那 4 个参数）。
  */
@@ -19,6 +22,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import {
   activePresetOf,
+  additiveShade,
   azElToDir,
   cameraBasis,
   clampEl,
@@ -256,7 +260,7 @@ function draw(): void {
 
   const L = azElToDir(az, el);
   const tint = tintOf(props.kelvin);
-  const quads: { d: number; a: number; b: number; c2: number; d2: number; shade: number }[] = [];
+  const quads: { d: number; a: number; b: number; c2: number; d2: number; rgb: [number, number, number] }[] = [];
   for (let r = 0; r < rows - 1; r++) {
     for (let col = 0; col < cols - 1; col++) {
       const i00 = r * cols + col;
@@ -272,24 +276,19 @@ function draw(): void {
       const nx = (g.nrm[n0] + g.nrm[n1] + g.nrm[n2] + g.nrm[n3]) / 4;
       const ny = (g.nrm[n0 + 1] + g.nrm[n1 + 1] + g.nrm[n2 + 1] + g.nrm[n3 + 1]) / 4;
       const nz = (g.nrm[n0 + 2] + g.nrm[n1 + 2] + g.nrm[n2 + 2] + g.nrm[n3 + 2]) / 4;
-      const nl = Math.hypot(nx, ny, nz) || 1;
-      const lam = Math.max(0, (nx * L[0] + ny * L[1] + nz * L[2]) / nl);
       quads.push({
         d: (sd[i00] + sd[i10] + sd[i01] + sd[i11]) / 4,
         a: i00,
         b: i10,
         c2: i11,
         d2: i01,
-        shade: 0.16 + 0.84 * Math.pow(lam, 0.85),
+        rgb: additiveShade([nx, ny, nz], L, props.intensity, props.kelvin),
       });
     }
   }
   quads.sort((p, q) => q.d - p.d);
   for (const q of quads) {
-    const k = Math.max(0.12, Math.min(1, q.shade));
-    ctx.fillStyle = `rgb(${Math.round(tint[0] * k * 255)},${Math.round(tint[1] * k * 255)},${Math.round(
-      tint[2] * k * 255,
-    )})`;
+    ctx.fillStyle = `rgb(${q.rgb[0]},${q.rgb[1]},${q.rgb[2]})`;
     ctx.beginPath();
     ctx.moveTo(sx[q.a], sy[q.a]);
     ctx.lineTo(sx[q.b], sy[q.b]);
@@ -557,7 +556,7 @@ watch(mesh, schedule);
     </div>
 
     <p class="rst-tip">
-      拖太阳改方位 / 仰角（可绕到主体背后打逆光）· 拖空白转视角 · 滚轮缩放 · 双击复位 · 方向键微调
+      拖太阳改方位 / 仰角（可绕到主体背后打逆光）· 曲面只叠加新增光、背光侧不压暗 · 拖空白转视角 · 滚轮缩放 · 双击复位 · 方向键微调
     </p>
   </div>
 </template>

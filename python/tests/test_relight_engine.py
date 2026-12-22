@@ -6,7 +6,7 @@
   2. 合成：零 EV 恒等、headroom 软肩不硬切、ramp 单调且端点保留、强度扫描单调、
      加法 EV 不压暗原图；
   3. 人脸：解析曲面有解剖起伏且下颌以下无竖向脊线、方向光左右翻转且无负 EV、
-     遮罩边缘归零、缺关键点回落椭圆穹顶；
+     遮罩边缘归零、缺关键点回落加法椭圆穹顶（只加不减、跟随光向）；
   4. 接入：有关键点时 _subject_face_light 走几何曲面（跟随光向、不吹爆、远处像素不变）；
   5. GPU：WGSL 合成趟与 CPU 参考实现一致（设备不可用时跳过）。
 """
@@ -258,7 +258,26 @@ class TestFaceGeometry(unittest.TestCase):
             self.roi, self.cls, self.skin, self.bbox, None, 0.44, (1.0, 0.0))
         self.assertEqual(patch.shape, self.roi.shape)
         self.assertGreater(float(alpha.max()), 0.5)
+        self.assertEqual(float(alpha[0, 0]), 0.0)
         self.assertGreater(float(np.abs(patch.astype(int) - self.roi.astype(int)).mean()), 0.5)
+        # 加法回落：只叠新增光、不压暗原图，且受光侧（右）比背光侧（左）亮
+        self.assertTrue(np.all(patch.astype(np.int16) >= self.roi.astype(np.int16) - 1))
+        cx = (self.bbox[0] + self.bbox[2]) // 2
+        band = slice(self.bbox[1] + 50, self.bbox[3] - 50)
+        right = float(patch[band, cx + 8:cx + 40].astype(np.float32).mean())
+        left = float(patch[band, cx - 40:cx - 8].astype(np.float32).mean())
+        self.assertGreater(right - left, 2.0)
+        ev_r, _a, dbg_r = re_.face_fallback_field(
+            self.roi, self.cls, self.skin, self.bbox, 0.44, (1.0, 0.0))
+        self.assertIsNotNone(ev_r)
+        self.assertGreaterEqual(float(ev_r.min()), 0.0)
+        self.assertGreaterEqual(dbg_r["ev_min"], 0.0)
+        self.assertLessEqual(float(ev_r.max()), 1.0 + 1e-6)
+        ev_l, _a, _d = re_.face_fallback_field(
+            self.roi, self.cls, self.skin, self.bbox, 0.44, (-1.0, 0.0))
+        self.assertGreater(float(ev_l[band, cx - 40:cx - 8].mean()
+                                 - ev_l[band, cx + 8:cx + 40].mean()), 0.02)
+        # 与有关键点的几何路径结果不同
         geo, alpha_g = re_.face_light_roi(
             self.roi, self.cls, self.skin, self.bbox, self.lm, 0.44, (1.0, 0.0))
         self.assertGreater(float(np.abs(geo.astype(int) - patch.astype(int)).mean()), 0.5)

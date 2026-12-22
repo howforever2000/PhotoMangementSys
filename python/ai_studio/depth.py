@@ -207,8 +207,8 @@ def _subject_face_light(img: Image.Image, faces: list, strength: float, light_di
         侧光下受光面在光向一侧；高光是 Blinn 半程向量（只在皮肤上）；
       - EV 是正向加法光：受光面 EV 高、背光面只剩低量环境底，绝不出现负 EV；
       - 遮罩是椭圆软边（把眼 / 眼镜 / 发边一起纳入光照），边缘 6% 渐变归零；
-      - 关键点模型缺失 / 置信度低 / 几何不可信 → 回落 `relight.relight_roi` 椭圆
-        穹顶，没有关键点模型时行为与旧版一致；
+      - 关键点模型缺失 / 置信度低 / 几何不可信 → 回落 `relight_engine.face_fallback_field`
+        加法椭圆穹顶（只加不减），没有关键点模型时也不会压暗人脸；
       - 场景光向优先（同一颗太阳），近正面光回退逐脸明暗梯度（与磨皮打光同口径）。
     """
     if strength <= 1e-3 or not faces:
@@ -377,7 +377,7 @@ def scene_relight(img, params, providers, ctx=EMPTY):
                 params = {**params, "azimuth": az, "elevation": el}
     # 人物分析提前到场景光之前（一次推理两用）：
     #   1) 掩码传给场景光：太阳光辉避开人物区（人脸提亮后辉光扩散 → 脸周光晕）；
-    #   2) 人物打光（subject_light=auto）：沿场景光向给人物一层乘性增益场。
+    #   2) 人物打光（subject_light=auto）：沿场景光向给人物叠加方向性新增光（EV ≥ 0）。
     # 分析 / 解析缺模型静默降级（subject_analysis 返回空列表+全 0 掩码）。
     faces, person_mask = subject_analysis(img)
     relight_params = {**params, "_subject_mask": person_mask}

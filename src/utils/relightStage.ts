@@ -5,7 +5,7 @@
  * 的约定在这里只有一份，能被 node:test 直接测（`relightStage.test.ts`）。组件只管画，
  * 不自己推导坐标。
  *
- * 坐标约定（与 python `depth_effects.relight` 的光向量一致）：
+ * 坐标约定（与 python `ai_studio.relight_engine` 的加法光场同口径）：
  *   x 向右、y 向上、z 朝镜头（指向观察者）。
  *   方位角 az：0° 正前方（镜头侧），90° 右侧，180° 背后，270° 左侧；
  *   仰角 el：0° 与主体等高，90° 正顶光。
@@ -21,7 +21,7 @@ export interface StageCamera {
   dist: number;
 }
 
-/** 与后端参数域对齐：方位 0..360、仰角 0..90（depth_effects 不支持负仰角的地板光） */
+/** 与后端参数域对齐：方位 0..360、仰角 0..90（光场不支持负仰角的地板光） */
 export const AZ_MIN = 0;
 export const AZ_MAX = 360;
 export const EL_MIN = 0;
@@ -78,6 +78,39 @@ export function azElToDir(az: number, el: number): Vec3 {
   const a = az * RAD;
   const e = el * RAD;
   return [Math.sin(a) * Math.cos(e), Math.sin(e), Math.cos(a) * Math.cos(e)];
+}
+
+/**
+ * 曲面片在「加法补光」模型下的显示颜色（0..255 RGB）。
+ *
+ * 与 python `relight_engine` 同口径：底色保持不动，只把受光面的新增光叠上去
+ * （wrap-Lambert + Blinn 高光 + 低量底光），背光面不压暗；色温只给新增光上色。
+ * 3D 台因此显示真实输出的明暗关系：受光侧变亮、背光侧保持原样。
+ */
+export function additiveShade(
+  normal: Vec3,
+  light: Vec3,
+  intensity: number,
+  kelvin: number,
+): [number, number, number] {
+  const n = unit(normal);
+  const l = unit(light);
+  const wrap = 0.3;
+  const raw = (dot(n, l) + wrap) / (1 + wrap);
+  // softplus 平滑明暗交界（与引擎的 wrap-Lambert 同形）
+  const soft = Math.log1p(Math.exp(Math.max(-20, Math.min(20, raw * 12)))) / 12;
+  const diffuse = Math.min(1, Math.pow(Math.max(0, soft), 0.85));
+  const h = unit(add(l, [0, 0, 1]));
+  const spec = Math.pow(Math.max(0, dot(n, h)), 36);
+  const st = clamp(intensity, 0, 2);
+  const ev = st * (0.85 * diffuse + 0.85 * spec + 0.03);
+  // 底色保持不动，只把新增光叠上去（背光面不压暗）；色温只染新增光
+  const base = 0.22;
+  const added = 0.95 * (1 - Math.exp(-0.95 * ev));
+  const t = clamp((kelvin - 5500) / 3500, -1, 1);
+  const tint: Vec3 = [1 - 0.2 * t, 1, 1 + 0.2 * t];
+  const out = [0, 1, 2].map((i) => Math.round(clamp(base + added * tint[i], 0, 1) * 255));
+  return [out[0], out[1], out[2]];
 }
 
 /** 方向向量 → (az, el)；az 归一到 [0,360)，el 夹到 [0,90] */

@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 
 import {
   activePresetOf,
+  additiveShade,
   azElToDir,
   cameraPosition,
   clampEl,
@@ -175,5 +176,36 @@ describe("布光预设与键盘步进", () => {
     assert.deepEqual(nudgeAzEl(2, 30, "left"), { az: 357, el: 30 });
     assert.deepEqual(nudgeAzEl(10, 88, "up"), { az: 10, el: 90 });
     assert.deepEqual(nudgeAzEl(10, 3, "down"), { az: 10, el: 0 });
+  });
+});
+
+describe("加法补光着色（3D 台）", () => {
+  const light = azElToDir(90, 15); // 从右侧（+x）打光
+  const lit = additiveShade([1, 0, 0], light, 0.8, 5500);
+  const dark = additiveShade([-1, 0, 0], light, 0.8, 5500);
+  const off = additiveShade([1, 0, 0], light, 0, 5500);
+
+  test("受光面变亮、背光面保持底色（只加不减）", () => {
+    assert.ok(lit[0] > dark[0] + 40, `lit ${lit[0]} vs dark ${dark[0]}`);
+    assert.ok(dark[0] <= 64, `dark ${dark[0]} 应保持底色附近`);
+    assert.equal(off[0], off[1]);
+    assert.ok(Math.abs(dark[0] - off[0]) < 8);
+    assert.ok(lit[0] >= off[0] && lit[0] <= 255);
+  });
+
+  test("色温只染新增光：暖光偏红、冷光偏蓝，背光面基本不染色", () => {
+    const warm = additiveShade([1, 0, 0], light, 0.8, 3000);
+    const cool = additiveShade([1, 0, 0], light, 0.8, 8000);
+    assert.ok(warm[0] > warm[2], `warm ${warm}`);
+    assert.ok(cool[2] > cool[0], `cool ${cool}`);
+    const darkWarm = additiveShade([-1, 0, 0], light, 0.8, 3000);
+    assert.ok(Math.abs(darkWarm[0] - darkWarm[2]) <= 3);
+  });
+
+  test("强度越大新增光越亮，且有界不溢出", () => {
+    const a = additiveShade([1, 0, 0], light, 0.4, 5500);
+    const b = additiveShade([1, 0, 0], light, 1.2, 5500);
+    assert.ok(b[0] >= a[0]);
+    for (const v of b) assert.ok(v >= 0 && v <= 255);
   });
 });

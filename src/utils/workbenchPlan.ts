@@ -239,13 +239,13 @@ const FILM_LUTS: { value: string; label: string; sub: string }[] = [
 /** 枚举标签：复用 aiPresets 的既有表，不另抄一份 */
 function enumOptions(op: string, key: string): { value: string; label: string }[] {
   if (op === "scene_relight" && key === "remove_original") {
-    return [{ value: "off", label: "保留原光" }, { value: "on", label: "减弱原光" }];
+    return [{ value: "off", label: "自然受光" }, { value: "on", label: "均衡补光" }];
   }
   if (op === "scene_relight" && key === "subject_light") {
     return [{ value: "auto", label: "自动" }, { value: "off", label: "关闭" }];
   }
   if (op === "scene_relight" && key === "auto_align") {
-    return [{ value: "on", label: "对齐原光" }, { value: "off", label: "手动" }];
+    return [{ value: "on", label: "自动对齐" }, { value: "off", label: "手动设定" }];
   }
   if (op === "depth_bokeh" && key === "shape") {
     return [{ value: "circle", label: "圆形" }, { value: "hexagon", label: "六边形" }];

@@ -19,7 +19,8 @@ photo flash（这个很自然）」。参考打光台（flash-photo-skill）的�
 人脸层（`face_field`）用 68 点关键点重建解析面部曲面（下颌轮廓驱动的椭圆截面 +
 鼻梁/鼻尖/鼻翼/眉弓/眼窝/颧骨/嘴/下巴的解析起伏）给出平滑法线，与场景同向的
 wrap-Lambert 加法补光 + 皮肤高光；**不做高度场自阴影、不做负 EV**，所以不会有
-鼻影/眼窝/下颌的「黑影」。缺关键点/不可信时回落 `relight.relight_roi`。
+鼻影/眼窝/下颌的「黑影」。缺关键点/不可信时走 `face_fallback_field`：同一加法口径
+的椭圆穹顶补光（只加不减），不再回落到旧乘性 `relight.relight_roi`。
 
 合成（`compose_u8`）优先走 GPU（`gpu/relight_engine.py` 的 WGSL 全分辨率合成趟），
 不可用/图太小/失败时回落本模块的 CPU 参考实现，两者同一公式。
@@ -361,12 +362,36 @@ def landmarks_plausible(lm, bbox_roi) -> bool:
     return bool(brow_y < eyes_y < mouth_y < chin_y)
 
 
+def _ramp_alpha(alpha, w, h):
+    """6% 边界渐变坡道：ROI 贴回时边界 alpha 必为 0，不出现接缝。"""
+    ramp_x = np.minimum(np.arange(w) / (0.06 * w), (w - 1 - np.arange(w)) / (0.06 * w))
+    ramp_y = np.minimum(np.arange(h) / (0.06 * h), (h - 1 - np.arange(h)) / (0.06 * h))
+    ramp = np.clip(np.minimum(ramp_y[:, None], ramp_x[None, :]), 0.0, 1.0).astype(np.float32)
+    return (np.clip(alpha, 0.0, 1.0) * ramp).astype(np.float32)
+
+
+def _face_eye_center(cls_map, bbox_roi):
+    """光向锚点：双眼质心（同 relight.eye_center），解析失败退回检测框中心。"""
+    try:
+        from . import faceparse
+
+        ids = (faceparse.IDX["l_eye"], faceparse.IDX["r_eye"], faceparse.IDX["eye_g"])
+        ys, xs = np.nonzero(np.isin(cls_map, ids))
+        if len(xs) >= 8:
+            return float(xs.mean()), float(ys.mean())
+    except Exception:  # noqa: BLE001 —— 解析缺类目时退回框中心
+        pass
+    x1, y1, x2, y2 = bbox_roi
+    return (x1 + x2) / 2.0, (y1 + y2) / 2.0
+
+
 def face_field(roi, cls_map, skin, bbox_roi, lm_roi, strength, light_dir, params=None):
     """单脸几何打光：返回 (ev [h,w] float32 或 None, alpha [h,w], dbg dict)。
 
     ROI 空间输入：roi 是 uint8 RGB（已含场景光），cls_map/skin 与 roi 同尺寸，
     bbox_roi 是检测框在 ROI 坐标里的 (x1,y1,x2,y2)，lm_roi 是 68 点（ROI 坐标）。
-    缺皮肤区 / 缺关键点 / 关键点不可信 → 返回 (None, 全 0, {})，由调用方回落旧椭圆穹顶。
+    缺皮肤区 / 缺关键点 / 关键点不可信 → 返回 (None, 全 0, {})，由调用方回落
+    同口径的加法椭圆穹顶 `face_fallback_field`。
     """
     p = {**FACE, **(params or {})}
     h, w = cls_map.shape[:2]
@@ -495,11 +520,7 @@ def face_field(roi, cls_map, skin, bbox_roi, lm_roi, strength, light_dir, params
     def _up(a):
         return cv2.resize(a.astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
 
-    alpha = np.clip(_up(bm), 0.0, 1.0)
-    rx_ramp = np.minimum(np.arange(w) / (0.06 * w), (w - 1 - np.arange(w)) / (0.06 * w))
-    ry_ramp = np.minimum(np.arange(h) / (0.06 * h), (h - 1 - np.arange(h)) / (0.06 * h))
-    ramp = np.clip(np.minimum(ry_ramp[:, None], rx_ramp[None, :]), 0.0, 1.0).astype(np.float32)
-    alpha = (alpha * ramp).astype(np.float32)
+    alpha = _ramp_alpha(_up(bm), w, h)
 
     dbg = {
         "W": W,
@@ -516,14 +537,82 @@ def face_field(roi, cls_map, skin, bbox_roi, lm_roi, strength, light_dir, params
     return _up(ev), alpha, dbg
 
 
-def face_light_roi(roi, cls_map, skin, bbox_roi, lm_roi, strength, light_dir):
-    """单脸打光入口：有关键点走几何曲面，缺关键点回落旧椭圆穹顶（relight_roi）。"""
-    ev, alpha, _dbg = face_field(roi, cls_map, skin, bbox_roi, lm_roi, strength, light_dir)
-    if ev is not None:
-        return compose_u8(roi, ev), alpha
-    from . import relight as _relight
+def face_fallback_field(roi, cls_map, skin, bbox_roi, strength, light_dir, params=None):
+    """无关键点时的加法椭圆穹顶光场：返回 (ev [h,w] 或 None, alpha, dbg)。
 
-    return _relight.relight_roi(roi, cls_map, skin, bbox_roi, strength, light_dir, 0.0)
+    与 `face_field` 同一加法口径：椭圆穹顶法线只提供受光面分布与高光，
+    不乘性压暗、不做自阴影、EV 恒 ≥ 0；缺关键点时同样只叠加新增光。
+    """
+    p = {**FACE, **(params or {})}
+    h, w = cls_map.shape[:2]
+    zero = np.zeros((h, w), np.float32)
+    skinf = np.clip(np.asarray(skin, np.float32), 0.0, 1.0)
+    strength = float(np.clip(strength, 0.0, 1.6))
+    if skinf.shape != (h, w) or not (skinf > 0.5).any() or strength <= 1e-3:
+        return None, zero, {}
+
+    scale = min(1.0, float(p["grid"]) / max(h, w))
+    gw, gh = max(8, int(round(w * scale))), max(8, int(round(h * scale)))
+    cx, cy = _face_eye_center(cls_map, bbox_roi)
+    x1, y1, x2, y2 = bbox_roi
+    rx, ry = max((x2 - x1) / 2.0, 6.0), max((y2 - y1) / 2.0, 6.0)
+    us = (np.arange(gw, dtype=np.float32) + 0.5) * (w / gw) - 0.5
+    vs = (np.arange(gh, dtype=np.float32) + 0.5) * (h / gh) - 0.5
+    NX = ((us - cx) / rx)[None, :]
+    NY = ((vs - cy) / ry)[:, None]
+    r2 = NX * NX + NY * NY
+    r = np.sqrt(r2)
+    nz0 = np.sqrt(np.clip(1.0 - 0.72 * r2, 0.06, 1.0))
+    inv = 1.0 / np.sqrt(r2 + nz0 * nz0 + 1e-6)
+    nx, ny, nz = NX * inv, NY * inv, nz0 * inv
+
+    m = float(p["light_m"])
+    ux, uy = float(light_dir[0]), float(light_dir[1])
+    L = np.array([ux * m, uy * m, math.sqrt(max(1e-4, 1.0 - m * m))], np.float32)
+    L /= float(np.linalg.norm(L))
+    ndl = nx * L[0] + ny * L[1] + nz * L[2]
+    wrap = float(p["wrap"])
+    D = np.minimum(_fx._softplus((ndl + wrap) / (1.0 + wrap), 0.06), 1.0) ** float(p["diff_pow"])
+    Hv = L + np.array([0.0, 0.0, 1.0], np.float32)
+    Hv /= float(np.linalg.norm(Hv))
+    ndh = np.clip(nx * Hv[0] + ny * Hv[1] + nz * Hv[2], 0.0, 1.0)
+    spec = (ndh ** float(p["spec_pow"])).astype(np.float32)
+
+    bm = np.clip(
+        _sstep(float(p["ov_out"]), float(p["ov_in"]), r) * float(p["mask_gain"]),
+        0.0, 1.0,
+    )
+    arrf = roi.astype(np.float32)
+    lum255 = arrf[..., 0] * 0.2126 + arrf[..., 1] * 0.7152 + arrf[..., 2] * 0.0722
+    med_l = float(np.median(lum255[skinf > 0.5]))
+    dim = 1.0 - _sstep(75.0, 150.0, med_l)
+    st = strength
+    fill = st * (float(p["fill_base"]) + float(p["fill_dark"]) * dim)
+    raw = bm * (st * float(p["amp_ev"]) * np.clip(D, 0.0, 1.0) + fill) + float(p["spec_w"]) * st * spec
+    # 无关键点时没有真实曲面高光形状：EV 用 tanh 软饱和（上限 1.0）避免高光吹爆
+    ev = np.tanh(raw).astype(np.float32)
+    out = cv2.resize(ev, (w, h), interpolation=cv2.INTER_LINEAR).astype(np.float32)
+    alpha = _ramp_alpha(cv2.resize(bm, (w, h), interpolation=cv2.INTER_LINEAR), w, h)
+    dbg = {
+        "ev_min": float(ev.min()),
+        "ev_max": float(ev.max()),
+        "spec_max": float(spec.max()),
+        "dim": dim,
+        "alpha_frac": float((alpha > 0.5).mean()),
+    }
+    return out, alpha, dbg
+
+
+def face_light_roi(roi, cls_map, skin, bbox_roi, lm_roi, strength, light_dir):
+    """单脸打光入口：有关键点走几何曲面，缺关键点走同口径加法椭圆穹顶。"""
+    ev, alpha, _dbg = face_field(roi, cls_map, skin, bbox_roi, lm_roi, strength, light_dir)
+    if ev is None:
+        ev, alpha, _dbg = face_fallback_field(
+            roi, cls_map, skin, bbox_roi, strength, light_dir
+        )
+    if ev is None:
+        return np.asarray(roi, dtype=np.uint8).copy(), alpha
+    return compose_u8(roi, ev), alpha
 
 
 # --------------------------------------------------------------------------- 合成
@@ -596,6 +685,7 @@ __all__ = [
     "FACE",
     "SCENE",
     "compose_u8",
+    "face_fallback_field",
     "face_field",
     "face_light_roi",
     "face_surface",
