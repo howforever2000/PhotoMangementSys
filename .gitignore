@@ -238,3 +238,12 @@ pip-unpack-*/
 /design/redesign-2026-12/*.png
 /design/redesign-2026-12/**/shots/
 /design/smart-widgets-2026-12/shots/
+
+# ---- 含个人照片 / 本地素材路径的方案与对比图：仅保留本地，不入库 ----
+# 这些是开发过程中的附属产物（方案 md、实验记录、relight 对比图），
+# 含个人照片、本地素材目录与文件名；需要时留在工作区，不随代码提交。
+/docs/images/relight-engine/
+/docs/images/relight-v2/
+/docs/光影重塑第一性原理打光引擎.md
+/docs/光影重塑自然感优化-实验与方案.md
+/docs/创意工坊-肤色保真与自然化-优化方案.md
