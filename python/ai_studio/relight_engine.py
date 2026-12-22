@@ -1,32 +1,28 @@
-"""第一性原理照片打光引擎：几何/光度法线 → 辐照度 → 可见性 → 高光 → 色温 → 线性合成。
+"""第一性原理照片打光引擎（photo-flash 式加法补光）：法线 → 受光 → 投影/AO → 高光 → 色温。
 
-为什么另起一层（用户反馈「效果和蒙版提亮区别不大、没有立体打光感」）：
-旧 `depth_effects.relight` 把 direct + ambient 直接乘上强度加到全图，量出来的结果是
-**几乎全图正向 EV 抬升**（1600 px 预览：人像 p10=0.00 / p50=+0.05 / p90=+0.40 EV，
-城市图 med=+0.19 EV 且 sRGB>250 的像素占 11%），像素里没有「哪一侧受光」的信息 ——
-视觉上就是一张提亮蒙版。
+为什么是「加法补光」而不是「居中重打光」：
+用户对比 v2（自然柔光）后的反馈是「现行有阴影表现在人脸就是不自然的黑影，参考
+photo flash（这个很自然）」。参考打光台（flash-photo-skill）的核心口径是：
+  base_lin 线性光 + base_lin · gain_lin        （只把新光叠在原片上）
+  gain 只来自面光源的 N·L、面光锥、距离衰减与屏幕空间遮挡；被遮挡处 gain 变小 → 保留
+  原图像素，而**不会低于原图**。原片本身的旧阴影不被动，所以不会出现「把脸压黑」
+  的双重阴影；高光用 headroom 软肩压住，色相不漂移。
 
-本引擎按渲染方程的一阶近似逐项求解，每一项都对应一个肉眼可辨的立体线索：
-
-  1. 几何：相对逆深度 → 表面法线（tanh 软限幅 + 深度断层抑制）；
-     低频 log 亮度 → 光度法线（SFS 一阶近似），补上深度图看不见的起伏；
-  2. 辐照度：wrap-Lambert 漫反射，softplus 平滑明暗交界（无硬折点）；
-  3. 可见性：屏幕空间光线步进投影（面光源半影）+ 屏幕空间 AO + 天空掩码；
+本引擎沿用同一物理链路，只用自己的可商用深度图（不引入不可商用模型）：
+  1. 几何：相对逆深度 → 法线（tanh 软限幅 + 深度断层抑制）；低频 log 亮度 → 光度法线；
+  2. 受光：wrap-Lambert 漫反射（softplus 平滑明暗交界）；
+  3. 可见性：屏幕空间光线步进投影 + AO + 天空掩码，只衰减新增光，不压暗原图；
   4. 高光：Blinn-Phong 半程向量，只在连续表面上留；
-  5. 色彩：按色温把受光面推暖、背光面推冷（真实照片的阴影偏冷）；
-  6. 合成：**零均值方向性 EV**（受光 +、背光 −，整体曝光不动）+ 线性光 headroom
-     软肩压缩（不硬切 sRGB 255、三通道统一收敛，色相不漂移）。
+  5. 色彩：K 值决定新增光的冷暖（受光面偏暖/冷，背光面保持原样）；
+  6. 合成：EV ≥ 0 的加法 EV + 线性光 headroom 软肩（不硬切 255、三通道统一保色相）。
 
-几何法线只负责「大形状」（脸 / 身体 / 建筑立面），光度法线负责「小起伏」；
-两者都做 tanh 软限幅，深度量化噪声不会被放大成随机明暗。
-
-人脸层（`face_field`）用 68 点关键点重建解析面部曲面（下颌轮廓驱动的椭圆截面
-+ 垂直深度包络 + 鼻梁/眉弓/眼窝/颧骨/嘴/下巴的局部凸起），而不是高斯叠加 ——
-后者在掠射光下会出现一圈圈等高线状斑块。曲面给出法线后同样走 wrap-Lambert +
-高度场光线步进自阴影 + Blinn 高光，EV 按皮肤区 shade 标准差标准化。
+人脸层（`face_field`）用 68 点关键点重建解析面部曲面（下颌轮廓驱动的椭圆截面 +
+鼻梁/鼻尖/鼻翼/眉弓/眼窝/颧骨/嘴/下巴的解析起伏）给出平滑法线，与场景同向的
+wrap-Lambert 加法补光 + 皮肤高光；**不做高度场自阴影、不做负 EV**，所以不会有
+鼻影/眼窝/下颌的「黑影」。缺关键点/不可信时回落 `relight.relight_roi`。
 
 合成（`compose_u8`）优先走 GPU（`gpu/relight_engine.py` 的 WGSL 全分辨率合成趟），
-不可用 / 图太小 / 失败时回落本模块的 CPU 参考实现，两者同一公式。
+不可用/图太小/失败时回落本模块的 CPU 参考实现，两者同一公式。
 """
 from __future__ import annotations
 
@@ -48,18 +44,17 @@ SCENE = {
     "photo_sig": 0.030,  # 光度法线平滑尺度（长边的 3%）
     "wrap": 0.30,        # wrap-Lambert 包裹量（背光面保留柔和过渡）
     "diff_pow": 0.85,
-    "key_ref": 0.16,     # 方向性对比自适应参考（shade 标准差低于它才放大）
-    "key_std_min": 0.055,
-    "key_adapt_max": 2.0,
-    "key_clip": 0.55,    # 居中后 key 的对称限幅（防止极端斜面上的尖峰）
-    "amp_ev": 2.2,       # key=1 对应的 EV（再乘强度）
+    "q_lo": 15.0,        # 受光强度下分位（最暗的这部分不加光）
+    "q_hi": 92.0,        # 受光强度上分位归一化
+    "rel_max": 1.35,     # 相对受光上限
+    "amp_ev": 0.85,      # 相对受光 1.0 的新增光 EV（再乘强度）
     "ao_w": 0.30,
     "spec_w": 0.85,
     "spec_pow": 36.0,
-    "fill_base": 0.04,
-    "fill_dark": 0.10,
-    "tint_w": 0.45,      # 色温冷暖分离强度
-    "shadow_k": 0.72,    # 投影对直射光的遮蔽比例
+    "fill_base": 0.03,
+    "fill_dark": 0.08,
+    "tint_w": 0.35,      # 新增光的色温偏移强度
+    "shadow_k": 0.72,    # 投影对新增光的遮蔽比例
 }
 
 # 人脸层参数（强度已按 _subject_face_light 传入的 0.55×intensity 标定）
@@ -89,19 +84,11 @@ FACE = {
     "light_m": 0.88,     # 光向屏幕内分量比例（剩余给朝向镜头）
     "wrap": 0.30,
     "diff_pow": 0.90,
-    "amb": 0.17,         # 环境项（按法线朝向微调）
-    "sky_top": 0.06,     # 顶光环境（法线朝上）
-    "shadow_steps": 32,
-    "shadow_ds": 0.012,
-    "shadow_bias": 0.012,
-    "shadow_soft": 0.035,
-    "shadow_k": 0.65,
     "spec_pow": 44.0,
-    "spec_w": 1.8,
-    "key_clip": 2.4,     # shade 标准分限幅
-    "amp_ev": 1.45,
-    "fill_base": 0.08,
-    "fill_dark": 0.30,
+    "spec_w": 0.9,       # 加法高光（只加不压）
+    "amp_ev": 1.35,      # 受光 1.0 对应的新增光 EV（再乘强度）
+    "fill_base": 0.08,   # 新增光的环境底（只加不减）
+    "fill_dark": 0.30,   # 暗脸额外补光
     "ov_out": 1.38,      # 椭圆软遮罩外沿 / 内沿（按检测框半宽归一化）
     "ov_in": 0.82,
     "mask_gain": 1.0,
@@ -126,8 +113,9 @@ def _scene_params(params: dict) -> dict:
 def scene_field(rgb: np.ndarray, near: np.ndarray, params: dict):
     """求解场景光照场，返回 (ev_rgb [fh,fw,3] float32, dbg dict)。
 
-    ev_rgb 是**零均值方向性 EV**：受光侧为正、背光侧为负，三通道分别为
-    [EV + 暖冷偏移, EV, EV - 暖冷偏移]。dbg 只放标量统计（单测与日志用）。
+    ev_rgb 是**非负加法 EV 场**：受光处叠加新增光、背光/被遮挡处趋近 0（不改原图），
+    三通道分别为 [EV + 暖冷偏移, EV, EV - 暖冷偏移]（暖冷偏移限幅在 ±0.5·EV）。
+    dbg 只放标量统计（单测与日志用）。
     """
     p = _scene_params(params)
     rgb = np.asarray(rgb, dtype=np.uint8)
@@ -197,11 +185,11 @@ def scene_field(rgb: np.ndarray, near: np.ndarray, params: dict):
     surface = _fx._sky_mask(near, (fw, fh), edge)
     ao = _fx._ambient_occlusion(near, (fw, fh), edge)
     sm = _fx._subject_mask_field(params.get("_subject_mask"), (fw, fh), edge)
-    if sm is not None:
-        # 人物区只部分衰减：人 / 衣 / 发仍要跟背景受同一颗太阳，否则像贴片
-        sh = sh * (1.0 - 0.60 * sm)
-        ao = ao * (1.0 - 0.50 * sm)
+    # 人物区只部分衰减新增光：人 / 衣 / 发仍要跟背景受同一颗太阳，否则像贴片
     vis = 1.0 - float(p["shadow_k"]) * sh
+    if sm is not None:
+        vis = vis * (1.0 - 0.45 * sm)
+        ao = ao * (1.0 - 0.50 * sm)
 
     # ---- 4) 高光：Blinn-Phong 半程向量，深度断层处衰减 ----
     Hv = np.array([lx, ly, lz + 1.0], np.float32)
@@ -211,50 +199,50 @@ def scene_field(rgb: np.ndarray, near: np.ndarray, params: dict):
     if sm is not None:
         spec = spec * (1.0 - 0.50 * sm)
 
-    # ---- 5) 居中：只保留「相对于画面中位受光量」的方向性 ----
-    shade = (D * vis).astype(np.float32)
+    # ---- 5) 相对受光：按画面分位归一为 [0, rel_max] 的新增光强度 ----
+    shade = (D * vis * (1.0 - float(p["ao_w"]) * ao)).astype(np.float32)
     sel = surface > 0.5
     if not sel.any():
         sel = np.ones_like(surface, dtype=bool)
-    med = float(np.median(shade[sel]))
-    std = float(np.std(shade[sel]))
-    adapt = float(np.clip(float(p["key_ref"]) / max(std, float(p["key_std_min"])), 1.0,
-                          float(p["key_adapt_max"])))
-    kclip = float(p["key_clip"])
-    key = np.clip((shade - med) * adapt, -kclip, kclip)
-    if sm is not None:
-        key = key * (1.0 - 0.45 * sm)
+    lo = float(np.percentile(shade[sel], float(p["q_lo"])))
+    hi = float(np.percentile(shade[sel], float(p["q_hi"])))
+    rel = np.clip(
+        (shade - lo) / max(hi - lo, 0.12), 0.0, float(p["rel_max"])
+    ).astype(np.float32)
 
-    # ---- 6) EV 场：方向项 + AO + 高光 + 暗图补光 ----
+    # ---- 6) 加法 EV 场：只加不减（受光 + 高光 + 暗图补光），无负 EV ----
     st = float(np.clip(params.get("intensity", 0.8), 0.0, 2.0))
     med_l = float(np.median(lum[sel])) * 255.0
     dim = 1.0 - _sstep(40.0, 110.0, med_l)
     fill = float(p["fill_base"]) + float(p["fill_dark"]) * dim
-    ev = st * (float(p["amp_ev"]) * key - float(p["ao_w"]) * ao + float(p["spec_w"]) * spec + fill)
+    ev = st * (float(p["amp_ev"]) * rel + float(p["spec_w"]) * spec + fill)
     if str(params.get("remove_original", "off") or "off") == "on":
-        # 单张图分不清固有色与光照：只压低频亮度起伏，保留细节与黑位
+        # 单张图分不清固有色与光照：只压低频起伏，且只减新增光、不压到原图以下
         base = np.log(lum + 0.03)
         box = 2 * round(edge * 0.035) + 1
         for _ in range(3):
             base = cv2.blur(base, (box, box))
-        ev = ev + np.clip((float(base.mean()) - base) * 0.45, -0.28, 0.28)
-    ev = np.clip(ev, -1.2, 1.5) * surface
+        ev = np.maximum(ev + np.clip((float(base.mean()) - base) * 0.35, -0.2, 0.2), 0.0)
+    ev = np.clip(ev, 0.0, 1.5) * surface
 
-    # ---- 7) 色温：受光面偏暖、背光面偏冷（按倒色温差近似） ----
+    # ---- 7) 色温：只给新增光上色（受光面偏暖/冷），限幅保证三通道非负 ----
     kelvin = float(params.get("kelvin", 5500))
     warm = math.exp(0.0035 * (1e6 / kelvin - 1e6 / 5500.0))
     tw = math.log2(warm) if warm > 0 else 0.0
-    tint = st * float(p["tint_w"]) * tw * np.clip(key / 0.25, -1.0, 1.0) * surface
-    ev_rgb = np.stack([ev + tint, ev, ev - tint], axis=-1).astype(np.float32)
+    tint = st * float(p["tint_w"]) * tw * rel * surface
+    tint = np.clip(tint, -0.5 * ev, 0.5 * ev)
+    ev_rgb = np.stack(
+        [np.maximum(ev + tint, 0.0), ev, np.maximum(ev - tint, 0.0)], axis=-1
+    ).astype(np.float32)
 
     dbg = {
         "shade_p5": float(np.percentile(shade[sel], 5)),
-        "shade_p50": med,
+        "shade_p50": float(np.percentile(shade[sel], 50)),
         "shade_p95": float(np.percentile(shade[sel], 95)),
-        "std": std,
-        "adapt": adapt,
-        "key_p5": float(np.percentile(key[sel], 5)),
-        "key_p95": float(np.percentile(key[sel], 95)),
+        "std": float(np.std(shade[sel])),
+        "adapt": 1.0,
+        "key_p5": float(np.percentile(rel[sel], 5)),
+        "key_p95": float(np.percentile(rel[sel], 95)),
         "ev_p10": float(np.percentile(ev[sel], 10)),
         "ev_p50": float(np.percentile(ev[sel], 50)),
         "ev_p90": float(np.percentile(ev[sel], 90)),
@@ -342,30 +330,6 @@ def face_surface(U, V, L, p: dict) -> np.ndarray:
     fade = _sstep(chin_y + 0.04, chin_y - 0.015, V)
     h = h * fade
     return (h * float(p["height"])).astype(np.float32)
-
-
-def face_side_shadow(H, U, V, u0, du, v0, dv, L, p: dict) -> np.ndarray:
-    """高度场上的光线步进自阴影（鼻影、下颌影、眉骨投影的来源）。"""
-    steps = int(p["shadow_steps"])
-    ds = float(p["shadow_ds"])
-    bias = float(p["shadow_bias"])
-    soft = float(p["shadow_soft"])
-    h, w = H.shape
-    occ = np.zeros((h, w), np.float32)
-    for k in range(1, steps + 1):
-        s = k * ds
-        us = U + s * float(L[0])
-        vs = V + s * float(L[1])
-        mx = (us - u0) / du
-        my = (vs - v0) / dv
-        valid = (mx >= 0) & (mx <= w - 1) & (my >= 0) & (my <= h - 1)
-        hs = cv2.remap(
-            H, mx.astype(np.float32), my.astype(np.float32), cv2.INTER_LINEAR,
-            borderMode=cv2.BORDER_CONSTANT, borderValue=-10.0,
-        )
-        ray = H + s * float(L[2]) + bias
-        occ = np.maximum(occ, np.where(valid, hs - ray, -10.0))
-    return np.clip(occ / soft, 0.0, 1.0).astype(np.float32)
 
 
 def landmarks_plausible(lm, bbox_roi) -> bool:
@@ -481,7 +445,7 @@ def face_field(roi, cls_map, skin, bbox_roi, lm_roi, strength, light_dir, params
     nlen = np.sqrt(gx * gx + gy * gy + 1.0)
     nx, ny, nz = -gx / nlen, -gy / nlen, 1.0 / nlen
 
-    # 光照
+    # 光照：纯加法补光（参考 photo-flash）——只有受光面加光，无自阴影、无负 EV
     ux, uy = float(light_dir[0]), float(light_dir[1])
     m = float(p["light_m"])
     L = np.array([ux * m, uy * m, math.sqrt(max(1e-4, 1.0 - m * m))], np.float32)
@@ -489,10 +453,7 @@ def face_field(roi, cls_map, skin, bbox_roi, lm_roi, strength, light_dir, params
     wrap = float(p["wrap"])
     ndl = nx * L[0] + ny * L[1] + nz * L[2]
     D = np.minimum(_fx._softplus((ndl + wrap) / (1.0 + wrap), 0.06), 1.0) ** float(p["diff_pow"])
-    sh = face_side_shadow(H, U, V, u0, du, v0, dv, L, p)
-    vis = 1.0 - float(p["shadow_k"]) * sh
-    amb = float(p["amb"]) * (0.65 + 0.35 * nz) + float(p["sky_top"]) * np.clip(-ny, 0.0, 1.0)
-    shade = D * vis + amb
+    shade = D
 
     Hv = L + np.array([0.0, 0.0, 1.0], np.float32)
     Hv /= float(np.linalg.norm(Hv))
@@ -501,7 +462,7 @@ def face_field(roi, cls_map, skin, bbox_roi, lm_roi, strength, light_dir, params
         cv2.GaussianBlur(sm.astype(np.float32), (0, 0), max(0.7, 0.008 * W / (w / gw))) * 1.25,
         0.0, 1.0,
     )
-    spec = (ndh ** float(p["spec_pow"])).astype(np.float32) * vis * sm_sharp
+    spec = (ndh ** float(p["spec_pow"])).astype(np.float32) * sm_sharp
 
     # 椭圆软遮罩（把眼 / 眼镜 / 发边也纳入光照，避免只在皮肤上贴一块）
     x1, y1, x2, y2 = bbox_roi
@@ -519,20 +480,17 @@ def face_field(roi, cls_map, skin, bbox_roi, lm_roi, strength, light_dir, params
         sel = bm > 0.3
     if not sel.any():
         return None, zero, {}
-    med = float(np.median(shade[sel]))
     std = float(np.std(shade[sel]))
-    kclip = float(p["key_clip"])
-    key = np.clip((shade - med) / max(std, 0.04), -kclip, kclip)
-
     arrf = roi.astype(np.float32)
     lum255 = arrf[..., 0] * 0.2126 + arrf[..., 1] * 0.7152 + arrf[..., 2] * 0.0722
     med_l = float(np.median(lum255[skinb]))
     dim = 1.0 - _sstep(75.0, 150.0, med_l)
     st = strength
     fill = st * (float(p["fill_base"]) + float(p["fill_dark"]) * dim)
-    amp = float(p["amp_ev"]) * st
     sw = float(p["spec_w"]) * st
-    ev = bm * (fill + amp * key) + sw * spec
+    pos = np.clip(shade, 0.0, 1.0)
+    ev = bm * (st * float(p["amp_ev"]) * pos + fill) + sw * spec
+    ev = np.clip(ev, 0.0, 1.4)
 
     def _up(a):
         return cv2.resize(a.astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
@@ -546,9 +504,9 @@ def face_field(roi, cls_map, skin, bbox_roi, lm_roi, strength, light_dir, params
     dbg = {
         "W": W,
         "shade_std": std,
-        "key_p5": float(np.percentile(key[sel], 5)),
-        "key_p95": float(np.percentile(key[sel], 95)),
-        "sh_mean": float(sh[sel].mean()),
+        "key_p5": float(np.percentile(pos[sel], 5)),
+        "key_p95": float(np.percentile(pos[sel], 95)),
+        "sh_mean": 0.0,
         "spec_max": float(spec.max()),
         "ev_min": float(ev.min()),
         "ev_max": float(ev.max()),

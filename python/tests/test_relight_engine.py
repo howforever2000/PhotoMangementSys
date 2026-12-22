@@ -1,10 +1,11 @@
 """第一性原理打光引擎（relight_engine + gpu/relight_engine）契约测试。
 
 不依赖推理权重，覆盖：
-  1. 场景光场：均匀场景空间恒定（整体曝光不动）、方向性零均值（受光 + / 背光 −）、
-     投影遮挡、高光只出现在斜面、色温冷暖分离、强度线性缩放；
-  2. 合成：零 EV 恒等、headroom 软肩不硬切、ramp 单调且端点保留、强度扫描单调；
-  3. 人脸：解析曲面有解剖起伏且下颌以下无竖向脊线、方向光左右翻转、
+  1. 场景光场：均匀场景空间恒定、非负加法方向性（受光面加光、背光面趋近 0）、
+     投影只削弱新增光、高光只出现在斜面、色温只给新增光上色、强度线性缩放；
+  2. 合成：零 EV 恒等、headroom 软肩不硬切、ramp 单调且端点保留、强度扫描单调、
+     加法 EV 不压暗原图；
+  3. 人脸：解析曲面有解剖起伏且下颌以下无竖向脊线、方向光左右翻转且无负 EV、
      遮罩边缘归零、缺关键点回落椭圆穹顶；
   4. 接入：有关键点时 _subject_face_light 走几何曲面（跟随光向、不吹爆、远处像素不变）；
   5. GPU：WGSL 合成趟与 CPU 参考实现一致（设备不可用时跳过）。
@@ -71,15 +72,16 @@ class TestSceneField(unittest.TestCase):
         out = re_.compose_u8(self.rgb, ev)
         self.assertLess(float(out.astype(np.float32).std()), 1e-6)
 
-    def test_directional_key_is_centred_and_lights_the_light_side(self):
+    def test_directional_key_lights_only_the_light_side(self):
         ev, dbg = re_.scene_field(self.rgb, self.sphere, self.base)
         g = ev[..., 1]
         right = float(g[120, 180:200].mean())
         left = float(g[120, 120:140].mean())
         self.assertGreater(right - left, 0.1)
-        self.assertLess(dbg["ev_p10"], 0.0)          # 背光侧为负
-        self.assertGreater(dbg["ev_p90"], 0.0)       # 受光侧为正
-        self.assertLess(abs(dbg["ev_p50"]), 0.15)    # 整体曝光不抬升
+        self.assertGreaterEqual(float(ev.min()), 0.0)   # 纯加法：不存在负 EV
+        self.assertGreaterEqual(dbg["ev_p10"], 0.0)     # 背光侧不加光（只剩底光）
+        self.assertLess(left, 0.1)
+        self.assertGreater(dbg["ev_p90"], 0.15)         # 受光侧明确加光
         ev2, _ = re_.scene_field(self.rgb, self.sphere, {**self.base, "azimuth": 270})
         g2 = ev2[..., 1]
         self.assertGreater(float(g2[120, 120:140].mean() - g2[120, 180:200].mean()), 0.1)
@@ -106,12 +108,19 @@ class TestSceneField(unittest.TestCase):
         _flat, flat_dbg = re_.scene_field(self.rgb, self.flat, p)
         self.assertLess(flat_dbg["spec_p95"], 0.02)      # 平面法线朝前，不应有高光
 
-    def test_kelvin_warms_lit_side_and_cools_shadow(self):
+    def test_kelvin_tints_only_the_added_light(self):
         ev, _ = re_.scene_field(self.rgb, self.sphere, {**self.base, "kelvin": 3200})
         lit = ev[120, 180:200]
         dark = ev[120, 120:140]
-        self.assertGreater(float((lit[:, 0] - lit[:, 2]).mean()), 0.02)
-        self.assertLess(float((dark[:, 0] - dark[:, 2]).mean()), -0.02)
+        lit_rb = float((lit[:, 0] - lit[:, 2]).mean())
+        dark_rb = float(np.abs(dark[:, 0] - dark[:, 2]).mean())
+        self.assertGreater(lit_rb, 0.02)
+        self.assertLess(dark_rb, 0.25 * lit_rb)   # 色温只作用在新增光上，背光面基本不染色
+        self.assertLess(dark_rb, 0.05)
+        self.assertGreaterEqual(float(ev.min()), 0.0)
+        cool, _ = re_.scene_field(self.rgb, self.sphere, {**self.base, "kelvin": 8000})
+        lit_c = cool[120, 180:200]
+        self.assertLess(float((lit_c[:, 0] - lit_c[:, 2]).mean()), -0.02)
 
     def test_intensity_scales_ev_linearly(self):
         p = {**self.base, "_scene": {"fill_base": 0.0, "fill_dark": 0.0}}
@@ -155,6 +164,13 @@ class TestCompose(unittest.TestCase):
             self.assertTrue(np.all(np.diff(row) >= 0))
             self.assertEqual((int(row[0]), int(row[-1])), (0, 255))
         self.assertTrue(all(b > a for a, b in zip(means, means[1:])))
+
+    def test_additive_ev_never_darkens(self):
+        ramp = np.tile(np.arange(256, dtype=np.uint8)[None, :, None], (8, 1, 3))
+        rng = np.random.RandomState(7)
+        ev = rng.uniform(0.0, 1.5, (8, 256, 3)).astype(np.float32)
+        out = re_._compose_cpu(ramp, ev)
+        self.assertTrue(np.all(out.astype(np.int16) >= ramp.astype(np.int16) - 1))
 
     def test_disabled_is_byte_exact(self):
         img = Image.fromarray(np.full((24, 32, 3), 110, np.uint8))
@@ -223,7 +239,11 @@ class TestFaceGeometry(unittest.TestCase):
         self.assertEqual(float(alpha_r[0, -1]), 0.0)
         self.assertGreater(float(alpha_r[self.h // 2, self.w // 2]), 0.5)
         self.assertGreater(dbg["spec_max"], 0.02)
-        self.assertGreater(dbg["sh_mean"], 0.0)
+        self.assertGreaterEqual(float(ev_r.min()), 0.0)   # 纯加法：没有负 EV 黑影
+        self.assertGreaterEqual(dbg["ev_min"], 0.0)
+        self.assertEqual(dbg["sh_mean"], 0.0)             # 无高度场自阴影
+        comp = re_.compose_u8(self.roi, ev_r)
+        self.assertTrue(np.all(comp.astype(np.int16) >= self.roi.astype(np.int16) - 1))
 
     def test_implausible_landmarks_are_rejected(self):
         for bad in (None, np.zeros((68, 2), np.float32), self.lm[::-1].copy()):

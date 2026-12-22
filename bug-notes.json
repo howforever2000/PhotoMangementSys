@@ -3,6 +3,53 @@
   "description": "编程过程 Bug 记录档案：记录遇到的 bug、原因、解决方案，供后续编程参考",
   "records": [
     {
+      "id": "BUG-2026-1222-003",
+      "date": "2026-12-22",
+      "status": "resolved",
+      "severity": "medium",
+      "title": "光影重塑第一版引擎在人脸出现不自然黑影：居中负 EV + 高度场自阴影叠加在原片阴影上",
+      "module": "python/ai_studio/relight_engine.py scene_field/face_field/face_side_shadow、python/ai_studio/depth.py _subject_face_light",
+      "symptom": [
+        "用户反馈：明显 V2 更好，现行光影重塑在人脸上是不自然的黑影；参考 photo flash 的自然打光",
+        "人脸检测框内 EV 分位：luhu-1 p1/p10/p50/p90/p99 = -1.39/-1.03/-0.02/+0.69/+0.94，EV<-0.2 占 42.0%；IMG_0741 = -1.46/-1.17/+0.10/+1.01/+1.57，占 36.5%；DSC_1417 = -1.30/-1.12/+0.03/+0.62/+1.06，占 40.5%",
+        "鼻侧、眼窝、下颌出现硬阴影与黑块，肤质显脏，观感不如 v2 的干净柔光"
+      ],
+      "root_cause": {
+        "summary": "第一版引擎按「居中重打光」把背光面压到约 -1 EV，再叠加人脸高度场自阴影，在原片阴影上形成双重阴影；参考 photo-flash 打光台是只加不减的加法补光",
+        "detail": [
+          "scene_field 的 key=(shade-med)*adapt 为双极值，背光侧 EV 达 -0.4~-0.6 EV；face_field 再对皮肤 shade 做标准化与 key_clip，把背光面压到约 -1 EV",
+          "face_side_shadow 用 32 步高度场光线步进生成鼻影/眼窝/下颌自阴影，与负 EV 叠加后在原片旧阴影上形成黑块",
+          "参考 flash-photo-skill 打光台（打光台.html / scripts/relight_layers.py）的合成是 I_new = base_lin + base_lin*gain_lin，gain 只来自面光源 N·L/光锥/距离衰减/屏幕空间遮挡，遮挡只削弱新增光，输出永不比原图暗，高光软肩只压新增部分"
+        ]
+      },
+      "solution": {
+        "summary": "场景层与人脸层改为 photo-flash 式非负加法 EV（遮挡/投影/AO 只削弱新增光），删除 face_side_shadow 与负 EV；保留几何/光度法线、wrap 漫反射、投影、高光、色温与 GPU 合成",
+        "steps": [
+          "scene_field：shade=D*vis*(1-0.30*ao)，按表面分位 p15/p92 归一 rel∈[0,1.35]；ev=st*(0.85*rel+0.85*spec+fill)，fill=0.03+0.08*dim，clip[0,1.5]；人物掩码只衰减 vis(×(1-0.45*sm)) 与 ao(×(1-0.50*sm))",
+          "色温只染新增光：tint=st*0.35*log2(warm)*rel，clip ±0.5*ev，三通道 max(ev±tint,0)",
+          "face_field：shade=D（删除 face_side_shadow、amb、sky_top 与 key 标准化）；ev=bm*(st*1.35*clip(D,0,1)+fill)+0.9*st*spec，fill=st*(0.08+0.30*dim)，clip[0,1.4]",
+          "remove_original=on 只减新增光（ev=max(ev+δ,0)），不压到原图以下",
+          "更新 test_relight_engine.py 为加法语义（18 项，含加法 EV 不压暗原图、人脸无负 EV/无自阴影）；重生成 5 图评测与 docs/images/relight-engine/ 7 张对比图，重写设计文档",
+          "验证：test_relight_engine 18 OK；相邻回归 75 OK；管线回归 87 OK；5 图输出 min EV=0.0000、EV<-0.02 占比 0.000%；3 张人像 face EV<-0.1 占比 0.0%；GPU/CPU 最大差 1 LSB"
+        ]
+      },
+      "lessons": [
+        "打光不是把暗部压暗：参考 photo-flash 的纯加法补光（只把新增光叠在原片上）才能避免双重阴影与人脸黑影，同时保留方向性受光。",
+        "人脸层不要做高度场自阴影：68 点解析曲面的自阴影在真实照片里很容易变成鼻影/眼窝黑块；方向感靠受光面加法对比与高光即可。",
+        "色温染色、投影与 AO 都应只作用在新增光上，并限幅到非负三通道，否则会在暗部引入色偏或负 EV。",
+        "用分位归一（p15/p92）把 shade 转成相对受光强度，可以在不加负 EV 的前提下保证均匀场景恒定与强度线性。"
+      ],
+      "related_files": [
+        "python/ai_studio/relight_engine.py",
+        "python/ai_studio/depth.py",
+        "python/tests/test_relight_engine.py",
+        "docs/光影重塑第一性原理打光引擎.md",
+        "docs/images/relight-engine/"
+      ],
+      "created_at": "2026-12-22T12:37:37+08:00",
+      "fixed_at": "2026-12-22T12:37:37+08:00"
+    },
+    {
       "id": "BUG-2026-1222-002",
       "date": "2026-12-22",
       "status": "resolved",
@@ -8575,5 +8622,5 @@
       "fixed_at": "2026-12-22T04:20:00+08:00"
     }
   ],
-  "updated": "2026-12-22T11:35:00+08:00"
+  "updated": "2026-12-22T12:37:37+08:00"
 }

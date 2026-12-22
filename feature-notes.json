@@ -4,27 +4,27 @@
   "features": [
     {
       "id": "FEAT-297",
-      "name": "创意工坊「光影重塑」第一性原理打光引擎：几何/光度法线 + 投影 + 高光 + 色温冷暖分离 + 人脸解析曲面，WGSL 全分辨率合成（GPU/CPU 双路）",
+      "name": "创意工坊「光影重塑」第一性原理打光引擎（photo-flash 式纯加法补光）：几何/光度法线 + 投影/AO + 高光 + 色温只染新增光 + 人脸解析曲面，WGSL 全分辨率合成（GPU/CPU 双路）",
       "module": "python/ai_studio/{relight_engine.py, gpu/relight_engine.py, depth.py}、python/tests/{test_relight_engine.py, test_relight_natural.py}、docs/光影重塑第一性原理打光引擎.md",
       "status": "done",
-      "purpose": "用户反馈 v2 自然化后「和蒙版提亮区别不大、没有立体打光感」，并要求直接从第一性原理出发、支持通用 GPU 运行。目标：让 scene_relight 产生真实的受光/背光、投影、高光与色彩分离，而不是整体或局部的 EV 抬升；同时复用项目现有 wgpu/WGSL 栈，无 GPU 时自动回落 CPU。",
+      "purpose": "用户先反馈 v2「和蒙版提亮区别不大、没有立体打光感」，要求第一性原理打光并支持通用 GPU；第一版居中方向性 EV 落地后用户再反馈「人脸是不自然的黑影，参考 photo flash（这个很自然）」。目标：保留方向性受光、投影、高光、色温与 GPU 合成，同时改为只加不减的加法补光，消除人脸黑影与原图压暗。",
       "implementation": {
-        "R1 场景光场（relight_engine.scene_field）": "相对逆深度降采样 ≤768 → 高斯平滑（σ=max(0.7, 0.0045*edge)）→ Sobel×relief(0.22) → tanh 软限幅 1.8 → 梯度 p85×1.2 深度断层抑制；叠加低频 log 亮度光度法线（SFS，photo_k 0.22，tanh 0.9）；wrap 0.30 + softplus^0.85 软漫反射；半分辨率屏幕空间光线步进投影（_fx._shadow）、AO（_fx._ambient_occlusion）、天空掩码（_fx._sky_mask）；人物掩码只做衰减（投影 -60%、AO -50%、key -45%、高光 -50%）；Blinn-Phong 高光 ndh^36×断层衰减；shade 中位居中 + adapt=clip(0.16/max(std,0.055),1,2) + key 限幅 ±0.55；ev=st*(2.2*key - 0.30*ao + 0.85*spec + fill)，fill=0.04+0.10*dim（暗图）；remove_original=on 时只压低频亮度（±0.28）；色温 tint=st*0.45*log2(warm)*clip(key/0.25,±1)，受光偏暖/背光偏冷；ev 限幅 [-1.2,1.5]×天空掩码。",
-        "R2 人脸解析曲面（face_surface/face_field/face_side_shadow/face_light_roi）": "68 点关键点：下颌 17 点给出每个高度半宽 rx(v)（下限 0.16 脸宽），余弦钟形截面（prof_pow 0.38）+ 垂直深度包络，叠加鼻梁/鼻尖/鼻翼/眉弓/眼窝/颧骨/嘴/下巴解析凸起，下巴以下淡出无脊线；高度场法线 + 32 步自阴影光线步进 + 皮肤 SFS 微法线；wrap 0.30、环境 amb 0.17 + sky_top 0.06、Blinn 高光 spec_pow 44×自阴影×皮肤锐化、shade 皮肤区标准化±2.4、椭圆软遮罩含 6% 边界 ramp；landmarks_plausible（68×2 有限/框内 40% 外扩/瞳距脸高下限/五官顺序）且置信度 ≥ landmark.MIN_CONFIDENCE 才走几何，否则回落 relight.relight_roi；_subject_face_light 传入强度 0.55×intensity，光向优先上层场景光向，否则逐脸梯度+面积加权。",
-        "R3 线性光合成与软肩（compose_u8/_compose_cpu）": "decode sRGB → delta=exp2(ev)-1 → 三通道统一 headroom：peak_eff=min(peak*1.06,1)，c_need=max((peak_eff*(1+dmax)-1)/dmax,0)，lin_out=lin*(1+delta)/(1+delta*c_need) → encode sRGB；ev=0 逐字节等价，ramp 单调且端点保留。",
+        "R1 场景光场（relight_engine.scene_field）": "相对逆深度降采样 ≤768 → 高斯平滑（σ=max(0.7, 0.0045*edge)）→ Sobel×relief(0.22) → tanh 软限幅 1.8 → 梯度 p85×1.2 深度断层抑制；叠加低频 log 亮度光度法线（photo_k 0.22，tanh 0.9）；wrap 0.30 + softplus^0.85；半分辨率屏幕空间光线步进投影（_fx._shadow）、AO、天空掩码；人物掩码只衰减新增光（vis×(1-0.45*sm)、ao×(1-0.50*sm)、高光×(1-0.50*sm)）；Blinn-Phong 高光 ndh^36×断层衰减；shade=D*vis*(1-0.30*ao)，按表面分位 p15/p92 归一 rel=clip((shade-lo)/max(hi-lo,0.12),0,1.35)；ev=st*(0.85*rel+0.85*spec+fill)，fill=0.03+0.08*dim（暗图），clip[0,1.5]×天空掩码（EV 恒≥0）；remove_original=on 只压低频且 ev=max(ev+δ,0)；色温 tint=st*0.35*log2(warm)*rel 限幅 ±0.5*ev，三通道 max(ev±tint,0)。",
+        "R2 人脸解析曲面（face_surface/face_field/face_light_roi）": "68 点关键点：下颌 17 点给出每个高度半宽 rx(v)（下限 0.16 脸宽），余弦钟形截面（prof_pow 0.38）+ 垂直深度包络，叠加鼻梁/鼻尖/鼻翼/眉弓/眼窝/颧骨/嘴/下巴解析凸起，下巴以下淡出无脊线；高度场法线 + 皮肤 SFS 微法线；已删除 face_side_shadow 高度场自阴影；wrap 0.30、shade=D（无自阴影/无环境负项）、Blinn 高光 spec_pow 44×皮肤锐化；ev=bm*(st*1.35*clip(D,0,1)+fill)+0.9*st*spec，fill=st*(0.08+0.30*dim)，clip[0,1.4]（EV 恒≥0）；椭圆软遮罩含 6% 边界 ramp；landmarks_plausible 且置信度 ≥ landmark.MIN_CONFIDENCE 才走几何，否则回落 relight.relight_roi；_subject_face_light 强度 0.55×intensity，光向优先上层场景光向。",
+        "R3 线性光合成与软肩（compose_u8/_compose_cpu）": "decode sRGB → delta=exp2(ev)-1 → 三通道统一 headroom：peak_eff=min(peak*1.06,1)，c_need=max((peak_eff*(1+dmax)-1)/dmax,0)，lin_out=lin*(1+delta)/(1+delta*c_need) → encode sRGB；ev≥0 时输出逐像素不低于输入（仅 ≤1 LSB 舍入）；ev=0 逐字节等价，ramp 单调且端点保留。",
         "R4 GPU 执行（gpu/relight_engine.py）": "复用 wgpu/WGSL 栈新增全分辨率合成趟 WGSL_RELIGHT_COMPOSE（bindings：uniform U{w,h,fw,fh}、src packed RGBA、dst、evf array<f32>；分段 sRGB 编解码、EV 像素中心双线性 clamp 采样、exp2、与 CPU 相同软肩、写回 packed RGBA alpha 255）；apply_ev_u8 检查 device.filters_enabled/available、compute_guard('relight')，h*w<160_000 跳过，异常 note_failure 返回 None 由 compose_u8 回落 CPU。",
         "R5 接入与兼容": "depth.scene_relight 场景趟改调 relight_engine.relight，保持 _glow='off' 与两段结构；_subject_face_light 保留签名与调用点；depth_effects.relight 与 relight.relight_roi 未改，继续服务既有单测/无关键点回落/独立人像打光；op_catalog/前端/ops_local 未改，参数契约不变。"
       },
       "highlights": [
-        "解决「蒙版提亮感」：输出 EV 中位数全部为 0.00，p10 为负、p90 为正（luhu -0.39/0.00/0.23、IMG_0741 -0.34/0.00/0.20、DSC_3690 -0.27/0.00/0.28），而 v2 分别 -0.03/0.06/0.47、-0.07/0.09/0.34、0.00/0.18/0.26 —— 能量从背光侧挪到受光侧，整体曝光不动。",
-        "不靠推亮换立体：5 图 meanabs 全部低于 v2（6.61 vs 7.57、8.66 vs 11.16、1.99 vs 4.37、10.46 vs 12.04、1.98 vs 4.16）；clip>250 不高于原图/v2（IMG_0741 0.06% vs v2 1.18%，DSC_3690 10.93% vs 原图 11.25%/v2 12.63%）。",
-        "光场本身具备结构：真实图 std 0.17-0.25（adapt=1.0 不改变真实照片观感），投影 p95 最高 0.97、高光 p95 0.06-0.54、暗图 fill 0.03-0.11；均匀场景 EV std < 1e-4、输出 std < 1e-6，intensity=0 逐字节一致。",
-        "通用 GPU 落地：Intel Arc A750（Vulkan）上 WGSL 合成趟与 CPU 参考最大差 1 LSB、平均差 ≤0.006，单次合成 0.017-0.025s vs CPU 0.168-0.205s（约 8-10×），无 GPU 自动回落。",
-        "无新增模型/权重/依赖，整算子 1600px 单图 0.28-1.07s，参数契约不变，旧测试路径保留。"
+        "人脸黑影消除：旧居中引擎人脸 36%-42% 像素 EV<-0.2（p10 约 -1.0~-1.2 EV），加法引擎 3 张人像 face EV 最小 0.0000、EV<-0.1 占比 0.0%，中位 +0.26 EV、p90 +0.42 EV。",
+        "只加不减：5 图输出 min EV=0.0000、EV<-0.02 占比 0.000%；clip>250 全部不高于原图与 v2（IMG_0741 0.11% vs v2 1.18%，DSC_3690 11.25% vs v2 12.63%）；DSC_1417/IMG_0741/DSC_9815 meanabs 4.01/9.51/3.47 低于 v2 的 4.37/11.16/4.16。",
+        "方向性保留：场 EV p10/p50/p90 全部非负（luhu-1 0.049/0.522/0.791），投影 p95 最高 0.968、高光 p95 0.06-0.54、暗图 fill 0.024-0.088；均匀场景恒定、intensity=0 逐字节一致。",
+        "通用 GPU 落地：Intel Arc A750（Vulkan）WGSL 合成趟与 CPU 参考最大差 1 LSB、平均差 ≤0.0067，单次 0.017-0.024s vs CPU 0.167-0.205s（约 8-10×），无 GPU 自动回落。",
+        "无新增模型/权重/依赖；参数契约与无关键点回落路径不变。"
       ],
       "tests": [
-        "新增 python/tests/test_relight_engine.py（17 用例）全部通过：均匀场景恒定、方向性零均值且左右翻转、遮挡投影、斜面高光而平面无高光、色温受光暖背光冷、强度线性、零 EV 往返、软肩保序不硬切、ramp 单调且强度扫描递增、intensity=0 逐字节一致、解析曲面有起伏且下颌下无中线脊线、方向翻转与遮罩四角归零、不可信关键点拒绝、无关键点回落且与几何路径不同、_subject_face_light 几何路径左右跟随光向且无成片削顶（≥254 占比 <1e-4）、GPU 与 CPU 最大差 ≤2 LSB 且均值 <0.05、小图跳过 GPU。",
-        "python -m unittest python.tests.test_relight_engine python.tests.test_relight_natural python.tests.test_depth_subject python.tests.test_depth_effects → 74 tests OK",
+        "python/tests/test_relight_engine.py（18 用例）全部通过：均匀场景恒定、非负加法方向性只给受光侧加光、遮挡只削弱新增光、斜面高光而平面无高光、色温只染新增光、强度线性、零 EV 往返、软肩保序不硬切、ramp 单调且强度扫描递增、加法 EV 不压暗原图、intensity=0 逐字节一致、解析曲面有起伏且下颌下无中线脊线、方向翻转与遮罩四角归零且无负 EV/无自阴影、不可信关键点拒绝、无关键点回落且与几何路径不同、_subject_face_light 几何路径左右跟随光向且无成片削顶（≥254 占比 <1e-4）、GPU 与 CPU 最大差 ≤2 LSB 且均值 <0.05、小图跳过 GPU。",
+        "python -m unittest python.tests.test_relight_engine python.tests.test_relight_natural python.tests.test_depth_subject python.tests.test_depth_effects → 75 tests OK",
         "python -m unittest python.tests.test_depth_pipeline python.tests.test_skintone python.tests.test_blemish python.tests.test_faceparse_tone_mask python.tests.test_pipeline_face_leg python.tests.test_recipe_overrides → 87 tests OK",
         "说明：test_gpu_filters.py 中 8 个历史失败与本引擎无关，未改动。"
       ],
@@ -38,7 +38,7 @@
         "docs/images/relight-engine/"
       ],
       "created_at": "2026-12-22T11:35:00+08:00",
-      "updated_at": "2026-12-22T11:35:00+08:00"
+      "updated_at": "2026-12-22T12:37:37+08:00"
     },
     {
       "id": "FEAT-296",
@@ -12283,5 +12283,5 @@
       "updated_at": "2026-12-22T04:20:00+08:00"
     }
   ],
-  "updated": "2026-12-22T11:35:00+08:00"
+  "updated": "2026-12-22T12:37:37+08:00"
 }
