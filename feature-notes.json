@@ -3,6 +3,45 @@
   "description": "重点功能记录档案：记录功能的目的、实现方式和技术亮点，供项目发展与参考",
   "features": [
     {
+      "id": "FEAT-296",
+      "name": "创意工坊「光影重塑」自然化与多光照适配：线性光柔光场 + 人物掩码衰减 + 默认关闭全局 bloom",
+      "module": "python/ai_studio/depth_effects.py、python/ai_studio/relight.py、python/ai_studio/depth.py",
+      "status": "done",
+      "purpose": "用户反馈：创意工坊「光影重塑 / 光影重建」人像打光不自然、出现明显光圈分层，且不能适配多种光照环境（逆光、侧光、夜景强暖、城市高光）。要求参考资料目录中 flash-photo-skill-main 的实现思路，在测试目录 D:/YUAN HAO/Pictures/img/光影重建测试 上做多档强度实验，给出并落地最优方案。",
+      "implementation": {
+        "R1 场景光场去分层": "depth_effects 新增 _softplus / _coherent_mix / _subject_mask_field；_coherent_mix 按 |dz| / max(z, 0.04) 的指数权重做 8 邻域混合，用 np.pad(mode=edge) 取代 np.roll 以杜绝跨图边界卷绕，并支持多通道各自权重。_light_field 重写为：深度先高斯平滑（sigma=max(0.7, 0.0045*edge)）→ Sobel 法线坡度 tanh 软限幅（lim 2.2）→ wrap 0.28 的 _softplus 软漫反射（幂 0.85）→ 保留原高光 / 阴影 / 天空 surface / AO / falloff / 天空染色 / remove_original → [ambient, direct, dye_r, dye_g, dye_b] 一次性 _coherent_mix（权重 [0.55, 0.55, 0.275, 0.275, 0.275]）→ 混合后重乘天空 mask 保证天空恒 0，无 dye 时退化为 2 通道。",
+        "R2 人物与场景融合": "有 _subject_mask 时按掩码衰减场景打光：shadow_eff = shadow*(1-0.65*sm)，direct *= (1-0.45*sm)（含 surface / AO / falloff），ambient *= (1-0.70*sm)，dye *= (1-0.5*sm)。人物不再被场景重打光一起拉亮，也不靠人脸框硬挖洞。",
+        "R3 默认关闭旧 bloom": "depth.scene_relight 在注入 _subject_mask 后新增 relight_params.setdefault(\"_glow\", \"off\")，用户入口默认不再执行 _sun_glow 全图 bloom；显式传 _glow=\"on\" 仍可用，fx.relight 内部默认保持 \"on\" 以兼容既有单测。",
+        "R4 人像线性光柔光场": "relight.relight_roi 从旧 sRGB YCbCr 折点增益重写为线性光指数增益：低分辨率（<=384）椭圆穹顶法线 nz=sqrt(clip(1-0.72*r^2, .06, 1))，光向 (ux*.84, uy*.84, .72) 归一化；wrap 0.42 的 _softplus 软漫反射，中心归零成 shape=tanh((wl-center)/0.36)；脸部曝光自适应只取 skin>0.5 像素的中位亮度 med，dim=1-smoothstep(75,150,med)，ev_fill=strength*(0.10+0.30*dim)，ev_dir_amp=strength*(0.22+0.12*dim)，径向 mask=smoothstep(1.72,0.88,r)，gain=exp2(ev)；色温 t=temp*strength*mask*(0.45+0.55*wl)，R 增益 *(1+0.10*t)、B 增益 *(1-0.10*t)；ROI 边界 6% ramp 让 alpha 归零。",
+        "R5 高光 headroom 与安全边界": "relight_roi 输出改为 512 分块线性解码 → 乘增益 → 三通道统一 headroom 压缩（head=1-max(lin)，k=head/(head+emax)）→ _encode_linear 回 sRGB，避免 255 纯白剪切；无皮肤返回原图 + 全 0 alpha，shape 不匹配直接跳过，strength 夹到 [0,1.6]，<=1e-3 直接返回原图。",
+        "R6 人像解析与光向联动": "depth._subject_face_light 解析框外扩由 25% 提到 55%，保证宽羽化在 ROI 内归零；逐脸缓存 faceparse.predict / tone_mask，light_dir 由上层场景光向传入（None 时按逐脸灰度梯度 + 面积加权 unify_light_dirs 兜底），再调用新版 relight_roi 并用 skinretouch.paste_region 贴回；异常整体兜底返回原图。",
+        "R7 参数契约不变": "未改 op_catalog.json / 前端 / ops_local.py：intensity 默认 0.8、auto_align 默认 on、subject_light 默认 auto、kelvin 5500 保持原样；独立「人像打光」通道因共用 relight_roi 自动获得同等自然度提升。"
+      },
+      "highlights": [
+        "光圈强度指标 ring_dL（人脸外圈相对邻域背景抬升）在人像上下降 44%-59%：i1.6 分别 +26.13→+10.71、+9.29→+4.16、+8.57→+4.97，同时 face_dL 保持或略升（暮色逆光 +12.34→+12.88，夜景 +12.53→+13.54），说明光圈是被压掉而不是靠减弱补光换取。",
+        "过曝被显著压回：IMG_0741 i1.6 内存口径 clip250 1.30%→0.14%、人脸均值 163.8→154.2；DSC_3690 场景 i1.6 全图 clip250 20.42%→12.55%（原图本身 13.07%），DSC_9815 i1.6 由 0.13% 降到 0。",
+        "均匀场景输出空间标准差为 0（无光晕、无分层），intensity=0 与输入逐字节一致，0.4-2.0 输出均值单调（117→124→130→136→141）且 ramp 端点严格 0/255。",
+        "人像自适应可量化：暗脸中心增益比 1.156，亮脸仅 1.038（收敛 < 1.08）；左右受光差约 ±8.9 灰阶；暖 / 冷色温下 R/B 比变化 > 2%。",
+        "1600 长边预览单张耗时 0.69-0.98s（旧版 0.5-0.9s），未引入新模型与权重；参考实现依赖的 DepthPro / DSINE 不可商用，未引入。"
+      ],
+      "tests": [
+        "新增 python/tests/test_relight_natural.py（13 个用例）全部通过：掩码衰减与远处背景不变、全 0 掩码等价、_coherent_mix 不跨边界卷绕、背光侧 wrap 连续非死 0；默认 _glow=off 且保留 _subject_mask、显式 _glow=on 透传、默认输出与 fx.relight(_glow=off) 一致、均匀场景 std=0、intensity=0 字节一致、强度扫描与 ramp 单调；左右受光差 > 2 灰阶、alpha 四角 0 中心 > 0.8、暗脸增益 > 亮脸 + 0.05 且亮脸 < 1.08、高光不出 255 且保持 R>G>B、色温 R/B 比变化 > 2%、空皮肤 / shape 不匹配安全跳过；_subject_face_light 跟随场景光向、输出 max < 230、远边缘不变。",
+        "python -m unittest python.tests.test_depth_effects python.tests.test_depth_subject python.tests.test_relight_natural python.tests.test_depth_pipeline → 70 tests OK",
+        "python -m unittest python.tests.test_skintone python.tests.test_blemish python.tests.test_faceparse_tone_mask python.tests.test_pipeline_face_leg python.tests.test_recipe_overrides → 74 tests OK",
+        "未通过（与本次无关，属工作区中其他未提交 GPU 改动 / 环境）：python/tests/test_gpu_filters.py 8 个 GPU portrait / skin 用例失败，test_relight_low_pass 通过"
+      ],
+      "related_files": [
+        "python/ai_studio/depth_effects.py",
+        "python/ai_studio/relight.py",
+        "python/ai_studio/depth.py",
+        "python/tests/test_relight_natural.py",
+        "docs/光影重塑自然感优化-实验与方案.md",
+        "docs/images/relight-v2/"
+      ],
+      "created_at": "2026-12-22T10:26:00+08:00",
+      "updated_at": "2026-12-22T10:26:00+08:00"
+    },
+    {
       "id": "FEAT-295",
       "name": "智慧相册人物界面多选：批量合并到其他人物 / 删除人物（仅记录删除 或 照片移入回收站）",
       "module": "src/components/PersonGallery.vue、src/components/PersonDeleteDialog.vue、src-tauri/src/persons.rs、src-tauri/src/db/content.rs",

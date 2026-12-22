@@ -196,14 +196,15 @@ def subject_analysis(img: Image.Image):
 
 
 def _subject_face_light(img: Image.Image, faces: list, strength: float, light_dir=None):
-    """人物打光（FEAT-210 增益场）：按全图统一光向给每张脸乘性补光。
+    """人物打光（自然柔光增益场）：按全图统一光向给每张脸补光。
 
-    光向优先取**场景光向**（`light_dir`，由 scene_relight 把 az/el 转成屏幕内
-    (ux, uy) 传入）—— 人物增益场与场景方向光沿同一方向受光，场景与人物的
-    光才「来自同一个太阳」，不会出现「背景亮在左、脸亮在右」的双光源感。
-    场景光近正面（屏幕内分量弱、无法定方向）时，回退到逐脸明暗梯度
-    （auto_light_dir，按脸面积加权统一），此时均匀补光本身就是正确语义。
-    strength ∈ [0,1]（catalog 的 subject_light=auto 时取 0.55）。
+    相对旧实现（sRGB YCbCr 线性增益 + 皮肤掩码羽化贴回）：
+      - 在线性光空间用柔和椭圆穹顶法线（wrap + softplus）做方向 EV 场，外圈按
+        宽等高线羽化，整圈渐变无硬边，因此不会出现「脸部光圈分层」；
+      - 脸部曝光自适应（只统计皮肤区）：暗脸补光更足、亮脸收敛，避免把亮脸推爆；
+      - 高光 headroom 压缩（色相安全，不硬 clip），肤色色度不随亮度漂移；
+      - 场景光向优先（同一颗太阳）；近正面时逐脸明暗梯度统一兜底。
+    解析框外扩 55%：让宽羽化外圈在 ROI 内部归零，裁切边不会截断光场。
     分析缺模型 / 单脸无皮肤区时静默跳过（返回原图）。
     """
     if strength <= 1e-3 or not faces:
@@ -215,30 +216,32 @@ def _subject_face_light(img: Image.Image, faces: list, strength: float, light_di
         analysis = []
         for f in faces:
             x1, y1, x2, y2 = (int(v) for v in f["bbox"])
-            # 紧裁人脸外扩 25% 送解析（faceparse 的防贴边纪律）
-            mx, my = int((x2 - x1) * 0.25), int((y2 - y1) * 0.25)
+            mx, my = int((x2 - x1) * 0.55), int((y2 - y1) * 0.55)
             bx1, by1 = max(0, x1 - mx), max(0, y1 - my)
             bx2, by2 = min(img.width, x2 + mx), min(img.height, y2 + my)
             if bx2 - bx1 < 48 or by2 - by1 < 48:
                 continue
             try:
                 cls_map = faceparse.predict(img.crop((bx1, by1, bx2, by2)))
+                skin = faceparse.tone_mask(cls_map)
             except Exception:  # noqa: BLE001 —— 单脸解析失败跳过该脸
                 continue
-            analysis.append((f["bbox"], (bx1, by1, bx2, by2), cls_map))
+            analysis.append((f["bbox"], (bx1, by1, bx2, by2), cls_map, skin))
         if not analysis:
             return img
+        weights = [max(1.0, float((b[2] - b[0]) * (b[3] - b[1]))) for b, _, _, _ in analysis]
         # 光向：场景光屏幕内分量足够（侧光 / 顶光 / 逆光）→ 直接用场景光向；
         # 近正面（分量 < 0.25）→ 回退逐脸明暗梯度按面积加权（与磨皮打光同口径）。
-        weights = [max(1.0, float((b[2] - b[0]) * (b[3] - b[1]))) for b, _, _ in analysis]
         if light_dir is not None:
             ux, uy = float(light_dir[0]), float(light_dir[1])
         else:
             dirs = []
-            for bbox, box, cls_map in analysis:
+            for bbox, box, cls_map, skin in analysis:
                 x1, y1, x2, y2 = box
                 roi = arr[y1:y2, x1:x2]
-                skin = faceparse.tone_mask(cls_map)
+                if skin.shape != roi.shape[:2]:
+                    dirs.append((0.0, -0.5))
+                    continue
                 yy = cv2.cvtColor(roi, cv2.COLOR_RGB2GRAY).astype(np.float32)
                 ys, xs = np.nonzero(skin > 0.5)
                 if len(xs) >= 64:
@@ -247,12 +250,12 @@ def _subject_face_light(img: Image.Image, faces: list, strength: float, light_di
                     dirs.append(relight.auto_light_dir(yy, skin, (x2 - x1) / 2.0, (y2 - y1) / 2.0))
             ux, uy = relight.unify_light_dirs(dirs, weights)
         result = arr
-        for (bbox, box, cls_map) in analysis:
+        for bbox, box, cls_map, skin in analysis:
             x1, y1, x2, y2 = box
             roi = result[y1:y2, x1:x2]
             bbox_roi = (bbox[0] - x1, bbox[1] - y1, bbox[2] - x1, bbox[3] - y1)
             patch, alpha = relight.relight_roi(
-                roi, cls_map, faceparse.tone_mask(cls_map), bbox_roi,
+                roi, cls_map, skin, bbox_roi,
                 strength, (ux, uy), 0.0,
             )
             if not (alpha > 0.01).any():
@@ -364,6 +367,9 @@ def scene_relight(img, params, providers, ctx=EMPTY):
     # 分析 / 解析缺模型静默降级（subject_analysis 返回空列表+全 0 掩码）。
     faces, person_mask = subject_analysis(img)
     relight_params = {**params, "_subject_mask": person_mask}
+    # 自然感：默认关闭全图太阳光辉（旧 bloom 会在人物 / 高光周围形成光晕层）；
+    # 需要时显式传 _glow="on"（内部单测仍覆盖该通道）。
+    relight_params.setdefault("_glow", "off")
     out = depth_effects.relight(img, _near(img, ctx), relight_params)
     if faces and str(params.get("subject_light", "auto") or "auto") != "off":
         az = float(params.get("azimuth", 45))

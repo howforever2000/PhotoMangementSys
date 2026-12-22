@@ -3,6 +3,48 @@
   "description": "编程过程 Bug 记录档案：记录遇到的 bug、原因、解决方案，供后续编程参考",
   "records": [
     {
+      "id": "BUG-2026-1222-001",
+      "date": "2026-12-22",
+      "status": "resolved",
+      "title": "光影重塑人脸周围出现可见光圈分层、夜景整幅起雾过曝，且人物光向与场景不一致",
+      "module": "python/ai_studio/depth_effects.py _sun_glow / _light_field、python/ai_studio/relight.py relight_roi、python/ai_studio/depth.py _subject_face_light",
+      "symptom": [
+        "人像四周出现一圈亮环，强度越大环越明显，甚至分层成同心圈；全身图能看到光晕包住整个人",
+        "城市高光与夜景广告牌场景整幅泛白起雾，高强度下天空与高光糊成一片，细节丢失",
+        "头发、衣领、窗框等深度突变处出现块状明暗分层，背光侧死黑",
+        "人物被场景重打光一起拉亮，与背景亮度关系断裂；同一张多人照片里各人受光方向不一致"
+      ],
+      "root_cause": {
+        "summary": "旧版用全局 bloom 造光，再叠加低分辨率硬折光影与 sRGB 折点增益贴回，光场本身既无界也不连续，人物与场景没有分离",
+        "detail": [
+          "_sun_glow 以高光为源做多半径模糊叠加，只按人脸框排除，人脸周围必然留下亮环；夜景高光多，整幅被泛光糊住",
+          "_light_field 在低分辨率深度法线上用 max(0, N.L) 硬截断 + 线性环境光，缺少邻域一致性，深度噪声直接变成块状分层",
+          "场景打光对人物没有衰减，主体与背景一起被重打，观感像贴上去",
+          "relight_roi 在 sRGB YCbCr 折点上做增益并按皮肤掩码羽化贴回：增益非物理、强度大即过曝，掩码边缘可见接缝，人物光通道几乎不可见（meanabs 约 0.04）",
+          "_subject_face_light 每脸各自估光向且解析框只外扩 25%，宽羽化在 ROI 内未归零，贴回后边界生硬"
+        ]
+      },
+      "solution": {
+        "summary": "去掉默认 bloom，把光场改成线性光乘性指数增益 + 深度一致邻域平滑 + 人物掩码衰减 + 高光 headroom 压缩，人像改为椭圆穹顶软柔光场并跟随场景光向",
+        "steps": [
+          "depth_effects 新增 _softplus / _coherent_mix / _subject_mask_field；_coherent_mix 按深度差指数权重做 8 邻域混合并用 np.pad(mode=edge) 防跨边界卷绕",
+          "_light_field 重写：深度高斯平滑 + Sobel 软限幅法线 + wrap 软漫反射；ambient / direct / dye 一次性相干混合后再乘天空 mask",
+          "有 _subject_mask 时衰减直射（-45%）、环境（-70%）、阴影（-65%）与染色（-50%），让人物与场景融合而不是被单独贴亮",
+          "depth.scene_relight 用 setdefault(\"_glow\", \"off\") 默认关闭 bloom，fx.relight 保持 on 兼容既有测试",
+          "relight_roi 重写为线性光：椭圆穹顶法线 + 软 wrap + 脸部曝光自适应 + 色温染色 + 径向 soft mask + ROI 边界 6% ramp + 三通道统一 headroom 压缩后回 sRGB",
+          "_subject_face_light 解析框外扩提到 55%，光向优先用上层场景光向，逐脸缓存解析结果，异常整体兜底",
+          "新增 python/tests/test_relight_natural.py 固化自然感契约（13 用例）"
+        ]
+      },
+      "lessons": [
+        "「自然的光」不是加出来的而是乘出来的：线性光下做指数增益，再统一压缩 headroom，比在 sRGB / YCbCr 上做折点增益稳得多，强度大也不容易剪切。",
+        "任何全图 bloom 只要靠主体掩码挖洞，就一定会留下环；要么不用 bloom，要么把光场本身做成有界且连续的。",
+        "低分辨率深度法线上的 max(0, N.L) 会把深度噪声放大成块状分层；先平滑、再软限幅、最后做深度一致的邻域相干混合，是廉价且有效的替代方案。",
+        "降噪类平滑必须用 np.pad(mode=edge) 而不是 np.roll：后者会把对边像素卷进来，在图像四周制造隐形接缝。",
+        "主体与场景的关系应当用「衰减场景对主体的打光」表达，而不是给主体再贴一层亮光；前者自然，后者一定像贴图。"
+      ]
+    },
+    {
       "id": "BUG-2026-1221-002",
       "date": "2026-12-21",
       "status": "resolved",

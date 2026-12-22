@@ -1,24 +1,25 @@
-"""人脸打光（方向光增益场，FEAT-210）：把 `.pi/relight-probe/relight_probe.py`
-探针验证过的 v5 算法落成可复用模块。链路：皮肤掩码 → 单脸低频方向增益
-（乘性，只动 Y 通道）→ 高光软压缩 → 暖/冷色温（只在受光侧）→ 羽化 alpha。
+"""人脸打光（自然柔光方向增益场，FEAT-210）：在线性光空间给每张脸补光。
+
+链路：皮肤掩码 / 脸中心 → 低频椭圆穹顶方向场（wrap + softplus，无硬折点）→
+脸部曝光自适应 EV（暗脸多补、亮脸收敛）→ 线性 RGB 指数增益 → 高光 headroom
+软肩压缩（不硬 clip、不偏色）→ 宽羽化 alpha 贴回。
 
 设计纪律：
   - **零推理**：人脸分析（SCRFD/BiSeNet 的 FaceAnalysis）由调用方给出并复用
     （磨皮/肤色已经跑过的结果直接拿来用），本模块只做纯像素计算，可离线单测；
-  - **乘性增益而不是加法**：光强对成像亮度是乘性关系（irradiance × albedo），
-    加法补光会把暗部均匀抬亮、亮部反而压不掉，人脸容易「浮」在背景上；乘性在
-    亮部自动收敛、暗部抬升更多，纹理按增益同比例缩放，不会糊；
-  - **自动贴合原图光形**：先测脸部当前低频亮度（皮肤掩码内中值），暗脸放行更大
-    增益（dark_boost）、亮脸收敛（bright_scale）——逆光/侧光/屏幕光都自适应，
-    不做 target/low 替换式重打光（会把原有明暗压平，净亮度几乎不变，探针 v1 教训）；
-  - 探针教训（v2/v4）：增益上限 1.50 + 高光 tanh 软压缩兜底，方向场全图统一
-    （同一张照片光只有一个方向），否则多人脸各亮各的。
+  - **线性光乘性增益**：光强对成像是乘性关系（irradiance × albedo），在线性域
+    做指数增益，暗部抬得多、亮部自动收敛；高光用 headroom 压缩保色相；
+  - **方向场全图统一**：同一张照片光只有一个方向，多人脸按面积加权统一；
+  - **曝光自适应**：只统计皮肤区中值亮度，暗场景/逆光补光更足，亮脸收敛；
+  - 旧实现的 sRGB YCbCr 折点增益 + 皮肤掩码羽化贴回已废弃：贴回边界可见光圈、
+    人物打光通道几乎不可见，且暗部/高光容易分层。
 """
 from __future__ import annotations
 
 import math
 from typing import Sequence
 
+import cv2
 import numpy as np
 from PIL import Image
 
@@ -84,6 +85,41 @@ def _softclip(y: np.ndarray, knee: float = 235.0, head: float = 20.0) -> np.ndar
     return np.minimum(y, knee) + head * np.tanh(over / head)
 
 
+def _softplus(x: np.ndarray, k: float = 0.06) -> np.ndarray:
+    """平滑 softplus：给穹顶光向场一条连续渐近，无可见折点 / 等高线环。"""
+    y = x / k
+    return np.where(y > 30.0, x, k * np.log1p(np.exp(np.minimum(y, 30.0)))).astype(np.float32)
+
+
+def _smoothstep(lo: float, hi: float, x: np.ndarray) -> np.ndarray:
+    """支持 lo > hi（反向渐变：内部 1、外部 0）。"""
+    t = np.clip((x - lo) / (hi - lo), 0.0, 1.0)
+    return (t * t * (3.0 - 2.0 * t)).astype(np.float32)
+
+
+# sRGB uint8 ↔ 线性光查表：线性域乘法 / 高光压缩后编码回 sRGB。
+_SRGB8 = np.arange(256, dtype=np.float32) / 255.0
+_LINEAR_LUT = np.where(
+    _SRGB8 <= 0.04045, _SRGB8 / 12.92, ((_SRGB8 + 0.055) / 1.055) ** 2.4
+).astype(np.float32)
+_LIN16 = np.linspace(0.0, 1.0, 65536, dtype=np.float32)
+_SRGB_LUT = np.clip(
+    np.rint(
+        np.where(
+            _LIN16 <= 0.0031308, _LIN16 * 12.92, 1.055 * _LIN16 ** (1.0 / 2.4) - 0.055
+        )
+        * 255.0
+    ),
+    0,
+    255,
+).astype(np.uint8)
+
+
+def _encode_linear(lin: np.ndarray) -> np.ndarray:
+    """线性 [0,1] → sRGB uint8（原地 clip 后 16-bit 查表）。"""
+    np.clip(lin, 0.0, 1.0, out=lin)
+    return _SRGB_LUT[np.rint(lin * 65535.0).astype(np.uint16)]
+
 def eye_center(cls_map: np.ndarray, bbox_roi: tuple[float, float, float, float]) -> tuple[float, float]:
     """光向场锚点：双眼质心（l_eye/r_eye/eye_g 三类并集，戴眼镜也不漂）。
 
@@ -137,70 +173,101 @@ def relight_roi(
     light_dir: tuple[float, float],
     temp: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """单脸打光：返回 (打光后的 ROI 像素, [h,w] 羽化 alpha)。
+    """单脸打光：返回 (打光后的 ROI 像素, [h,w] 宽羽化 alpha)。
 
     arr_roi 为 uint8 RGB；skin 为该 ROI 的 tone_mask（0~1）；bbox_roi 是检测框
     在 ROI 坐标系里的 (x1,y1,x2,y2)，用来推算「脸半径」r（方向场的空间尺度）。
-    alpha 全 0 表示该脸没有可用皮肤区，调用方应原样跳过。
+    增益场是线性光域的乘性 EV：柔和椭圆穹顶法线（wrap+softplus）→ 方向 shape，
+    外加暗脸自适应的轻微 fill；外圈 smoothstep(1.72, 0.88, r) 宽羽化，
+    边缘 ramp 归零，贴回不会出现光圈边缘。alpha 全 0 表示没有可用皮肤区。
     """
     h, w = cls_map.shape
-    skinb = skin > 0.5
+    zero = np.zeros((h, w), np.float32)
+    if arr_roi.shape[:2] != (h, w):
+        return arr_roi, zero
+    skin_arr = np.asarray(skin, np.float32)
+    if skin_arr.shape != (h, w):
+        return arr_roi, zero
+    skinb = skin_arr > 0.5
     if not skinb.any():
-        return arr_roi, np.zeros((h, w), np.float32)
-
-    ycbcr = Image.fromarray(arr_roi, "RGB").convert("YCbCr")
-    y = np.asarray(ycbcr, dtype=np.float32)[:, :, 0]
-    cb = np.asarray(ycbcr, dtype=np.float32)[:, :, 1]
-    cr = np.asarray(ycbcr, dtype=np.float32)[:, :, 2]
-
-    # 脸部中值亮度（只统计皮肤区）：暗场景/亮脸自适应的唯一依据
-    med = float(np.median(y[skinb]))
-    # 暗脸放行更大增益（1.6-med/90 ∈ [1,1.5]），亮脸收敛（(120-med)/80 ∈ [0.35,1]）
-    dark_boost = float(np.clip(1.6 - med / 90.0, 1.0, 1.5))
-    bright_scale = float(np.clip((120.0 - med) / 80.0, 0.35, 1.0))
+        return arr_roi, zero
+    strength = float(np.clip(strength, 0.0, 1.6))
+    if strength <= 1e-3:
+        return arr_roi, zero
 
     cx, cy = eye_center(cls_map, bbox_roi)
-    r = max((bbox_roi[2] - bbox_roi[0]) / 2.0, 8.0)
-    ux, uy = light_dir
-    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-    # 沿光向的投影距离（以脸半径归一）：受光侧 lit∈[0,1]，背光侧 dark∈[0,1]
-    d = ((xx - cx) * ux + (yy - cy) * uy) / r
-    lit = np.clip(d, 0, 1) ** 1.2
-    dark = np.clip(-d, 0, 1)
+    x1, y1, x2, y2 = bbox_roi
+    rx = max((x2 - x1) / 2.0, 6.0)
+    ry = max((y2 - y1) / 2.0, 6.0)
+    # 低分辨率光场网格（≤384）：先算平滑法线/E V 场再双线性上采样，避免逐像素噪声。
+    fh = int(min(384, max(8, h)))
+    fw = int(min(384, max(8, round(w * fh / max(h, 1)))))
+    xs = (np.arange(fw, dtype=np.float32) + 0.5) * (w / fw) - 0.5
+    ys = (np.arange(fh, dtype=np.float32) + 0.5) * (h / fh) - 0.5
+    NX = ((xs - cx) / rx)[None, :]
+    NY = ((ys - cy) / ry)[:, None]
+    r2 = NX * NX + NY * NY
+    r = np.sqrt(r2)
+    # 椭圆穹顶法线：脸部像朝镜头鼓起的柔和曲面，方向受光面沿 light_dir 抬升。
+    nz = np.sqrt(np.clip(1.0 - 0.72 * r2, 0.06, 1.0))
+    inv = 1.0 / np.sqrt(NX * NX + NY * NY + nz * nz + 1e-6)
+    ux, uy = float(light_dir[0]), float(light_dir[1])
+    lx, ly, lz = ux * 0.84, uy * 0.84, 0.72
+    ln = math.sqrt(lx * lx + ly * ly + lz * lz) or 1.0
+    lx, ly, lz = lx / ln, ly / ln, lz / ln
+    ndl = (NX * inv) * lx + (NY * inv) * ly + (nz * inv) * lz
+    wrap = 0.42
+    wl = _softplus((ndl + wrap) / (1.0 + wrap), 0.06)
+    inner = r <= 1.0
+    center = float(wl[inner].mean()) if inner.any() else float(wl.mean())
+    shape = np.tanh((wl - center) / 0.36).astype(np.float32)
+    # 脸部曝光自适应（只统计皮肤区）：暗脸补光更足，亮脸收敛。
+    arrf = arr_roi.astype(np.float32)
+    luma255 = arrf[..., 0] * 0.2126 + arrf[..., 1] * 0.7152 + arrf[..., 2] * 0.0722
+    med = float(np.median(luma255[skinb]))
+    dim = float(1.0 - _smoothstep(75.0, 150.0, med))
+    ev_fill = strength * (0.10 + 0.30 * dim)
+    ev_dir_amp = strength * (0.22 + 0.12 * dim)
+    mask = _smoothstep(1.72, 0.88, r).astype(np.float32)
+    ev = mask * (ev_fill + ev_dir_amp * shape)
+    gain = np.exp2(ev).astype(np.float32)
+    # 色温：线性域轻微通道偏移，只作用在受光区域。
+    t_grid = (float(temp) * strength * mask * (0.45 + 0.55 * wl)).astype(np.float32)
+    gain_r = gain * (1.0 + 0.10 * t_grid)
+    gain_b = gain * (1.0 - 0.10 * t_grid)
 
-    s = strength * dark_boost * bright_scale
-    # 增益 = 受光侧提 +0.32、背光侧微压 -0.10、整体轻填充 +0.15（常数项让
-    # 「正面档」也有均匀补光感）；上限 1.50 兜底，防止暗脸被推成高光死白
-    gain = np.clip(
-        1.0 + s * (0.32 * lit - 0.10 * dark + 0.15 * (0.55 + 0.45 * lit)), 0.85, 1.50
-    )
-    y_out = _softclip(y * gain)
+    def _up(a: np.ndarray) -> np.ndarray:
+        return cv2.resize(a.astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
 
-    # 色温只作用于受光侧（lit_w 是「受光程度」的低频权重）：暖 = cr+/cb-，冷反向。
-    # 走 YCbCr 的 Cr/Cb 而不是 RGB 通道乘系数，是为了不把亮度一起扰动。
-    if abs(temp) > 1e-3:
-        lit_w = low_pass(skinb.astype(np.float32) * lit, r / 6.0)
-        cr = cr + temp * 9.0 * strength * lit_w
-        cb = cb - temp * 5.0 * strength * lit_w
-
-    y_out = np.clip(y_out, 0, 255).astype(np.uint8)
-    cb_out = np.clip(cb, 0, 255).astype(np.uint8)
-    cr_out = np.clip(cr, 0, 255).astype(np.uint8)
-    rgb = Image.merge(
-        "YCbCr",
-        [
-            Image.fromarray(y_out, "L"),
-            Image.fromarray(cb_out, "L"),
-            Image.fromarray(cr_out, "L"),
-        ],
-    ).convert("RGB")
-
-    # alpha = 皮肤掩码高斯羽化 × 6% 边缘渐变坡道：贴回时绝无可见接缝
-    alpha = skinretouch._feather(skin, max(1, int(r / 10.0)))
+    gr = _up(gain_r)[..., None]
+    gg = _up(gain)[..., None]
+    gb = _up(gain_b)[..., None]
+    alpha = np.clip(_up(mask), 0.0, 1.0)
+    # 6% 边缘渐变坡道：ROI 边界 alpha 必为 0，贴回时绝无接缝。
     ramp_x = np.minimum(np.arange(w) / (0.06 * w), (w - 1 - np.arange(w)) / (0.06 * w))
     ramp_y = np.minimum(np.arange(h) / (0.06 * h), (h - 1 - np.arange(h)) / (0.06 * h))
     ramp = np.clip(np.minimum(ramp_y[:, None], ramp_x[None, :]), 0, 1).astype(np.float32)
-    return np.asarray(rgb), alpha * ramp
+    alpha = (alpha * ramp).astype(np.float32)
+
+    rgb_u8 = np.ascontiguousarray(arr_roi, dtype=np.uint8)
+    out = np.empty_like(rgb_u8)
+    tile = 512
+    for y0 in range(0, h, tile):
+        ys1 = slice(y0, min(h, y0 + tile))
+        lin = _LINEAR_LUT[rgb_u8[ys1]]
+        gain3 = np.concatenate([gr[ys1], gg[ys1], gb[ys1]], axis=-1)
+        lit = lin * gain3
+        # 高光软肩（headroom 压缩）：提亮部分按剩余空间等比收敛，色相不漂、
+        # 不硬切 sRGB 255；暗部负向增量原样保留。
+        extra = lit - lin
+        pos = np.maximum(extra, 0.0)
+        neg = np.minimum(extra, 0.0)
+        head = 1.0 - np.max(lin, axis=-1, keepdims=True)
+        emax = np.max(pos, axis=-1, keepdims=True)
+        k = head / (head + emax + 1e-6)
+        lin_out = lin + neg + pos * k
+        out[ys1] = _encode_linear(lin_out.astype(np.float32))
+    return out, alpha
 
 
 __all__ = [

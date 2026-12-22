@@ -161,14 +161,82 @@ def _sky_mask(near, size, edge):
     return (1.0 - sky).astype(np.float32)
 
 
+def _softplus(x, k: float = 0.05) -> np.ndarray:
+    """平滑 softplus：给明暗交界一条连续渐近，消掉 max(0,·) 的硬折点。"""
+    y = x / k
+    return np.where(y > 30.0, x, k * np.log1p(np.exp(np.minimum(y, 30.0)))).astype(np.float32)
+
+
+def _coherent_mix(fields: np.ndarray, z: np.ndarray, mix) -> np.ndarray:
+    """深度一致邻域平滑：只在相近深度层内混合（权重按 |Δz|/z 指数衰减）。
+
+    法线来自低分辨率相对深度，量化噪声会在头发、衣领等陡变处切成块状明暗；
+    8 邻域按深度一致加权平均把噪声块揉开，同时用边缘复制避免 np.roll 跨图
+    边界把对侧亮度卷到边缘。mix 可为标量或每通道权重（光场 2 通道 + 天空
+    染色 3 通道共用同一组权重，只算一遍指数）。
+    """
+    squeeze = fields.ndim == 2
+    f = fields[..., None].astype(np.float32, copy=False) if squeeze else fields.astype(np.float32, copy=False)
+    h, w, c = f.shape
+    m = np.asarray(mix, np.float32)
+    if m.ndim == 0:
+        m = np.full(c, float(m), np.float32)
+    if c == 1:
+        m = np.full(1, float(m[0]), np.float32)
+    pf = np.pad(f, ((1, 1), (1, 1), (0, 0)), mode="edge")
+    zf = np.asarray(z, np.float32)
+    pz = np.pad(zf, 1, mode="edge")
+    acc = f.copy()
+    wsum = np.ones((h, w), np.float32)
+    denom = 0.06 * np.maximum(zf, 0.04)
+    for dy, dx, w0 in ((0, 1, 1.0), (0, -1, 1.0), (1, 0, 1.0), (-1, 0, 1.0),
+                       (1, 1, 0.5), (1, -1, 0.5), (-1, 1, 0.5), (-1, -1, 0.5)):
+        fq = pf[1 + dy:1 + dy + h, 1 + dx:1 + dx + w, :]
+        zq = pz[1 + dy:1 + dy + h, 1 + dx:1 + dx + w]
+        wgt = w0 * np.exp(-np.abs(zq - zf) / denom)
+        acc += wgt[..., None] * fq
+        wsum += wgt
+    out = f + (acc / wsum[..., None] - f) * m[None, None, :]
+    out = out.astype(np.float32)
+    return out[..., 0] if squeeze else out
+
+
+def _subject_mask_field(raw, size, edge):
+    """人物掩码 → 光场分辨率 + 膨胀羽化（只用于压制场景光在人物区的过冲）。"""
+    if raw is None:
+        return None
+    try:
+        sm = np.nan_to_num(np.asarray(raw, np.float32), nan=0.0, posinf=1.0, neginf=0.0)
+        if sm.ndim != 2 or sm.size == 0 or float(sm.max()) < 1e-3:
+            return None
+        sm = cv2.resize(sm, size, interpolation=cv2.INTER_AREA)
+        sm = np.clip(sm, 0.0, 1.0)
+        k = max(3, int(round(0.045 * edge)) | 1)
+        sm = cv2.dilate(sm, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+        sm = cv2.GaussianBlur(sm, (0, 0), max(2.0, 0.012 * edge))
+        return np.clip(sm, 0.0, 1.0).astype(np.float32)
+    except Exception:  # noqa: BLE001 —— 掩码异常按无主体处理
+        return None
+
+
 def _light_field(rgb, near, params):
-    """在限制分辨率的高度场上求环境光修正与有色方向光分量。"""
+    """在限制分辨率的高度场上求环境光修正与有色方向光分量。
+
+    自然感关键（相对旧实现）：
+      - 深度先平滑（0.0045×长边）且法线坡度 tanh 软限幅：低分辨率深度噪声不再
+        在发丝/衣领处生成随机陡坡 → 去掉块状分层与轮廓亮边；
+      - 漫反射带 wrap 0.28 + softplus 连续过渡，环境光随阴影/AO 平缓变化；
+      - direct / ambient / 天空染色做「深度一致邻域平滑」，只混合同深度层；
+      - 人物掩码区衰减场景直射/环境/高光/染色，避免场景强光把人脸推成死白，
+        人物明暗交给 `_subject_face_light` 的柔和方向增益场。
+    """
     h, w = near.shape
     scale = min(1.0, 1024 / max(h, w))
     size = max(1, round(w * scale)), max(1, round(h * scale))
     edge = max(size)
+    fw, fh = size
     z = cv2.resize(near, size, interpolation=cv2.INTER_AREA)
-    z = cv2.GaussianBlur(z, (0, 0), max(0.7, 0.0025 * edge))
+    z = cv2.GaussianBlur(z, (0, 0), max(0.7, 0.0045 * edge))
     # x 向右、y 向下、z 朝相机。相对深度缺少真实尺度，用长边的 18% 作高度范围。
     az = math.radians(float(params.get("azimuth", 45)))
     el = math.radians(float(params.get("elevation", 35)))
@@ -176,17 +244,20 @@ def _light_field(rgb, near, params):
     relief = 0.18 * edge
     nx = cv2.Sobel(z, cv2.CV_32F, 1, 0, scale=-relief / 8)
     ny = cv2.Sobel(z, cv2.CV_32F, 0, 1, scale=-relief / 8)
+    # 坡度软限幅：陡峭处渐近 2.2 而不是无限放大；既保留大起伏方向感，又不让
+    # 深度量化噪声做出正对光源的假高光面。
+    mag = np.hypot(nx, ny)
+    lim = 2.2
+    fac = lim * np.tanh(mag / lim) / np.maximum(mag, 1e-6)
+    nx = nx * fac
+    ny = ny * fac
     nz = 1 / np.sqrt(1 + nx * nx + ny * ny)
     ndotl = (nx * lx + ny * ly + lz) * nz
-    # 明暗交界窄收窄 + 中间调提亮（gamma 0.85）：wrap 地板从 0.25 降到 0.10。
-    # 大 wrap 会把背光面抬到 0 级灰阶地板，画面只剩「整体提亮」而失去「方向感」
-    # —— 3D 台 shade 直接用 lam^0.85 没有地板，所以台上分明、照片上弱。
-    diffuse = np.maximum(0, (ndotl + 0.10) / 1.10)
-    diffuse = diffuse ** 0.85
-    # 高光带：法线正对光源的表面叠加镜面反射（Blinn-Phong 视线取镜头方向的近似）。
-    # 照片端「光感」的最大来源：受光面不只是变亮，还发白 —— 太阳直射的质感。
-    # spec 只信**连续表面**：深度断层（楼与天交界）的法线是量化噪声，会随机命中
-    # 「正对光源」产生白色轮廓光晕 —— 按局部梯度把断层处的 spec 压掉。
+    # wrap + softplus：明暗交界平滑过渡，背光面保留柔和环境底而不是硬 0 折点。
+    wrap = 0.28
+    diffuse = _softplus((ndotl + wrap) / (1.0 + wrap), 0.05)
+    diffuse = np.minimum(diffuse, 1.0) ** 0.85
+    # 高光带：只信连续表面，深度断层处的 spec 用梯度衰减压掉。
     spec = np.clip((ndotl - 0.5) / 0.5, 0.0, 1.0) ** 2
     grad_mag = np.abs(cv2.Sobel(z, cv2.CV_32F, 1, 0, ksize=3)) + np.abs(
         cv2.Sobel(z, cv2.CV_32F, 0, 1, ksize=3)
@@ -194,31 +265,52 @@ def _light_field(rgb, near, params):
     grad_thr = np.percentile(grad_mag, 85) + 1e-6
     edge_damp = np.clip(1.0 - grad_mag / (grad_thr * 1.2), 0.0, 1.0)
     spec *= edge_damp
-    # 断层处的 diffuse 同样轻衰减：量化噪声法线在交界处产生假受光面（白边），
-    # 但只轻压 —— 真实斜立面（楼顶退台）也有梯度，压狠了会把受光面抹掉。
-    diffuse *= 0.7 + 0.3 * edge_damp
+    diffuse *= 0.78 + 0.22 * edge_damp
     diffuse += 0.55 * max(0.0, -lz) * (1 - nz) ** 2
     # 遮挡图只负责低频明暗，可在半分辨率步进。
-    occl_size = max(1, size[0] // 2), max(1, size[1] // 2)
+    occl_size = max(1, fw // 2), max(1, fh // 2)
     small = cv2.resize(z, occl_size, interpolation=cv2.INTER_AREA)
     shadow = _shadow(small, lx, ly, lz, 0.18 * max(occl_size))
     shadow = cv2.resize(shadow, size)
-    # 天空 / 远景平滑区不参与表面明暗与投影：方向光与环境光补偿都收敛到中性，
-    # 投影被压掉（远处物体不该在天空上落影子）。surface 在 [0,1]，边界羽化渐变。
     surface = _sky_mask(near, size, edge)
-    # 方向光系数 1.15 + 高光带 0.35：受光面从 +17% 提亮提到 +40%（强度 1.0 口径），
-    # 环境光地板 -0.18 加深背光面 —— 明暗对比翻倍后才配得上「光影重建」的名字。
-    # 高光带随阴影衰减（被挡住的表面没有直射就没有镜面反射）。
-    # SSAO：凹角 / 缝隙 / 接地处的几何暗部，与光向无关，任何角度都增强立体感。
     ao = _ambient_occlusion(near, size, edge)
     # 距离衰减：太阳建模成「有限远的光」。主体（深度高分位）全额受光，
-    # 远景按 (z_subject / z) 的 0.8 次幂衰减到约 65% —— 近景/远景拉开一档亮度层次，
-    # 「一盏灯挂在那里」的感觉。比例固定保守值，不加用户参数。
+    # 远景按 (z_subject / z) 的 0.8 次幂衰减到约 65% —— 近景/远景拉开一档亮度层次。
     z_subject = float(np.percentile(z, 75))
     falloff = np.power(np.clip(z_subject / np.maximum(z, 1e-4), 0.0, 1.0), 0.8)
-    falloff = 0.65 + 0.35 * falloff  # 远景保底 65%，近景 100%
-    direct = (1.15 * diffuse + 0.35 * spec) * (1 - 0.8 * shadow) * surface * (1.0 - 0.35 * ao) * falloff
+    falloff = 0.65 + 0.35 * falloff
+    sm = _subject_mask_field(params.get("_subject_mask"), size, edge)
+    shadow_eff = shadow * (1.0 - 0.65 * sm) if sm is not None else shadow
+    direct = (1.15 * diffuse + 0.35 * spec) * (1 - 0.8 * shadow_eff) * surface * (1.0 - 0.35 * ao) * falloff
     ambient = (-0.18 - 0.14 * shadow - 0.16 * ao) * surface
+    if sm is not None:
+        direct *= 1.0 - 0.45 * sm
+        ambient *= 1.0 - 0.70 * sm
+    # 天空色环境光：亮部靠画面自身天色染色，天空区本身由 surface 归零不受影响。
+    sky_sel = surface < 0.2
+    dye = None
+    if sky_sel.any():
+        sky_rgb = cv2.resize(rgb, size, interpolation=cv2.INTER_AREA)
+        sky_mean = sky_rgb[sky_sel].mean(axis=0) / 255.0
+        sky_lin = np.where(
+            sky_mean <= 0.04045, sky_mean / 12.92, ((sky_mean + 0.055) / 1.055) ** 2.4
+        ).astype(np.float32)
+        sky_lin = sky_lin / max(float(sky_lin @ np.array([0.2126, 0.7152, 0.0722], np.float32)), 1e-4)
+        sky_lin = np.clip(sky_lin / np.max(sky_lin), 0.0, 1.6).astype(np.float32)
+        dye = (0.06 * np.clip(diffuse.max() - diffuse, 0.0, 1.0))[..., None] * sky_lin[None, None, :]
+        if sm is not None:
+            dye = dye * (1.0 - 0.5 * sm)[..., None]
+        dye = (dye * surface[..., None]).astype(np.float32)
+    if dye is not None:
+        stack = np.concatenate([ambient[..., None], direct[..., None], dye], axis=-1)
+        mixed = _coherent_mix(stack, z, np.array([0.55, 0.55, 0.275, 0.275, 0.275], np.float32))
+        mixed *= surface[..., None]
+        ambient, direct, dye = mixed[..., 0], mixed[..., 1], mixed[..., 2:5]
+    else:
+        stack = np.concatenate([ambient[..., None], direct[..., None]], axis=-1)
+        mixed = _coherent_mix(stack, z, 0.55)
+        mixed *= surface[..., None]
+        ambient, direct = mixed[..., 0], mixed[..., 1]
     if params.get("remove_original", "off") == "on":
         # 单张图分不清物体固有色与光照。仅削弱低频明暗起伏，保留细节和黑位。
         small_rgb = cv2.resize(rgb, size, interpolation=cv2.INTER_AREA)
@@ -226,30 +318,19 @@ def _light_field(rgb, near, params):
         box = 2 * round(edge * 0.035) + 1
         for _ in range(3):
             base = cv2.blur(base, (box, box))
-        ambient += np.clip((base.mean() - base) * 0.40, -0.15, 0.25) * surface
-    # 天空色环境光：真实户外照片的阴影被天空染色（蓝天→冷调影、晚霞→暖调影）。
-    # 从天空区（surface 低）采样平均色转线性域，按「背光程度」染入 ambient ——
-    # 色相来自画面自身的天色，不是外加滤镜；天空区本身被 surface 归零不受影响。
-    sky_sel = (surface < 0.2)
-    if sky_sel.any():
-        sky_rgb = cv2.resize(rgb, size, interpolation=cv2.INTER_AREA)
-        sky_mean = sky_rgb[sky_sel].mean(axis=0) / 255.0
-        # 全程 float32：np.where 混 float32/float64 会升成 float64，
-        # cv2.merge 混深度直接报错（mv[i].depth() == depth）
-        sky_lin = np.where(
-            sky_mean <= 0.04045, sky_mean / 12.92, ((sky_mean + 0.055) / 1.055) ** 2.4
-        ).astype(np.float32)
-        sky_lin = sky_lin / max(float(sky_lin @ np.array([0.2126, 0.7152, 0.0722], np.float32)), 1e-4)
-        sky_lin = np.clip(sky_lin / np.max(sky_lin), 0.0, 1.6).astype(np.float32)
-        # 染色强度随背光面加深：受光面近中性，背光面透出天色
-        dye = (0.06 * np.clip(diffuse.max() - diffuse, 0.0, 1.0))[..., None] * sky_lin[None, None, :]
-        dye = np.ascontiguousarray(dye * surface[..., None], dtype=np.float32)
-        # dye 是 (H,W,3)，ambient/direct 是 (H,W)：拆成三个 2D 通道 merge
-        # （cv2.merge 不能混 2D/3D）；消费端按 [2:5] 重组 RGB
-        return cv2.merge((ambient, direct, dye[..., 0], dye[..., 1], dye[..., 2]))
-    return cv2.merge((ambient, direct))
-
-
+        ambient = ambient + np.clip((base.mean() - base) * 0.40, -0.15, 0.25) * surface
+    if dye is not None:
+        return cv2.merge((
+            np.ascontiguousarray(ambient, np.float32),
+            np.ascontiguousarray(direct, np.float32),
+            np.ascontiguousarray(dye[..., 0], np.float32),
+            np.ascontiguousarray(dye[..., 1], np.float32),
+            np.ascontiguousarray(dye[..., 2], np.float32),
+        ))
+    return cv2.merge((
+        np.ascontiguousarray(ambient, np.float32),
+        np.ascontiguousarray(direct, np.float32),
+    ))
 
 
 def _sun_glow(out: np.ndarray, orig: np.ndarray, strength: float, tint: np.ndarray,
