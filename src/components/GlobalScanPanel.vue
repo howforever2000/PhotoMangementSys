@@ -1756,23 +1756,58 @@ function addScanSource() {
   color: var(--fg-3);
 }
 
-/* 窄屏：左右改上下，整块板自己滚；列表给一个上限，别把任务区挤没 */
+/* 窄屏：左右改上下，整块板自己滚。用 flex 列 + 显式列表高度，
+   避免 grid auto row 把带 min-height:0 的 .gs-left 压成 21px、列表溢出盖住右栏。 */
 @media (max-width: 1080px) {
+  .gs-board-head {
+    flex-wrap: wrap;
+  }
+  .gs-board-acts {
+    flex-wrap: wrap;
+  }
   .gs-board-body {
-    grid-template-columns: minmax(0, 1fr);
+    display: flex;
+    flex-direction: column;
     overflow-y: auto;
   }
   .gs-left {
+    flex: none;
+    width: 100%;
+    box-sizing: border-box;
     border-right: 0;
     border-bottom: 1px solid var(--rule);
     padding-bottom: 12px;
   }
   .gs-left .gs-album-list {
-    min-height: 240px;
-    max-height: 340px;
+    flex: none;
+    min-height: 0;
+    height: clamp(150px, 24vh, 230px);
+    max-height: none;
+    overflow-y: auto;
   }
   .gs-right {
-    min-height: 360px;
+    flex: none;
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 320px;
+  }
+}
+
+@media (max-width: 700px) {
+  .gs-board-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .gs-board-acts {
+    width: 100%;
+  }
+  .gs-board-acts .gs-btn {
+    flex: 1 1 108px;
+    justify-content: center;
+  }
+  .gs-left .gs-filter {
+    min-width: 120px;
+    flex: 1 1 100%;
   }
 }
 </style>

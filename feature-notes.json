@@ -3,6 +3,25 @@
   "description": "重点功能记录档案：记录功能的目的、实现方式和技术亮点，供项目发展与参考",
   "features": [
     {
+      "id": "FEAT-302",
+      "name": "LumaPerch v3 工作空间改版：主页 Hero/模块卡/最近照片/图库概况，四大组件内部导航统一为可折叠侧边栏，标语换为「当回忆有了影子」",
+      "module": "src/views/{Home,SmartAlbum,Memories,Timeline,SmartSearch,ScanHub,TestScan,AlbumList,Workshop}.vue、src/components/ui/{ModuleSidebar,ModuleSidebarLayout,WorkspaceIcon,AppHeader}.vue、src/components/{GlobalScanPanel.vue,scan/ScanShell.vue}、src/utils/{brand,moduleNav,scanNavContext,railLayout}.ts",
+      "status": "done",
+      "purpose": "参考 lumaperch-home-workspace-v3.html 的主页结构与 UI 语言改造当前软件，但遵守两条硬边界：设置组件不搬到主页正文，现有功能/入口/深链一个不能丢。品牌中文标语由「影栖本机，静享私藏。」改为「当回忆有了影子」（英文同步 When memories cast a shadow.）。",
+      "implementation": {
+        "home": "顶部吸顶品牌/用户栏完整保留资料修改、头像、隐藏相册解锁、主题、⚙ 菜单（开发者三窗口/更新/支持）和退出；主体改参考稿圆角照片 Hero（「当回忆有了影子」+ 相册/智慧相册双入口）、四列模块卡、最近照片 5 图与图库概况双栏。概览复用 overview SWR 快照与 getThumbs 限流缩略图，Hero 用现有 workbench_thumb(maxEdge=1024) 避免每次解码 24MP 原图；参考稿底部公共工具区不搬入。版本与更新状态收进「工作空间」标题右侧胶囊，避免悬浮遮挡卡片。",
+        "workspaceSidebar": "新增 ModuleSidebar / ModuleSidebarLayout + 统一线性 WorkspaceIcon。默认展开 232px、收起 68px 可点击图标轨，状态并入 railLayout.ts（新增 smartNav/scanNav/albumLibraryRail 三键，读-改-写不覆盖旧键）。智慧相册 4 个页内 tab + 回忆/时间线/搜索共 7 项跨 /smart、/memories、/timeline、/search 一致呈现并移除顶部重复横 tab；图片扫描 4 分区 + 扫描分组工具跨 /scan 与 /scan/test 一致呈现，ScanShell 通过 provide/inject(SCAN_EXTERNAL_SIDEBAR) 只隐藏重复 tab，标题/状态/读数/尾部全保留；侧栏底部「性能与模型」打开既有 PerfSettingsDialog，/scan/test 则打开它自己的扫描线程设置。相册库把排序、入库筛选与年份/地点/手动分组整合进同一条可折叠侧栏，不叠双左栏。创意工坊保留全部工具手风琴/来源与忙碌状态，宽度改 216/56px 并对齐分组和选中胶囊。",
+        "stateAndVisual": "moduleNav.ts 统一侧栏数据与 path+tab 激活判定（忽略 person 等附属参数、子路由不继承默认 tab），页内 tab 用 router.replace 同步 query 不污染返回栈。AppHeader 四模块身份改线性图标软底块；选中文字用 --color-link 保证浅底对比度。Home 底部双面板用 v-glass 接入材质系统，色彩/材质全部映射现有主题令牌，深浅主题均可用。顺带修复 GlobalScanPanel 1080px 以下单栏 grid 把 .gs-left 压成 21px 导致相册列表覆盖任务区的重叠缺陷，改 flex 列 + 显式限高滚动。"
+      },
+      "verification": [
+        "npm test：562/562 通过（含新增 moduleNav 激活边界与 railLayout 新字段读写互不影响测试）；npm run test:types 与 npm run build（vue-tsc + vite）通过。",
+        "Playwright + Tauri IPC 桩 + 真实本地图片资源（scripts/verify-workspace-v3.cjs）：68/68 通过；覆盖主页菜单/资料/主题/版本入口保留、最近图与 Hero 真加载、跨路由侧栏切换、深链 person 参数、刷新记忆折叠、收起图标轨直点、两种扫描设置弹窗、工坊手风琴、390~1440 多分辨率无页面级横向溢出和零 pageerror。",
+        "追加全局扫描窄窗几何探针：/scan 五分区与 /scan/test 在 960×600、1280×600、390×844 下 .scan-body scrollWidth=clientWidth、越出面板的可见按钮数均为 0，修复后 .gs-left 底边与 .gs-right 顶边精确衔接。",
+        "真实渲染像素对比度审计（隐藏文字截纯背景 + 文本节点 rect 栅格采样）：Smart 默认外观、Home 默认/浅色/liquid/frost 共 5 个场景全部采样项 WCAG 对比度不达标数为 0。",
+        "impeccable detect：本次新增代码 0 告警（仅 AlbumList 原有 .import-fill 进度条 transition: width 1 条既有告警）。"
+      ]
+    },
+    {
       "id": "FEAT-301",
       "name": "全部页面总览单文件 HTML：CDP 捕获运行中 WebView2 的真实渲染 DOM+CSS 静态化成可双击打开的总览文档（15 路由 + 每页后端 invoke 命令说明 + 演示账号 test）",
       "module": "_pano_capture.cjs、_pano_capture2.cjs、_pano_build.cjs、_pano_verify.cjs、_pano_verify2.cjs、_pano/notes.json → PhotoMangementSys-全部页面总览.html",

@@ -19,7 +19,7 @@
  * 记了会导致「下次打开发现两个栏都没了，以为坏了」。
  */
 
-/** localStorage 键：一份 JSON 存两页的折叠状态 */
+/** localStorage 键：一份 JSON 存各模块/编辑器侧栏的折叠状态 */
 export const RAIL_LAYOUT_KEY = "pm-rail-layout";
 /** 结构版本：不匹配即整份丢弃（升降级都安全，代价只是回到默认展开） */
 export const RAIL_LAYOUT_VERSION = 1;
@@ -43,10 +43,16 @@ export const RAIL_WIDTHS = {
 
 /** 创意工坊落地页左侧导航的宽度 */
 export const WORKSHOP_NAV_WIDTHS = {
-  /** 展开：图标 + 文字 */
-  expanded: 168,
+  /** 展开：图标 + 文字（对齐模块工作空间的左栏尺度） */
+  expanded: 216,
   /** 收起：只剩图标轨（图标仍可点，不必先展开才能换工具） */
-  collapsed: 40,
+  collapsed: 56,
+} as const;
+
+/** 大组件内部分区侧栏（智慧相册 / 图片扫描 / 相册库）的展开与收起宽度 */
+export const MODULE_SIDEBAR_WIDTHS = {
+  expanded: 232,
+  collapsed: 68,
 } as const;
 
 /**
@@ -76,6 +82,12 @@ export interface RailLayout {
    * 工作习惯，不是某本相册的属性。按相册记会让用户换一本相册就得再收一次。
    */
   albumDetailRail: boolean;
+  /** 智慧相册：模块内部分区侧栏收起 */
+  smartNav: boolean;
+  /** 图片扫描：模块内部分区侧栏收起 */
+  scanNav: boolean;
+  /** 相册库：排序与筛选侧栏收起 */
+  albumLibraryRail: boolean;
 }
 
 /** 默认全展开：老安装（存储里没有这条键）的界面逐像素不变 */
@@ -84,6 +96,9 @@ export const RAIL_LAYOUT_DEFAULTS: RailLayout = {
   workbenchLeft: false,
   workbenchRight: false,
   albumDetailRail: false,
+  smartNav: false,
+  scanNav: false,
+  albumLibraryRail: false,
 };
 
 /**
@@ -101,6 +116,12 @@ export function normalizeRailLayout(raw: unknown): RailLayout {
     workbenchLeft: bool(r.workbenchLeft, RAIL_LAYOUT_DEFAULTS.workbenchLeft),
     workbenchRight: bool(r.workbenchRight, RAIL_LAYOUT_DEFAULTS.workbenchRight),
     albumDetailRail: bool(r.albumDetailRail, RAIL_LAYOUT_DEFAULTS.albumDetailRail),
+    smartNav: bool(r.smartNav, RAIL_LAYOUT_DEFAULTS.smartNav),
+    scanNav: bool(r.scanNav, RAIL_LAYOUT_DEFAULTS.scanNav),
+    albumLibraryRail: bool(
+      r.albumLibraryRail,
+      RAIL_LAYOUT_DEFAULTS.albumLibraryRail,
+    ),
   };
 }
 

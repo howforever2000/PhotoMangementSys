@@ -33,6 +33,7 @@ import { computed } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useAuthStore } from "../../stores/auth";
 import type { HeaderTab } from "../../types/ui";
+import WorkspaceIcon from "./WorkspaceIcon.vue";
 
 const props = withDefaults(
   defineProps<{
@@ -58,6 +59,18 @@ const router = useRouter();
 const route = useRoute();
 const auth = useAuthStore();
 const username = computed(() => auth.user?.username ?? "");
+
+/** 四个主模块统一使用线性图标，避免彩色 emoji 破坏参考稿的克制感 */
+const moduleIconName = computed(() => {
+  const map: Record<string, string> = {
+    智慧相册: "smart",
+    图片扫描: "scan",
+    扫描入库: "scan",
+    创意工坊: "workshop",
+    相册管理: "album",
+  };
+  return map[props.title] ?? "";
+});
 
 /**
  * 路由型 tab 是否处于选中态。
@@ -98,7 +111,10 @@ function isTabOn(to?: string): boolean {
 
       <!-- 组件名：图标 + 名字 + 读数，三者读成一块 -->
       <div class="mh-name">
-        <span v-if="icon" class="mh-emo" aria-hidden="true">{{ icon }}</span>
+        <span v-if="moduleIconName || icon" class="mh-ico-box" aria-hidden="true">
+          <WorkspaceIcon v-if="moduleIconName" :name="moduleIconName" :size="17" />
+          <span v-else class="mh-emo">{{ icon }}</span>
+        </span>
         <span class="mh-title">{{ title || "相册" }}</span>
         <span v-if="meta" class="mh-meta">{{ meta }}</span>
       </div>
@@ -236,12 +252,21 @@ body:not(.theme-dark) .mh {
   min-width: 0;
   flex-shrink: 0;
 }
+.mh-ico-box {
+  align-self: center;
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  flex: none;
+  color: var(--color-link, var(--c-accent));
+  background-color: color-mix(in srgb, var(--color-primary) 11%, transparent);
+}
 .mh-emo {
   font-size: 15px;
-  align-self: center;
-  /* emoji 降浓：四个高饱和色块是整屏最跳的元素，
-     退回"素色面板上的图标"而不是"贴纸" */
-  filter: saturate(0.78) brightness(1.02);
+  line-height: 1;
+  filter: saturate(0.78);
 }
 .mh-title {
   font-size: var(--fs-head);

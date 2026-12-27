@@ -13,7 +13,7 @@
  *
  *   .scan-panel
  *   ├─ .scan-head      只放身份 + 状态 + 右侧只读尾巴（**不挂动作按钮**）
- *   ├─ .scan-tabs      组件内子功能 tab 条（名字/顺序读 scanModuleTabs 真值）
+ *   ├─ .scan-tabs      子功能 tab 条（外层已挂模块侧栏时由 SCAN_EXTERNAL_SIDEBAR 关闭）
  *   └─ .scan-body
  *      ├─ slot="readout"  该分区自己的读数条（每个分区口径不同）
  *      └─ <slot>          分区内容
@@ -27,10 +27,14 @@
  * 挂在面板页头时，它们在「重复清理」「入库体检」页里依然可见，而那些页
  * 根本没有“扫描任务”可暂停 —— 位置本身就是错的。
  */
-import { computed } from "vue";
+import { computed, inject } from "vue";
 import { useRoute } from "vue-router";
 import type { HeaderTab } from "../../types/ui";
+import { SCAN_EXTERNAL_SIDEBAR } from "../../utils/scanNavContext";
 import ScanTabIcon from "./ScanTabIcon.vue";
+
+/** 外层已提供左侧模块导航时，隐藏重复的横排分区 tab */
+const externalSidebar = inject(SCAN_EXTERNAL_SIDEBAR, false);
 
 const props = withDefaults(
   defineProps<{
@@ -118,7 +122,7 @@ const hasStatus = computed(() => !!props.status);
     </header>
 
     <!-- ② 组件内子功能 tab 条：状态型 emit pick，路由型直接给 to（RouterLink 自己判高亮） -->
-    <nav v-if="tabs.length" class="scan-tabs" aria-label="组件内分区">
+    <nav v-if="tabs.length && !externalSidebar" class="scan-tabs" aria-label="组件内分区">
       <template v-for="t in tabs" :key="t.key || t.label">
         <RouterLink
           v-if="t.to && !t.disabled"

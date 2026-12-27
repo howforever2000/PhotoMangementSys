@@ -33,7 +33,7 @@
  *   · 保留：后台任务卡（FEAT-064）、组织移动报告、扫描结果明细表（收进可折叠卡）、
  *     性能设置弹窗、两种空态。
  */
-import { computed, onBeforeUnmount, onMounted, onUnmounted, ref, shallowRef, toRef, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, onUnmounted, provide, ref, shallowRef, toRef, watch } from "vue";
 import { useRouter } from "vue-router";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -52,11 +52,19 @@ import ScanManifestTable from "../components/scan/ScanManifestTable.vue";
 import ScanFolderTree from "../components/scan/ScanFolderTree.vue";
 import ReadoutStrip, { type ReadoutItem } from "../components/ui/ReadoutStrip.vue";
 import { scanModuleTabs } from "../utils/scanModuleTabs";
+import { scanSidebarGroups } from "../utils/moduleNav";
+import { loadRailLayout, saveRailLayout } from "../utils/railLayout";
+import { SCAN_EXTERNAL_SIDEBAR } from "../utils/scanNavContext";
+import ModuleSidebarLayout from "../components/ui/ModuleSidebarLayout.vue";
 import { buildFolderTree, buildManifestRows, manifestStats, toManifestTsv } from "../utils/scanManifest";
 import { copyTextToClipboard } from "../utils/clipboard";
 const notify = useNotify();
 const task = useScanTaskStore();
 const router = useRouter();
+provide(SCAN_EXTERNAL_SIDEBAR, true);
+const sidebarCollapsed = ref(loadRailLayout().scanNav);
+watch(sidebarCollapsed, (v) => saveRailLayout({ scanNav: v }));
+const sidebarGroups = scanSidebarGroups();
 
 /**
  * 本页点其他分区 tab：回到 Hub 并落到那块
@@ -847,10 +855,20 @@ const organizePreview = computed(() => {
 
 <template>
   <div class="scan-tool-page">
-    <!-- 顶部主页导航：与 /scan 同一层，给本页一个「← 主页」出口。
-         分区 tab 仍在面板内部（ScanShell），这里不重复画。 -->
-    <AppHeader title="扫描入库" icon="🗂️" />
+    <!-- 顶部主页导航 + 与 /scan 共用的左侧模块分区栏（面板内横 tab 不再重复画）。 -->
+    <AppHeader title="图片扫描" icon="🗂️" />
 
+    <ModuleSidebarLayout
+      v-model:collapsed="sidebarCollapsed"
+      class="scan-tool-shell"
+      title="图片扫描"
+      description="扫描入库、质量检查与文件整理"
+      icon="scan"
+      :groups="sidebarGroups"
+      settings-label="性能设置"
+      fill-height
+      @settings="perfOpen = true"
+    >
     <div class="scan-tool-canvas">
       <!-- 组件面板外壳：页头（身份+状态+只读尾巴）→ tab 条 → 读数条 → 内容。
            与 /scan 三个分区共用同一个 ScanShell，所以四块长得一样。 -->
@@ -1459,10 +1477,16 @@ const organizePreview = computed(() => {
     />
   </ScanShell>
     </div>
+    </ModuleSidebarLayout>
   </div>
 </template>
 
 <style scoped>
+.scan-tool-shell {
+  flex: 1;
+  min-height: 0;
+}
+
 /* ---- 页面壳：顶栏一行 + 一整块面板占满剩余高度 ---- */
 .scan-tool-page {
   display: flex;

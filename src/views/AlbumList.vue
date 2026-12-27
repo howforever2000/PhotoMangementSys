@@ -25,6 +25,12 @@ import { rootAlbumCount, topLevelGroups } from "../utils/manualGroups";
 import ManualSort from "./ManualSort.vue";
 import AlbumCard from "../components/AlbumCard.vue";
 import ReadoutStrip, { type ReadoutItem } from "../components/ui/ReadoutStrip.vue";
+import WorkspaceIcon from "../components/ui/WorkspaceIcon.vue";
+import {
+  MODULE_SIDEBAR_WIDTHS,
+  loadRailLayout,
+  saveRailLayout,
+} from "../utils/railLayout";
 import ConfirmDialog from "../components/ConfirmDialog.vue";
 import ImportErrorsDialog from "../components/ImportErrorsDialog.vue";
 import EmptyState from "../components/EmptyState.vue";
@@ -38,6 +44,15 @@ const store = useAlbumStore();
 const contentStore = useContentStore();
 const theme = useThemeStore();
 const notify = useNotify();
+const sideCollapsed = ref(loadRailLayout().albumLibraryRail);
+const albumSideVars = computed(() => ({
+  "--album-side-w": `${
+    sideCollapsed.value
+      ? MODULE_SIDEBAR_WIDTHS.collapsed
+      : MODULE_SIDEBAR_WIDTHS.expanded
+  }px`,
+}));
+watch(sideCollapsed, (v) => saveRailLayout({ albumLibraryRail: v }));
 /** 全库入库读数（去重口径）：见 composable 头注释 */
 const scanTotals = useScanTotals();
 /** FEAT-095：隐藏相册解锁态（未解锁时该相册不在 store.albums 里） */
@@ -1627,38 +1642,72 @@ function onKey(e: KeyboardEvent) {
       为什么筛选放左栏而不是顶栏：顶栏只有 56px，塞不下“按时间/按地点/按入库 +
       8 个年份”两百多个可点区域；硬塞会让顶栏变成设置面板。
     -->
-    <div class="album-layout">
-      <!-- 左栏：本页内部筛选 -->
-      <aside class="album-side" aria-label="相册筛选">
+    <div class="album-layout" :style="albumSideVars">
+      <!-- 左栏：模块身份 + 排序/筛选合一，可收起为可点击图标轨 -->
+      <aside
+        class="album-side"
+        :class="{ 'is-collapsed': sideCollapsed }"
+        aria-label="相册管理侧边栏"
+      >
+        <div class="album-side-head">
+          <span class="album-side-mark" aria-hidden="true">
+            <WorkspaceIcon name="album" :size="19" />
+          </span>
+          <div class="album-side-title">
+            <strong>相册管理</strong>
+            <small>本地相册与入库筛选</small>
+          </div>
+          <button
+            type="button"
+            class="album-side-toggle"
+            :aria-label="sideCollapsed ? '展开相册筛选侧边栏' : '收起相册筛选侧边栏'"
+            :aria-expanded="!sideCollapsed"
+            :title="sideCollapsed ? '展开侧边栏' : '收起侧边栏'"
+            @click="sideCollapsed = !sideCollapsed"
+          >
+            <WorkspaceIcon
+              :name="sideCollapsed ? 'chevron-right' : 'chevron-left'"
+              :size="15"
+            />
+          </button>
+        </div>
+
+        <div class="album-side-scroll">
         <div class="side-group">
-          <h3 class="side-h">排序</h3>
+          <h3 class="side-h">浏览方式</h3>
           <button
             v-for="opt in [
-              { v: 'date', label: '按时间' },
-              { v: 'location', label: '按地点' },
-              { v: 'manual', label: '手动排序' },
+              { v: 'date', label: '按时间', icon: 'calendar' },
+              { v: 'location', label: '按地点', icon: 'location' },
+              { v: 'manual', label: '手动排序', icon: 'folder' },
             ]"
             :key="opt.v"
             class="side-item"
             :class="{ on: sortMode === opt.v }"
+            :title="sideCollapsed ? opt.label : undefined"
             @click="setSortMode(opt.v as 'date' | 'location' | 'manual')"
-          >{{ opt.label }}</button>
+          >
+            <span class="side-item-ico" aria-hidden="true"><WorkspaceIcon :name="opt.icon" :size="15" /></span>
+            <span class="side-label">{{ opt.label }}</span>
+          </button>
         </div>
 
         <div class="side-group">
           <h3 class="side-h">入库</h3>
           <button
             v-for="opt in [
-              { v: 'all', label: '全部' },
-              { v: 'in', label: '已入库' },
-              { v: 'out', label: '未入库' },
+              { v: 'all', label: '全部', icon: 'layers' },
+              { v: 'in', label: '已入库', icon: 'check' },
+              { v: 'out', label: '未入库', icon: 'circle' },
             ]"
             :key="opt.v"
             class="side-item"
             :class="{ on: scanFilter === opt.v }"
+            :title="sideCollapsed ? opt.label : undefined"
             @click="setScanFilter(opt.v as 'all' | 'in' | 'out')"
           >
-            {{ opt.label }}
+            <span class="side-item-ico" aria-hidden="true"><WorkspaceIcon :name="opt.icon" :size="15" /></span>
+            <span class="side-label">{{ opt.label }}</span>
             <span class="side-n">{{
               opt.v === "all"
                 ? normalAlbums.length
@@ -1669,13 +1718,11 @@ function onKey(e: KeyboardEvent) {
           </button>
         </div>
 
-        <!-- 第三组随排序方式换维度（FEAT-229）：按时间 → 年份；按地点 → 省/市两级；
-             手动 → 用户自建大组。三者互斥 —— 它回答的是「当前排序下还能怎么收窄 / 定位」，
-             一直摆着年份会让「按地点」看起来只是换了个标题。 -->
-        <div v-if="sortMode === 'date'" class="side-group">
+        <!-- 第三组随排序方式换维度（FEAT-229）；收起时收成上面的模式图标轨 -->
+        <div v-if="sortMode === 'date'" class="side-group side-dimension">
           <h3 class="side-h">年份</h3>
           <button class="side-item" :class="{ on: yearFilter === null }" @click="setYearFilter(null)">
-            全部年份
+            <span class="side-label">全部年份</span>
             <span class="side-n">{{ normalAlbums.length }}</span>
           </button>
           <button
@@ -1685,15 +1732,15 @@ function onKey(e: KeyboardEvent) {
             :class="{ on: yearFilter === b.year }"
             @click="setYearFilter(b.year)"
           >
-            {{ b.year === 0 ? "未分类" : `${b.year} 年` }}
+            <span class="side-label">{{ b.year === 0 ? "未分类" : `${b.year} 年` }}</span>
             <span class="side-n">{{ b.count }}</span>
           </button>
         </div>
 
-        <div v-else-if="sortMode === 'location'" class="side-group">
+        <div v-else-if="sortMode === 'location'" class="side-group side-dimension">
           <h3 class="side-h">地点</h3>
           <button class="side-item" :class="{ on: locFilter === null }" @click="setLocFilter(null)">
-            全部地点
+            <span class="side-label">全部地点</span>
             <span class="side-n">{{ normalAlbums.length }}</span>
           </button>
           <template v-for="p in locationBuckets" :key="p.key">
@@ -1719,17 +1766,17 @@ function onKey(e: KeyboardEvent) {
                 :class="{ on: locFilter?.province === p.province && locFilter?.city === c.city }"
                 @click="setLocFilter(p.province, c.city)"
               >
-                {{ c.city ?? "其他地区" }}
+                <span class="side-label">{{ c.city ?? "其他地区" }}</span>
                 <span class="side-n">{{ c.count }}</span>
               </button>
             </template>
           </template>
         </div>
 
-        <div v-else class="side-group">
+        <div v-else class="side-group side-dimension">
           <h3 class="side-h">分类</h3>
           <button class="side-item" :class="{ on: activeManualGroupId === null }" @click="jumpToManualGroup(null)">
-            未分组
+            <span class="side-label">未分组</span>
             <span class="side-n">{{ manualRootCount }}</span>
           </button>
           <button
@@ -1739,10 +1786,11 @@ function onKey(e: KeyboardEvent) {
             :class="{ on: activeManualGroupId === g.id }"
             @click="jumpToManualGroup(g.id)"
           >
-            {{ g.name }}
+            <span class="side-label">{{ g.name }}</span>
             <span class="side-n">{{ g.count }}</span>
           </button>
           <p v-if="manualGroups.length === 0" class="side-empty">还没有分组，右侧可新建</p>
+        </div>
         </div>
       </aside>
 
@@ -2485,10 +2533,11 @@ function onKey(e: KeyboardEvent) {
    176 才是“一列文字”该有的宽度。 */
 .album-layout {
   display: grid;
-  grid-template-columns: 176px minmax(0, 1fr);
-  gap: 30px;
-  padding: 16px var(--gutter) 0;
+  grid-template-columns: var(--album-side-w, 232px) minmax(0, 1fr);
+  gap: 22px;
+  padding: 14px var(--gutter) 0;
   align-items: start;
+  transition: grid-template-columns var(--dur-3) var(--ease-both);
 }
 
 /* 左栏吸顶：滚长列表时筛选始终可改，不用先滚回顶部。
@@ -2497,8 +2546,111 @@ function onKey(e: KeyboardEvent) {
    现在贴顶 6px 即可。 */
 .album-side {
   position: sticky;
-  top: 6px;
-  padding-top: 2px;
+  top: 10px;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 20px);
+  padding: 14px 10px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 18px;
+  background-color: color-mix(in srgb, var(--glass-bg, var(--color-surface)) 78%, transparent);
+  overflow: hidden;
+}
+.album-side-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  padding: 0 4px 12px;
+  border-bottom: 1px solid var(--rule);
+}
+.album-side-mark {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border-radius: 12px;
+  color: var(--color-link, var(--c-accent));
+  background-color: color-mix(in srgb, var(--color-primary) 12%, transparent);
+}
+.album-side-title {
+  min-width: 0;
+  flex: 1;
+}
+.album-side-title strong {
+  display: block;
+  font-size: 14px;
+  color: var(--fg);
+}
+.album-side-title small {
+  display: block;
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: var(--fg-2);
+}
+.album-side-toggle {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--fg-2);
+  cursor: pointer;
+}
+.album-side-toggle:hover {
+  color: var(--fg);
+  background-color: var(--hover);
+}
+.album-side-toggle:focus-visible,
+.side-item:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+.album-side-scroll {
+  min-height: 0;
+  margin-top: 12px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.side-item-ico {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
+
+@media (min-width: 901px) {
+  .album-side.is-collapsed {
+    padding: 12px 6px;
+  }
+  .album-side.is-collapsed .album-side-head {
+    flex-direction: column;
+    gap: 8px;
+    padding: 0 0 10px;
+  }
+  .album-side.is-collapsed .album-side-title,
+  .album-side.is-collapsed .side-h,
+  .album-side.is-collapsed .side-label,
+  .album-side.is-collapsed .side-n,
+  .album-side.is-collapsed .side-dimension {
+    display: none;
+  }
+  .album-side.is-collapsed .side-item {
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    margin: 3px auto;
+    padding: 0;
+  }
+  .album-side.is-collapsed .side-group + .side-group {
+    padding-top: 10px;
+    border-top: 1px solid var(--rule);
+  }
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -2617,19 +2769,13 @@ function onKey(e: KeyboardEvent) {
    border-radius 会把竖条两端切出弯钩，读起来像独立的小板块。
    下划线与顶栏导航 `.mh-nav-item.on::after` 用同一套语言（全站只有一种"当前项"）。 */
 .side-item.on {
-  color: var(--fg);
-  font-weight: 600;
-  background: var(--hover);
+  color: var(--color-link, var(--c-accent));
+  font-weight: 650;
+  background-color: color-mix(in srgb, var(--color-primary) 13%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-primary) 16%, transparent);
 }
 .side-item.on::after {
-  content: "";
-  position: absolute;
-  left: 9px;
-  right: 7px;
-  bottom: 2px;
-  height: 1.5px;
-  border-radius: 2px;
-  background: var(--c-accent);
+  display: none;
 }
 .side-item:disabled {
   color: var(--fg-3);
@@ -2721,10 +2867,19 @@ function onKey(e: KeyboardEvent) {
   }
   .album-side {
     position: static;
+    display: block;
+    max-height: none;
+    padding: 10px;
+    overflow: hidden;
+  }
+  .album-side-head {
+    display: none;
+  }
+  .album-side-scroll {
     display: flex;
     gap: 16px;
+    margin-top: 0;
     overflow-x: auto;
-    padding-bottom: 6px;
     scrollbar-width: none;
   }
   .album-side::-webkit-scrollbar {

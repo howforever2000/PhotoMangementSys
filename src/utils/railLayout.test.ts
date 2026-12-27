@@ -73,7 +73,7 @@ test("写入是读-改-写：写一格不抹掉别的格", () => {
   });
 });
 
-test("相册详情页左栏与工作台互不影响（同一条键、四个格子）", () => {
+test("相册详情页左栏与工作台互不影响（同一条键、独立字段）", () => {
   const s = mkStorage();
   saveRailLayout({ albumDetailRail: true }, s);
   saveRailLayout({ workbenchLeft: true }, s);
@@ -103,6 +103,21 @@ test("配额满（setItem 抛错）静默降级，读回来仍是默认", () => 
   };
   assert.doesNotThrow(() => saveRailLayout({ workbenchLeft: true }, broken));
   assert.deepEqual(loadRailLayout(broken), RAIL_LAYOUT_DEFAULTS);
+});
+
+test("新增模块侧栏各自记忆，且坏字段回默认不影响既有栏位", () => {
+  const s = mkStorage();
+  saveRailLayout({ smartNav: true, albumLibraryRail: true }, s);
+  const got = loadRailLayout(s);
+  assert.equal(got.smartNav, true);
+  assert.equal(got.albumLibraryRail, true);
+  assert.equal(got.scanNav, false);
+  assert.equal(got.workshopNav, false);
+
+  const dirty = normalizeRailLayout({ smartNav: "collapsed", scanNav: true });
+  assert.equal(dirty.smartNav, false);
+  assert.equal(dirty.scanNav, true);
+  assert.equal(dirty.albumLibraryRail, false);
 });
 
 test("清空后回到全展开，且键被删掉", () => {

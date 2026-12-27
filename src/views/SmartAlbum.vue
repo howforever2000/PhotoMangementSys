@@ -9,8 +9,10 @@ import CategoryGallery from "../components/CategoryGallery.vue";
 import LocationGallery from "../components/LocationGallery.vue";
 import OverviewPane from "../components/OverviewPane.vue";
 import AppHeader from "../components/ui/AppHeader.vue";
-import type { HeaderTab } from "../types/ui";
+import ModuleSidebarLayout from "../components/ui/ModuleSidebarLayout.vue";
 import StatBand, { type StatItem } from "../components/ui/StatBand.vue";
+import { smartSidebarGroups } from "../utils/moduleNav";
+import { loadRailLayout, saveRailLayout } from "../utils/railLayout";
 
 /**
  * 智慧相册 —— 模块页（FEAT-105 重做）
@@ -21,15 +23,15 @@ import StatBand, { type StatItem } from "../components/ui/StatBand.vue";
  *     ② 4 张渐变卡把"人物/回忆/时间线/搜索"提到了与模块同高的层级 ——
  *        它们本来就是这个模块内部的小功能，应该活在二级 tab 里；
  *     ③ 顶部还有一条全站导航，等于一页里出现两套导航，层级彻底塌了。
- *   现在：一条模块页头（你在哪） + 一条数据带（有多少） + 一条二级 tab（看哪块）
- *        + 内容。小功能回到 tab 里，页头承担"这是智慧相册"。
+ *   FEAT-302 起：一条模块页头（你在哪） + 左侧可折叠分组侧栏（看哪块）+ 内容。
+ *        4 个页内分区与回忆/时间线/智能搜索共用同一套跨路由侧栏，深链规则不变。
  *
  * 默认 tab 是**内容分类**（FEAT-106）：
  *   用户进入智慧相册时最想看到的是"按内容找照片"（美food / 风景 / 夜景…），
  *   而不是一堆还没命名的人脸聚类（P001 / P094）。人脸墙要逐个改名才可用，
  *   放在入口第一个位置等于把"未完成的事"当主入口。
  *   所以顺序改为：内容分类 → 人物 → 地点 → 回忆 → 时间线 → 智能搜索。
- *   人物仍可从 tab 或回忆页「近期人物」直达（深链 /smart?tab=face&person={pid}）。
+ *   人物仍可从左侧分区或回忆页「近期人物」直达（深链 /smart?tab=face&person={pid}）。
  */
 const route = useRoute();
 const router = useRouter();
@@ -120,17 +122,10 @@ const statItems = computed<StatItem[]>(() => [
   { label: "人物", value: totalPersons.value, unit: "位" },
 ]);
 
-/** 组件内部分区导航：全部属于「智慧相册」这个大组件。
- *  顺序与 tabs 一致：全局概览在第一个。 */
-const moduleTabs = computed<HeaderTab[]>(() => [
-  { key: "overview", label: "全局概览" },
-  { key: "category", label: "内容分类" },
-  { key: "face", label: "人物", count: totalPersons.value || undefined },
-  { key: "location", label: "地点" },
-  { label: "回忆", to: "/memories" },
-  { label: "时间线", to: "/timeline" },
-  { label: "智能搜索", to: "/search" },
-]);
+/** 左侧模块内部分区导航：跨智慧相册各子页保持一致，折叠状态本地记忆 */
+const sidebarGroups = computed(() => smartSidebarGroups(totalPersons.value || undefined));
+const sidebarCollapsed = ref(loadRailLayout().smartNav);
+watch(sidebarCollapsed, (v) => saveRailLayout({ smartNav: v }));
 
 /** 页头读数：一行说清这页装了什么，替代已被删掉的 hero 副标题 */
 const headerMeta = computed(() => {
@@ -155,12 +150,6 @@ onMounted(() => {
   const person = String(route.query.person ?? "").trim();
   if (person) focusPid.value = person;
 });
-
-/** 切换本页分区：状态 + URL 一起改（URL 是真源，刷新后不丢） */
-function pickTab(key: string) {
-  activeTab.value = key;
-  syncTabQuery(key);
-}
 
 /**
  * FEAT-112：响应 URL query 变化（不只是 onMounted）。
@@ -218,16 +207,18 @@ function syncTabQuery(key: string) {
          概览分区激活期间铺在背景之上、内容之下，切走即移除（不污染其他页面）。 -->
     <div v-if="activeTab === 'overview' && theme.widgetWash" class="smart-wash" :style="theme.widgetWash"></div>
 
-    <!-- 大组件页头：组件名 + 本组件内部分区（概览/内容分类/人物/地点/回忆/时间线/搜索） -->
-    <AppHeader
-      title="智慧相册"
-      icon="🧠"
-      :meta="headerMeta"
-      :tabs="moduleTabs"
-      :active="activeTab"
-      @pick="pickTab"
-    />
+    <!-- 顶部只保留模块身份与全局出口；本组件内部分区收进左侧可折叠侧栏 -->
+    <AppHeader title="智慧相册" icon="🧠" :meta="headerMeta" />
 
+    <ModuleSidebarLayout
+      v-model:collapsed="sidebarCollapsed"
+      title="智慧相册"
+      description="从人物、地点、分类和时间理解照片"
+      icon="smart"
+      :groups="sidebarGroups"
+      default-tab="overview"
+    >
+      <div class="smart-main">
     <!-- 数据带：概览仪表墙已自带统计，概览分区下不再重复一条 -->
     <StatBand v-if="activeTab !== 'overview'" :items="statItems" class="smart-stats" />
 
@@ -242,15 +233,24 @@ function syncTabQuery(key: string) {
     <div v-else class="smart-placeholder">
       「{{ activeDef?.label }}」分类展示即将上线 —— 完成对应扫描后即可在此浏览。
     </div>
+      </div>
+    </ModuleSidebarLayout>
   </div>
 </template>
 
 <style scoped>
-/* 页面壳：只负责左右留白与纵向节奏。
-   宽度不设 max-width —— 人脸墙要的是列数，锁 1100px 会让 1440 屏浪费 340px。 */
+/* 页面壳：顶栏通宽，正文与左侧分区栏组成工作空间 */
 .smart-page {
   min-height: 100vh;
-  padding-bottom: 48px;
+  padding-bottom: 0;
+}
+
+.smart-main {
+  min-width: 0;
+  padding-top: 14px;
+  padding-bottom: 40px;
+  --gutter: 26px;
+  --sp-8: 26px;
 }
 
 /* 混色光晕层：位于全局背景之上、页面内容之下（.app-content 已建 stacking context） */
@@ -275,9 +275,9 @@ function syncTabQuery(key: string) {
    三个画廊组件的根元素本身没有 padding（pg-wrap 只有 min-width:0），
    所以不能给根元素加 padding —— 那会把内容往内推两次。
    只统一它们内部的工具条与网格。 */
-.smart-page > :deep(.pg-wrap > *),
-.smart-page > :deep(.cg-wrap > *),
-.smart-page > :deep(.lg-wrap > *) {
+.smart-main :deep(.pg-wrap > *),
+.smart-main :deep(.cg-wrap > *),
+.smart-main :deep(.lg-wrap > *) {
   padding-left: var(--sp-8);
   padding-right: var(--sp-8);
 }
@@ -290,11 +290,9 @@ function syncTabQuery(key: string) {
 
 /* 窄窗：页头与数据带同步收窄，内容区跟上（否则内容比页头更靠里） */
 @media (max-width: 900px) {
-  .smart-page > :deep(.pg-wrap > *),
-  .smart-page > :deep(.cg-wrap > *),
-  .smart-page > :deep(.lg-wrap > *) {
-    padding-left: var(--sp-5);
-    padding-right: var(--sp-5);
+  .smart-main {
+    --gutter: 18px;
+    --sp-8: 18px;
   }
 }
 </style>

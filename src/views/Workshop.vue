@@ -429,6 +429,16 @@ function selectTool(t: CatalogToolDef) {
           <RailChevron :dir="ui.navCollapsed ? 'right' : 'left'" />
         </button>
 
+        <div v-if="!ui.navCollapsed" class="ws-module-head">
+          <span class="ws-module-mark" aria-hidden="true">
+            <ToolIcon name="enhance" :size="18" />
+          </span>
+          <div class="ws-module-copy">
+            <strong>创作工具空间</strong>
+            <small>快速出图与单步创作</small>
+          </div>
+        </div>
+
         <!--
           收起态：只留图标轨。**图标仍可点** —— 收起是为了把宽度还给工作区，
           不是禁用导航；要先展开才能换工具的话，收起就变成了惩罚。
@@ -689,11 +699,98 @@ function selectTool(t: CatalogToolDef) {
   transition: grid-template-columns var(--dur-2) var(--ease-out);
 }
 
-/* 左栏吸顶：工具切换始终可点，不用先滚回顶部（与相册页筛选栏同一取值的理由） */
+/* 左栏吸顶：工具切换始终可点；桌面端对齐参考稿的独立侧栏面板 */
 .ws-side {
   position: sticky;
   top: 70px;
   padding-top: 2px;
+}
+
+@media (min-width: 901px) {
+  .ws-side {
+    max-height: calc(100vh - 84px);
+    padding: 12px 10px;
+    border: 1px solid var(--rule);
+    border-radius: 18px;
+    background-color: color-mix(in srgb, var(--glass-bg, var(--color-surface)) 78%, transparent);
+    overflow-x: hidden;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--ctrl-line) transparent;
+  }
+  .ws-side.nav-collapsed {
+    padding: 12px 6px;
+  }
+  .ws-side .side-collapse {
+    width: 34px;
+    height: 34px;
+    margin-bottom: 8px;
+    border-radius: 9px;
+  }
+  .ws-side .side-group + .side-group {
+    margin-top: 16px;
+  }
+  .ws-side .side-item {
+    min-height: 36px;
+    height: 36px;
+    padding: 0 9px;
+    border-radius: 10px;
+    border: 1px solid transparent;
+  }
+  .ws-side .side-item:hover {
+    background-color: var(--hover);
+  }
+  .ws-side .side-item.on {
+    color: var(--color-link, var(--c-accent));
+    font-weight: 650;
+    background-color: color-mix(in srgb, var(--color-primary) 13%, transparent);
+    border-color: color-mix(in srgb, var(--color-primary) 16%, transparent);
+  }
+  .ws-side .side-item.on::after {
+    display: none;
+  }
+  .ws-side .side-rail {
+    max-height: calc(100vh - 150px);
+    gap: 5px;
+  }
+  .ws-side .rail-item {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+  }
+}
+
+.ws-module-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 2px 12px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--rule);
+}
+.ws-module-mark {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border-radius: 12px;
+  color: var(--color-link, var(--c-accent));
+  background-color: color-mix(in srgb, var(--color-primary) 12%, transparent);
+}
+.ws-module-copy {
+  min-width: 0;
+}
+.ws-module-copy strong {
+  display: block;
+  font-size: 13.5px;
+  color: var(--fg);
+}
+.ws-module-copy small {
+  display: block;
+  margin-top: 3px;
+  font-size: 10.5px;
+  color: var(--fg-2);
 }
 
 .side-group + .side-group {

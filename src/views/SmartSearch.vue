@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, reactive } from "vue";
+import { computed, onMounted, onUnmounted, ref, reactive, watch } from "vue";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { useRouter } from "vue-router";
@@ -9,7 +9,9 @@ import type { SmartHit } from "../types/content";
 import type { PersonInfo } from "../types/photo";
 import { getThumbs } from "../utils/thumbQueue";
 import AppHeader from "../components/ui/AppHeader.vue";
-import type { HeaderTab } from "../types/ui";
+import ModuleSidebarLayout from "../components/ui/ModuleSidebarLayout.vue";
+import { smartSidebarGroups } from "../utils/moduleNav";
+import { loadRailLayout, saveRailLayout } from "../utils/railLayout";
 import ModelMissingDialog from "../components/settings/ModelMissingDialog.vue";
 
 /**
@@ -33,17 +35,10 @@ import ModelMissingDialog from "../components/settings/ModelMissingDialog.vue";
 const router = useRouter();
 const notify = useNotify();
 
-/** 二级导航：智能搜索属于智慧相册模块，与全局概览/内容分类/人物/时间线/回忆同级。
- *  顺序必须与 SmartAlbum 一致（全局概览在第一个），否则页间跳转时 tab 会跳位。 */
-const moduleTabs: HeaderTab[] = [
-  { label: "全局概览", to: "/smart" },
-  { label: "内容分类", to: "/smart?tab=category" },
-  { label: "人物", to: "/smart?tab=face" },
-  { label: "地点", to: "/smart?tab=location" },
-  { label: "回忆", to: "/memories" },
-  { label: "时间线", to: "/timeline" },
-  { label: "智能搜索", to: "/search" },
-];
+/** 智慧相册跨路由共用左侧分区：智能搜索与其它分区顺序一致。 */
+const sidebarGroups = smartSidebarGroups();
+const sidebarCollapsed = ref(loadRailLayout().smartNav);
+watch(sidebarCollapsed, (v) => saveRailLayout({ smartNav: v }));
 
 const keyword = ref("");
 const searching = ref(false);
@@ -473,7 +468,17 @@ function showTag(r: SmartHit): string {
 
 <template>
   <div class="ss-page" :style="{ color: 'var(--fg)' }">
-    <AppHeader title="智慧相册" icon="🔎" meta="智能搜索" :tabs="moduleTabs" />
+    <AppHeader title="智慧相册" icon="🔎" meta="智能搜索" />
+
+    <ModuleSidebarLayout
+      v-model:collapsed="sidebarCollapsed"
+      title="智慧相册"
+      description="从人物、地点、分类和时间理解照片"
+      icon="smart"
+      :groups="sidebarGroups"
+      default-tab="overview"
+    >
+      <div class="ss-main">
     <header class="ss-header">
       <h1 class="ss-title">🔎 智能搜索</h1>
       <p class="ss-subtitle">自然语言 + 多维筛选，跨相册检索照片（AI 扫描入库）</p>
@@ -711,6 +716,9 @@ function showTag(r: SmartHit): string {
       </div>
     </div>
 
+      </div>
+    </ModuleSidebarLayout>
+
     <!-- 大图预览（与人像/时间线同一组件；支持 ←/→ 翻页、Esc 关闭、打星、标签、去相册） -->
     <PhotoLightbox
       v-if="lightboxOpen"
@@ -797,9 +805,13 @@ function showTag(r: SmartHit): string {
 /* 页面壳（FEAT-106）：与顶栏、数据带同一套左右留白。
    旧版 max-width:1200 + padding:20 是居中缩窄的版式，与全宽玻璃顶栏对不齐。 */
 .ss-page {
-  padding: 0 var(--sp-8) 48px;
+  padding: 0;
   min-height: 100vh;
   box-sizing: border-box;
+}
+.ss-main {
+  min-width: 0;
+  padding: 14px 26px 48px;
 }
 /* 页内标题降一档（顶栏已给出组件名与分区） */
 .ss-header {
@@ -1111,8 +1123,8 @@ function showTag(r: SmartHit): string {
   opacity: 0.95;
 }
 @media (max-width: 640px) {
-  .ss-page {
-    padding: 12px;
+  .ss-main {
+    padding: 12px 16px 40px;
   }
   .ss-searchbar {
     flex-wrap: wrap;

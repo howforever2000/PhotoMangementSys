@@ -8,7 +8,9 @@ import EmptyState from "../components/EmptyState.vue";
 import StatBand, { type StatItem } from "../components/ui/StatBand.vue";
 import GroupStat from "../components/ui/GroupStat.vue";
 import AppHeader from "../components/ui/AppHeader.vue";
-import type { HeaderTab } from "../types/ui";
+import ModuleSidebarLayout from "../components/ui/ModuleSidebarLayout.vue";
+import { smartSidebarGroups } from "../utils/moduleNav";
+import { loadRailLayout, saveRailLayout } from "../utils/railLayout";
 import type { TimelineCard, TimelineIndex } from "../types/timeline";
 import {
   cardsOf,
@@ -66,17 +68,10 @@ const loading = ref(true);
 const error = ref("");
 const yearFilter = ref<string>("all");
 
-/** 二级导航：时间线属于智慧相册模块，与全局概览/内容分类/人物/回忆/搜索同级。
- *  顺序必须与 SmartAlbum 一致（全局概览在第一个），否则页间跳转时 tab 会跳位。 */
-const moduleTabs: HeaderTab[] = [
-  { label: "全局概览", to: "/smart" },
-  { label: "内容分类", to: "/smart?tab=category" },
-  { label: "人物", to: "/smart?tab=face" },
-  { label: "地点", to: "/smart?tab=location" },
-  { label: "回忆", to: "/memories" },
-  { label: "时间线", to: "/timeline" },
-  { label: "智能搜索", to: "/search" },
-];
+/** 智慧相册跨路由共用左侧分区：时间线与其它分区顺序一致，不随路由跳位。 */
+const sidebarGroups = smartSidebarGroups();
+const sidebarCollapsed = ref(loadRailLayout().smartNav);
+watch(sidebarCollapsed, (v) => saveRailLayout({ smartNav: v }));
 
 // ══════════════════════════════════════════════════════════════════════════
 // 骨架 → 年组 / 月组
@@ -701,9 +696,17 @@ function applyJumpQuery() {
       title="智慧相册"
       icon="📅"
       :meta="`${index?.total ?? 0} 张已入库照片`"
-      :tabs="moduleTabs"
     />
 
+    <ModuleSidebarLayout
+      v-model:collapsed="sidebarCollapsed"
+      title="智慧相册"
+      description="从人物、地点、分类和时间理解照片"
+      icon="smart"
+      :groups="sidebarGroups"
+      default-tab="overview"
+    >
+      <div class="tl-main">
     <header class="tl-header">
       <h1 class="tl-title">照片时间线</h1>
       <p class="tl-subtitle">
@@ -866,6 +869,9 @@ function applyJumpQuery() {
       </div>
     </div>
 
+      </div>
+    </ModuleSidebarLayout>
+
     <!-- 回到顶部 -->
     <transition name="tl-top">
       <button
@@ -893,9 +899,15 @@ function applyJumpQuery() {
 <style scoped>
 /* 页面壳（FEAT-106）：与顶栏、数据带用同一套左右留白。 */
 .tl-page {
-  padding: 0 var(--sp-8) 48px;
+  padding: 0;
   min-height: 100vh;
   box-sizing: border-box;
+}
+.tl-main {
+  min-width: 0;
+  padding: 0 26px 48px;
+  --gutter: 26px;
+  --sp-8: 26px;
 }
 
 /* FEAT-115：页头一行。标题 17px（不与顶栏的组件名抢主视觉），
@@ -1316,8 +1328,10 @@ function applyJumpQuery() {
 }
 
 @media (max-width: 640px) {
-  .tl-page {
-    padding: 0 var(--sp-5) 40px;
+  .tl-main {
+    padding: 0 16px 40px;
+    --gutter: 16px;
+    --sp-8: 16px;
   }
   .tl-title {
     font-size: 18px;
@@ -1329,7 +1343,9 @@ function applyJumpQuery() {
 <style>
 .tl-stats {
   margin: 0 0 16px;
-  margin-left: calc(var(--gutter) * -1);
-  margin-right: calc(var(--gutter) * -1);
+}
+.tl-main .tl-stats {
+  margin-left: 0;
+  margin-right: 0;
 }
 </style>

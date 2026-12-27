@@ -12,7 +12,7 @@
  *  - 年度回顾：每年一张 16:9 大图 + 年份 + 张数 + 主人物
  *  - Hero：紫蓝渐变 + 关键统计（总照片/总人物/总相册/本月）
  */
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { getThumbs } from "../utils/thumbQueue";
@@ -23,7 +23,9 @@ import type { PersonInfo } from "../types/photo";
 import PhotoLightbox from "../components/PhotoLightbox.vue";
 import EmptyState from "../components/EmptyState.vue";
 import AppHeader from "../components/ui/AppHeader.vue";
-import type { HeaderTab } from "../types/ui";
+import ModuleSidebarLayout from "../components/ui/ModuleSidebarLayout.vue";
+import { smartSidebarGroups } from "../utils/moduleNav";
+import { loadRailLayout, saveRailLayout } from "../utils/railLayout";
 import StatBand, { type StatItem } from "../components/ui/StatBand.vue";
 
 const router = useRouter();
@@ -147,18 +149,10 @@ const statItems = computed<StatItem[]>(() => [
   },
 ]);
 
-/** 组件内部分区：回忆是「智慧相册」下的分区，与全局概览/内容分类/人物/时间线/搜索同级。
- *  顺序必须与 SmartAlbum 一致（全局概览在第一个）——
- *  否则在页间跳转时同一排 tab 会“跳位”，用户得重新找。 */
-const moduleTabs: HeaderTab[] = [
-  { label: "全局概览", to: "/smart" },
-  { label: "内容分类", to: "/smart?tab=category" },
-  { label: "人物", to: "/smart?tab=face" },
-  { label: "地点", to: "/smart?tab=location" },
-  { label: "回忆", to: "/memories" },
-  { label: "时间线", to: "/timeline" },
-  { label: "智能搜索", to: "/search" },
-];
+/** 智慧相册跨路由共用左侧分区：顺序由 smartSidebarGroups() 统一，页间切换不跳位。 */
+const sidebarGroups = smartSidebarGroups();
+const sidebarCollapsed = ref(loadRailLayout().smartNav);
+watch(sidebarCollapsed, (v) => saveRailLayout({ smartNav: v }));
 
 /** 故事卡封面挑选：含人脸(>0) → 有地点 → 时间居中（取中位附近） */
 function pickHero(items: ContentSearchHit[]): ContentSearchHit | null {
@@ -319,8 +313,17 @@ function goAlbumFromLightbox(albumId: number) {
 
 <template>
   <div class="memories-page" :style="{ color: 'var(--fg)' }">
-    <AppHeader title="智慧相册" icon="🌟" meta="回忆" compact :tabs="moduleTabs" />
+    <AppHeader title="智慧相册" icon="🌟" meta="回忆" compact />
 
+    <ModuleSidebarLayout
+      v-model:collapsed="sidebarCollapsed"
+      title="智慧相册"
+      description="从人物、地点、分类和时间理解照片"
+      icon="smart"
+      :groups="sidebarGroups"
+      default-tab="overview"
+    >
+      <div class="mem-main">
     <!-- 数据带：取代原彩虹 Hero 的统计格（统计信息一条不少） -->
     <StatBand :items="statItems" class="mem-stats" />
 
@@ -471,6 +474,9 @@ function goAlbumFromLightbox(albumId: number) {
       </div>
     </section>
 
+      </div>
+    </ModuleSidebarLayout>
+
     <!-- 看图器：仅传原图路径（meta 可选；timeline 中使用轻量场景不需） -->
     <PhotoLightbox
       v-if="lightboxOpen"
@@ -489,8 +495,15 @@ function goAlbumFromLightbox(albumId: number) {
    现在壳只管底边距，左右留白由页头/数据带/内容各自用 --sp-8 统一。 */
 .memories-page {
   min-height: 100vh;
-  padding-bottom: 40px;
+  padding-bottom: 0;
   box-sizing: border-box;
+}
+.mem-main {
+  min-width: 0;
+  padding-top: 14px;
+  padding-bottom: 40px;
+  --sp-8: 26px;
+  --gutter: 26px;
 }
 .mem-back {
   margin-bottom: 14px;

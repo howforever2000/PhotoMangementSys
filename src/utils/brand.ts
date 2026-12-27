@@ -22,7 +22,7 @@ export const BRAND_EN = "LumaPerch";
 export const BRAND_FULL = `${BRAND_CN} ${BRAND_EN}`;
 
 /** 中文标语 */
-export const SLOGAN_CN = "影栖本机，静享私藏。";
+export const SLOGAN_CN = "当回忆有了影子";
 
 /** 英文标语（与中文同义，不是直译腔） */
-export const SLOGAN_EN = "Your memories perch locally.";
+export const SLOGAN_EN = "When memories cast a shadow.";

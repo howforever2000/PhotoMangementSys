@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive, ref, computed } from "vue";
+import { onBeforeUnmount, onMounted, reactive, ref, computed, watch } from "vue";
 import { useRouter } from "vue-router";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
@@ -8,9 +8,14 @@ import { useThemeStore } from "../stores/theme";
 import { useAlbumStore } from "../stores/album";
 import { useVaultStore } from "../stores/vault";
 import { useUpdateStore } from "../stores/update";
+import { useOverviewStore } from "../stores/overview";
 import ThemeDialog from "../components/ThemeDialog.vue";
 import SupportDialog from "../components/SupportDialog.vue";
 import BrandMark from "../components/ui/BrandMark.vue";
+import WorkspaceIcon from "../components/ui/WorkspaceIcon.vue";
+import { isVirtualAlbum } from "../types/album";
+import { getThumbs } from "../utils/thumbQueue";
+import { trace } from "../utils/trace";
 
 const router = useRouter();
 const auth = useAuthStore();
@@ -20,6 +25,7 @@ const albumStore = useAlbumStore();
 const vault = useVaultStore();
 /** FEAT-212：应用内更新状态（弹窗由 App.vue 渲染，这里只负责入口与状态） */
 const update = useUpdateStore();
+const overview = useOverviewStore();
 
 /**
  * 弹窗面板主题样式（--pm-* 变量包）：由 theme store 统一下发（FEAT-086 上收），
@@ -58,7 +64,7 @@ const modules = [
     title: "相册管理",
     desc: "创建相册、绑定本地文件夹、设置封面",
     action: "打开相册",
-    icon: "📁",
+    icon: "album",
     path: "/albums",
     ready: true,
   },
@@ -67,7 +73,7 @@ const modules = [
     title: "图片扫描",
     desc: "批量扫描入库（EXIF / 影调 / AI）· 重复清理 · 入库体检 · 按年地点整理",
     action: "开始扫描",
-    icon: "🔍",
+    icon: "scan",
     path: "/scan",
     ready: true,
   },
@@ -76,7 +82,7 @@ const modules = [
     title: "创意工坊",
     desc: "智能调色 · 胶片模拟 · 人像 · 画质增强 · 工作台",
     action: "打开工坊",
-    icon: "🎨",
+    icon: "workshop",
     path: "/workshop",
     ready: true,
   },
@@ -85,7 +91,7 @@ const modules = [
     title: "智慧相册",
     desc: "时间线、智能搜索、人物总览与回忆",
     action: "浏览相册",
-    icon: "🧠",
+    icon: "smart",
     path: "/smart",
     ready: true,
   },
@@ -96,6 +102,113 @@ function openModule(m: (typeof modules)[number]) {
     router.push(m.path);
   }
 }
+
+/* ---------------- v3 工作空间首页：真实图库概况与最近导入 ---------------- */
+const homeLoading = ref(!overview.snapshot);
+const homeError = ref("");
+const thumbMap = ref<Record<string, string>>({});
+const heroFullSrc = ref("");
+const heroImageFailed = ref(false);
+
+const normalAlbums = computed(() => albumStore.albums.filter((a) => !isVirtualAlbum(a)));
+const totalPhotos = computed(() =>
+  normalAlbums.value.reduce((sum, a) => sum + (a.photo_count || 0), 0),
+);
+const scannedCount = computed(
+  () =>
+    overview.snapshot?.stats.total_scanned ??
+    normalAlbums.value.reduce((sum, a) => sum + (a.scanned_photo_count || 0), 0),
+);
+const scanPercent = computed(() =>
+  totalPhotos.value
+    ? Math.min(100, Math.max(0, Math.round((scannedCount.value / totalPhotos.value) * 100)))
+    : 0,
+);
+const personCount = computed(() => overview.snapshot?.persons.length ?? 0);
+const recentItems = computed(() => (overview.snapshot?.stats.recent ?? []).slice(0, 5));
+const heroCard = computed(() => recentItems.value[0] ?? null);
+const heroImageSrc = computed(() => {
+  if (heroImageFailed.value) return "";
+  const first = heroCard.value;
+  return heroFullSrc.value || (first ? thumbMap.value[first.path] || "" : "");
+});
+
+const moduleCounts = computed<Record<string, string>>(() => ({
+  albums: `${normalAlbums.value.length} 个相册`,
+  scan: `${scannedCount.value} 张已入库`,
+  workshop: "4 组创作工具",
+  smart: personCount.value ? `${personCount.value} 位人物` : "人物与回忆",
+}));
+
+async function loadRecentThumbs() {
+  const groups = new Map<number, string[]>();
+  for (const item of recentItems.value) {
+    if (item.album_id == null || thumbMap.value[item.path]) continue;
+    const list = groups.get(item.album_id) ?? [];
+    list.push(item.path);
+    groups.set(item.album_id, list);
+  }
+  await Promise.all(
+    [...groups.entries()].map(async ([albumId, paths]) => {
+      try {
+        const pairs = await getThumbs(albumId, paths);
+        const next = { ...thumbMap.value };
+        for (const [path, thumb] of pairs) next[path] = convertFileSrc(thumb);
+        thumbMap.value = next;
+      } catch {
+        /* 单批缩略图失败只显示占位，不阻塞主页 */
+      }
+    }),
+  );
+}
+
+const loadHomeData = trace("Home.loadWorkspace", async () => {
+  if (!overview.snapshot) homeLoading.value = true;
+  homeError.value = "";
+  try {
+    if (!albumStore.albums.length) await albumStore.fetchAlbums().catch(() => []);
+    await overview.load();
+    await loadRecentThumbs();
+  } catch (e) {
+    if (!overview.snapshot) homeError.value = "图库概况暂时没有加载出来，请检查数据库后重试。";
+    console.error("[Home] 图库概况加载失败:", e);
+  } finally {
+    homeLoading.value = false;
+  }
+});
+
+watch(
+  () => recentItems.value.map((r) => r.path).join("|"),
+  () => void loadRecentThumbs(),
+);
+
+let heroRequestId = 0;
+watch(
+  () => heroCard.value?.path,
+  async (path) => {
+    const requestId = ++heroRequestId;
+    heroFullSrc.value = "";
+    heroImageFailed.value = false;
+    if (!path) return;
+    try {
+      // 复用工作台的限边预览缓存（最长边 1024），避免 Hero 每次解码 24MP 原图
+      const preview = await invoke<string>("workbench_thumb", { path, maxEdge: 1024 });
+      if (requestId === heroRequestId && preview) {
+        heroFullSrc.value = convertFileSrc(preview);
+      }
+    } catch {
+      /* 预览缓存不可用时退回 getThumbs 缩略图或主题底，不在主页强解码原图 */
+    }
+  },
+  { immediate: true },
+);
+
+watch(
+  () => overview.dirty,
+  (dirty) => {
+    if (dirty) void loadHomeData();
+  },
+);
 
 /* ---------------- 基本信息修改（需先验证当前密码） ---------------- */
 const profileOpen = ref(false);
@@ -319,6 +432,7 @@ onMounted(() => {
   /* FEAT-212：左下角版本号要立刻有值。App.vue 的 init 时序不保证在直接落地 /home
      时已经跑完，所以这里补一次快照同步（只读后端 package_info，不联网）。 */
   void update.refresh();
+  void loadHomeData();
 });
 onBeforeUnmount(() => {
   document.removeEventListener("keydown", onGlobalKey);
@@ -332,12 +446,13 @@ onBeforeUnmount(() => {
       '--card-shadow': 'var(--shadow-2)',
     }"
   >
-    <div class="home-content">
-      <header class="home-header">
-        <!-- 品牌标识（FEAT-189）：文案来自 utils/brand.ts，版式由 BrandMark 统一 -->
+    <header class="home-topbar">
+      <div class="home-topbar-inner">
+        <!-- 品牌块：Hero 已展示中文标语，这里避免同屏重复 -->
         <div class="header-text">
-          <BrandMark size="home" />
+          <BrandMark size="home" :slogan="false" />
         </div>
+        <div class="topbar-crumb">本地照片管理与创作空间</div>
         <div class="user-box glass-card" :style="cardStyle">
           <button
             class="user-chip"
@@ -431,21 +546,65 @@ onBeforeUnmount(() => {
           </div>
           <button class="logout-btn" type="button" @click="handleLogout">退出登录</button>
         </div>
-      </header>
+      </div>
+    </header>
 
-      <!--
-        设置菜单的「点外部关闭」遮罩（BUG-2026-0918-005）。
-        必须渲染在 user-box 之外：user-box 带 backdrop-filter（玻璃态），
-        会把 position:fixed 的包含块变成它自己 —— 遮罩就只盖住头像那一小块，
-        点页面其他地方关不掉菜单。
-        层级：module-card(0) < 遮罩(8) < home-header(20)：既挡住下面的卡片，
-        又不会盖住 header 里的菜单本身。
-        遮罩的显示条件用 settingsMaskOn 而不是 settingsOpen：菜单收起有淡出动画，
-        遮罩要撑到动画结束再撤，否则动画期间点击会穿透到下面的卡片。
-      -->
-      <div v-if="settingsMaskOn" class="settings-mask" @click="closeSettings"></div>
+    <!-- 设置菜单「点外部关闭」遮罩：放在 topbar 外，避免 backdrop-filter 改变 fixed 包含块 -->
+    <div v-if="settingsMaskOn" class="settings-mask" @click="closeSettings"></div>
 
-      <main class="module-grid">
+    <div class="home-content">
+      <section class="home-hero" aria-labelledby="home-hero-title">
+        <img
+          v-if="heroImageSrc"
+          class="hero-bg"
+          :src="heroImageSrc"
+          alt=""
+          decoding="async"
+          @error="heroImageFailed = true"
+        />
+        <div class="hero-scrim" aria-hidden="true"></div>
+        <div class="hero-copy">
+          <h1 id="home-hero-title">当回忆有了影子</h1>
+          <p>本地优先的照片管理、智能整理与创作空间。照片留在自己的设备上，在需要时被重新发现。</p>
+          <div class="hero-actions">
+            <button type="button" class="hero-btn primary" @click="openModule(modules[0])">
+              <span>打开相册管理</span>
+              <WorkspaceIcon name="arrow-right" :size="15" />
+            </button>
+            <button type="button" class="hero-btn ghost" @click="openModule(modules[3])">
+              探索智慧相册
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <div class="section-head">
+        <div>
+          <h2>工作空间</h2>
+          <p>选择一个大组件进入；侧边导航只呈现当前大组件内部的小组件。</p>
+        </div>
+        <div class="section-actions">
+          <span class="workspace-pill">4 个主模块</span>
+          <button
+            class="home-version"
+            type="button"
+            :class="{ 'has-update': update.hasUpdate }"
+            :title="update.hasUpdate ? `发现新版本 v${update.info?.latest}，点击查看` : '查看版本与检查更新'"
+            :aria-label="update.hasUpdate ? `当前版本 v${update.current || '未知'}，发现新版本 v${update.info?.latest}，点击查看` : `当前版本 v${update.current || '未知'}，点击检查更新`"
+            @click="openUpdate"
+          >
+            <span class="hv-num">v{{ update.current || "…" }}</span>
+            <span v-if="update.hasUpdate" class="hv-state hv-state-new">
+              <span class="hv-dot" aria-hidden="true"></span>有新版本 v{{ update.info?.latest }}
+            </span>
+            <span v-else-if="update.info" class="hv-state hv-state-ok">
+              <span class="hv-dot" aria-hidden="true"></span>已是最新
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <main class="module-grid" aria-label="主功能模块">
         <article
           v-for="m in modules"
           :key="m.id"
@@ -459,8 +618,11 @@ onBeforeUnmount(() => {
           @keydown.enter.prevent="openModule(m)"
           @keydown.space.prevent="openModule(m)"
         >
-          <div class="module-icon" aria-hidden="true">
-            <span class="module-emoji">{{ m.icon }}</span>
+          <div class="module-top">
+            <div class="module-icon" aria-hidden="true">
+              <WorkspaceIcon :name="m.icon" :size="21" />
+            </div>
+            <span class="module-count">{{ moduleCounts[m.id] }}</span>
           </div>
           <div class="module-body">
             <h2 class="module-title">
@@ -469,11 +631,91 @@ onBeforeUnmount(() => {
             </h2>
             <p class="module-desc">{{ m.desc }}</p>
           </div>
-          <div class="module-arrow" aria-hidden="true">
-            {{ m.ready ? `${m.action} →` : "🔒" }}
+          <div class="module-foot">
+            <span>{{ m.ready ? m.action : "暂未开放" }}</span>
+            <WorkspaceIcon v-if="m.ready" name="arrow-right" :size="14" />
           </div>
         </article>
       </main>
+
+      <div class="home-bottom">
+        <section v-glass class="home-surface recent-panel" aria-labelledby="recent-panel-title">
+          <div class="panel-title">
+            <div>
+              <h3 id="recent-panel-title">最近照片</h3>
+              <p>来自你的本地图库 · 最近导入</p>
+            </div>
+            <button type="button" class="panel-action" @click="router.push('/collection?type=recent')">
+              查看全部
+            </button>
+          </div>
+
+          <div v-if="homeLoading && !recentItems.length" class="recent-strip" aria-label="正在加载最近照片">
+            <div v-for="i in 5" :key="i" class="recent-skeleton"></div>
+          </div>
+          <div v-else-if="recentItems.length" class="recent-strip">
+            <button
+              v-for="item in recentItems"
+              :key="item.path"
+              type="button"
+              class="recent-photo"
+              :title="`${item.album_name || '最近导入'} · 查看最近导入`"
+              @click="router.push('/collection?type=recent')"
+            >
+              <img
+                v-if="thumbMap[item.path]"
+                :src="thumbMap[item.path]"
+                loading="lazy"
+                decoding="async"
+                alt=""
+              />
+              <span v-else class="recent-placeholder" aria-hidden="true">
+                <WorkspaceIcon name="image" :size="22" />
+              </span>
+              <span class="recent-caption">{{ item.album_name || item.shoot_time?.slice(0, 10) || "本地照片" }}</span>
+            </button>
+          </div>
+          <div v-else class="recent-empty">
+            <WorkspaceIcon name="image" :size="24" />
+            <div>
+              <strong>还没有最近导入的照片</strong>
+              <p>先在「相册管理」绑定本地文件夹，再回来浏览最近照片。</p>
+            </div>
+            <button type="button" class="panel-action" @click="router.push('/albums')">去相册管理</button>
+          </div>
+        </section>
+
+        <section v-glass class="home-surface stats-panel" aria-labelledby="stats-panel-title">
+          <div class="panel-title">
+            <h3 id="stats-panel-title">图库概况</h3>
+            <span class="stats-status">本地数据</span>
+          </div>
+          <div class="stats-inline">
+            <div>
+              <strong>{{ totalPhotos.toLocaleString() }}</strong>
+              <small>照片</small>
+            </div>
+            <div>
+              <strong>{{ normalAlbums.length.toLocaleString() }}</strong>
+              <small>相册</small>
+            </div>
+            <div>
+              <strong>{{ personCount.toLocaleString() }}</strong>
+              <small>人物</small>
+            </div>
+          </div>
+          <div class="stats-progress" role="progressbar" aria-label="照片入库比例" :aria-valuenow="scanPercent" aria-valuemin="0" aria-valuemax="100">
+            <i :style="{ width: `${scanPercent}%` }"></i>
+          </div>
+          <p v-if="homeError" class="stats-error">
+            {{ homeError }}
+            <button type="button" @click="loadHomeData">重新加载</button>
+          </p>
+          <p v-else class="stats-note">
+            {{ totalPhotos ? `已入库 ${scannedCount.toLocaleString()} / ${totalPhotos.toLocaleString()} 张（${scanPercent}%）` : "扫描入库后，这里会显示真实的入库进度" }}
+          </p>
+        </section>
+      </div>
     </div>
 
     <!-- 基本信息修改弹窗（需输入当前密码） -->
@@ -564,25 +806,6 @@ onBeforeUnmount(() => {
       <SupportDialog v-if="supportOpen" @close="supportOpen = false" />
     </teleport>
 
-    <!-- 版本与更新状态（FEAT-212）：主界面左下角常显，点一下就走现有的更新弹窗。
-         为什么不做成菜单项：版本号属于「随手能瞟一眼」的信息，藏进 ⚙ 菜单就没人看得到；
-         为什么用 fixed：主页内容长短不一，随页面滚动就会跑到视口外。 -->
-    <button
-      class="home-version"
-      type="button"
-      :class="{ 'has-update': update.hasUpdate }"
-      :title="update.hasUpdate ? `发现新版本 v${update.info?.latest}，点击查看` : '查看版本与检查更新'"
-      :aria-label="update.hasUpdate ? `当前版本 v${update.current || '未知'}，发现新版本 v${update.info?.latest}，点击查看` : `当前版本 v${update.current || '未知'}，点击检查更新`"
-      @click="openUpdate"
-    >
-      <span class="hv-num">v{{ update.current || "…" }}</span>
-      <span v-if="update.hasUpdate" class="hv-state hv-state-new">
-        <span class="hv-dot" aria-hidden="true"></span>有新版本 v{{ update.info?.latest }}
-      </span>
-      <span v-else-if="update.info" class="hv-state hv-state-ok">
-        <span class="hv-dot" aria-hidden="true"></span>已是最新
-      </span>
-    </button>
   </div>
 </template>
 
@@ -1141,6 +1364,587 @@ onBeforeUnmount(() => {
     flex-direction: column;
     align-items: flex-start;
     gap: 16px;
+  }
+}
+</style>
+
+<style scoped>
+/* ===== LumaPerch v3 工作空间视觉：结构对齐参考稿，色彩与材质接项目令牌 ===== */
+.home-page {
+  isolation: isolate;
+  min-height: 100vh;
+}
+.home-page::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(ellipse at 10% 0%, color-mix(in srgb, var(--color-primary) 13%, transparent), transparent 40%),
+    radial-gradient(ellipse at 92% 100%, color-mix(in srgb, var(--color-primary) 8%, transparent), transparent 36%);
+}
+
+.home-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  height: 68px;
+  padding: 0 34px;
+  border-bottom: 1px solid var(--rule);
+  background-color: color-mix(in srgb, var(--glass-bg, var(--color-surface)) 84%, transparent);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+}
+.home-topbar-inner {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  width: 100%;
+  max-width: 1420px;
+  margin: 0 auto;
+}
+.home-topbar .header-text {
+  flex: none;
+  color: var(--fg, var(--color-text));
+}
+.home-topbar .header-text :deep(.brand-cn) {
+  font-size: 22px;
+  letter-spacing: 0.01em;
+}
+.home-topbar .header-text :deep(.brand-en) {
+  font-size: 11px;
+  letter-spacing: 0.13em;
+  opacity: 0.62;
+}
+.topbar-crumb {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--fg-2, var(--color-text-2));
+}
+.home-topbar .user-box {
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+  gap: 6px;
+  min-height: 44px;
+  padding: 4px 6px 4px 8px;
+  border-radius: 999px;
+  container-type: normal;
+}
+.home-topbar .icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  font-size: 15px;
+}
+.home-topbar .user-chip {
+  min-height: 34px;
+  padding: 2px 7px 2px 3px;
+  border-radius: 999px;
+}
+.home-topbar .logout-btn {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 9px;
+  font-size: 12px;
+}
+
+.home-content {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  max-width: 1420px;
+  min-height: auto;
+  margin: 0 auto;
+  padding: 26px 34px 92px;
+}
+
+.home-hero {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  min-height: 286px;
+  padding: 34px 36px;
+  overflow: hidden;
+  border-radius: 26px;
+  color: #fff;
+  background-color: #27314b;
+  background-image: linear-gradient(125deg, #1e2942, #495d8f);
+  box-shadow: 0 20px 50px rgba(22, 31, 54, 0.14);
+}
+.hero-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 44%;
+}
+.hero-scrim {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(90deg, rgba(10, 16, 31, 0.86) 0%, rgba(10, 16, 31, 0.52) 44%, rgba(10, 16, 31, 0.1) 100%),
+    linear-gradient(0deg, rgba(8, 13, 25, 0.58), transparent 62%);
+}
+.hero-copy {
+  position: relative;
+  z-index: 1;
+  max-width: 590px;
+}
+.hero-copy h1 {
+  margin: 0 0 12px;
+  font-size: 38px;
+  line-height: 1.16;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: #fff;
+  text-wrap: balance;
+}
+.hero-copy p {
+  max-width: 520px;
+  margin: 0 0 22px;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: rgba(255, 255, 255, 0.86);
+}
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.hero-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 42px;
+  padding: 0 16px;
+  border-radius: 11px;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: transform var(--dur-2) var(--ease-out), background-color var(--dur-2) var(--ease-out);
+}
+.hero-btn.primary {
+  border: 1px solid transparent;
+  background-color: var(--color-primary);
+  color: var(--color-on-primary, #fff);
+  box-shadow: 0 8px 22px rgba(10, 16, 31, 0.22);
+}
+.hero-btn.ghost {
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  background-color: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+.hero-btn:hover {
+  transform: translateY(-1px);
+}
+.hero-btn:active {
+  transform: translateY(0);
+}
+.hero-btn:focus-visible,
+.panel-action:focus-visible,
+.recent-photo:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 3px;
+}
+
+.section-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 26px 0 13px;
+}
+.section-head h2 {
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.3;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: var(--fg, var(--color-text));
+}
+.section-head p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--fg-2, var(--color-text-2));
+}
+.section-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.workspace-pill,
+.stats-status {
+  flex: none;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  color: var(--color-link, var(--c-accent));
+  background-color: color-mix(in srgb, var(--color-primary) 11%, transparent);
+}
+.home-page .home-version {
+  position: static;
+  left: auto;
+  bottom: auto;
+  z-index: auto;
+  min-height: 26px;
+  padding: 3px 9px;
+  background-color: color-mix(in srgb, var(--color-primary) 10%, transparent);
+}
+.home-page .home-version:hover {
+  background-color: color-mix(in srgb, var(--color-primary) 16%, transparent);
+}
+
+.module-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: auto;
+  gap: 15px;
+  margin: 0;
+}
+.module-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 0;
+  min-height: 190px;
+  padding: 19px;
+  border-radius: 20px;
+  text-align: left;
+  transition:
+    transform var(--dur-2) var(--ease-out),
+    box-shadow var(--dur-2) var(--ease-out),
+    border-color var(--dur-2) var(--ease-out);
+}
+.module-ready:hover {
+  transform: translateY(-4px);
+}
+.module-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+}
+.module-card .module-icon {
+  display: grid;
+  place-items: center;
+  width: 43px;
+  height: 43px;
+  border: 0;
+  border-radius: 13px;
+  box-shadow: none;
+  color: var(--color-link, var(--c-accent));
+  background-color: color-mix(in srgb, var(--color-primary) 12%, transparent);
+}
+.module-count {
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  color: var(--fg-2, var(--color-text-2));
+  background-color: var(--hover);
+  white-space: nowrap;
+}
+.module-card .module-body {
+  flex: 1;
+  width: 100%;
+  margin-top: 15px;
+}
+.module-card .module-title {
+  margin: 0 0 5px;
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--color-text);
+}
+.module-card .module-desc {
+  min-height: 36px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--color-text-2);
+}
+.module-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  margin-top: auto;
+  padding-top: 14px;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--color-link, var(--c-accent));
+}
+
+.home-bottom {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.65fr);
+  gap: 16px;
+  margin-top: 16px;
+}
+.home-surface {
+  min-width: 0;
+  padding: 18px;
+  border-radius: 20px;
+}
+.panel-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 13px;
+}
+.panel-title h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--color-text);
+}
+.panel-title p {
+  margin: 3px 0 0;
+  font-size: 11px;
+  color: var(--color-text-2);
+}
+.panel-action {
+  flex: none;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--color-link, var(--c-accent));
+  background-color: color-mix(in srgb, var(--color-primary) 11%, transparent);
+  cursor: pointer;
+}
+.panel-action:hover {
+  background-color: color-mix(in srgb, var(--color-primary) 18%, transparent);
+}
+.recent-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 9px;
+}
+.recent-photo {
+  position: relative;
+  height: 102px;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 12px;
+  background-color: rgba(120, 128, 150, 0.15);
+  cursor: pointer;
+  box-shadow: var(--cover-inset);
+}
+.recent-photo img,
+.recent-placeholder {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform var(--dur-3) var(--ease-out);
+}
+.recent-photo:hover img {
+  transform: scale(1.04);
+}
+.recent-placeholder {
+  display: grid;
+  place-items: center;
+  color: var(--color-text-2);
+}
+.recent-photo::after {
+  content: "";
+  position: absolute;
+  inset: 45% 0 0;
+  background-image: linear-gradient(transparent, rgba(8, 12, 24, 0.68));
+  pointer-events: none;
+}
+.recent-caption {
+  position: absolute;
+  left: 8px;
+  right: 7px;
+  bottom: 7px;
+  z-index: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  text-align: left;
+  color: #fff;
+}
+.recent-skeleton {
+  height: 102px;
+  border-radius: 12px;
+  background-color: var(--hover);
+  animation: homePulse 1.3s ease-in-out infinite alternate;
+}
+@keyframes homePulse {
+  from { opacity: 0.5; }
+  to { opacity: 1; }
+}
+.recent-empty {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 102px;
+  padding: 12px 14px;
+  border: 1px dashed var(--rule);
+  border-radius: 13px;
+  color: var(--color-text-2);
+}
+.recent-empty > div {
+  flex: 1;
+  min-width: 0;
+}
+.recent-empty strong {
+  display: block;
+  font-size: 12.5px;
+  color: var(--color-text);
+}
+.recent-empty p {
+  margin: 4px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.stats-inline {
+  display: flex;
+  align-items: flex-start;
+  gap: 28px;
+  margin-top: 8px;
+}
+.stats-inline strong {
+  display: block;
+  font-size: 23px;
+  line-height: 1.2;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text);
+}
+.stats-inline small {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--color-text-2);
+}
+.stats-progress {
+  height: 7px;
+  margin-top: 18px;
+  overflow: hidden;
+  border-radius: 999px;
+  background-color: var(--hover);
+}
+.stats-progress i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background-color: var(--color-primary);
+  transform-origin: left center;
+}
+.stats-note,
+.stats-error {
+  margin: 10px 0 0;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--color-text-2);
+}
+.stats-error button {
+  margin-left: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-primary);
+  font-size: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+@media (max-width: 1180px) {
+  .module-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .home-bottom {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 820px) {
+  .home-topbar {
+    height: auto;
+    min-height: 68px;
+    padding: 10px 16px;
+  }
+  .topbar-crumb {
+    display: none;
+  }
+  .home-topbar .user-box {
+    margin-left: auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .home-content {
+    padding: 18px 16px 88px;
+  }
+  .home-hero {
+    min-height: 268px;
+    padding: 24px 22px;
+    border-radius: 22px;
+  }
+  .hero-copy h1 {
+    font-size: 31px;
+  }
+  .module-card .module-desc {
+    min-height: 0;
+  }
+}
+@media (max-width: 600px) {
+  .home-topbar .header-text :deep(.brand-en) {
+    display: none;
+  }
+  .home-topbar .user-name {
+    max-width: 86px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .module-grid {
+    grid-template-columns: 1fr;
+  }
+  .recent-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .recent-photo:nth-child(n + 4),
+  .recent-skeleton:nth-child(n + 4) {
+    display: none;
+  }
+  .recent-empty {
+    flex-wrap: wrap;
+  }
+  .stats-inline {
+    justify-content: space-between;
+    gap: 12px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .module-card,
+  .hero-btn,
+  .recent-photo img,
+  .stats-progress i {
+    transition: none;
+  }
+  .recent-skeleton {
+    animation: none;
   }
 }
 </style>
