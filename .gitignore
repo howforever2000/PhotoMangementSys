@@ -247,3 +247,8 @@ pip-unpack-*/
 /docs/光影重塑第一性原理打光引擎.md
 /docs/光影重塑自然感优化-实验与方案.md
 /docs/创意工坊-肤色保真与自然化-优化方案.md
+
+# 全景总览文档的中间产物（可由 _pano_capture.cjs 重新捕获）
+/_pano/data.json
+/_pano/verify-*.png*
+/_pano/cmd_notes.tsv

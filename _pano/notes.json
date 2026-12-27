@@ -1,0 +1,216 @@
+{
+  "account": {
+    "name": "test",
+    "email": "howforever@outlook.com",
+    "password": "044353",
+    "note": "多用户隔离：登录后 Rust 侧持有会话，相册、人物、扫描结果、AI 设置全部按 user_id 归属，不同账号互不可见。"
+  },
+  "pages": [
+    {
+      "key": "login",
+      "route": "/login",
+      "title": "登录页",
+      "subtitle": "多用户会话的入口 · 固定星空启动壁纸",
+      "desc": "账户名/邮箱任一 + 密码登录。登录成功后 Rust 侧建立会话，此后所有 invoke 命令都以当前用户身份执行（数据隔离的根）。应用启动时由路由守卫调 get_current_user 恢复会话。",
+      "backend": [
+        ["login", "账户名或邮箱任一匹配 + 密码校验（argon2 哈希），成功建立会话并返回 User（不含密码哈希）"],
+        ["get_current_user", "应用启动/路由守卫恢复会话；未登录返回 null 并跳转本页"],
+        ["logout", "清除 Rust 侧会话，auth.user 置空"]
+      ]
+    },
+    {
+      "key": "register",
+      "route": "/register",
+      "title": "注册页",
+      "subtitle": "创建新账号并自动登录",
+      "desc": "账户名、邮箱、密码、确认密码四项；前端先做与后端一致的规则校验，后端仍会二次校验（唯一性、格式）。注册成功自动登录，直接进入主页。",
+      "backend": [
+        ["register", "校验用户名/邮箱唯一性与密码规则后建号（RegisterInput：username/email/password/confirm_password），成功即建立会话"],
+        ["get_current_user / logout", "与会话同源：注册后即恢复/可登出"]
+      ]
+    },
+    {
+      "key": "forgot-password",
+      "route": "/forgot-password",
+      "title": "忘记密码",
+      "subtitle": "账户名 + 邮箱双匹配后重设密码",
+      "desc": "不走邮箱验证码：账户名与注册邮箱双匹配成功后，直接用新密码覆盖。与后端 auth.rs 规则一致，后端二次校验。",
+      "backend": [
+        ["reset_password", "ResetPasswordInput（username/email/new_password/confirm_password），双匹配失败不重设"]
+      ]
+    },
+    {
+      "key": "home",
+      "route": "/home",
+      "title": "主页",
+      "subtitle": "功能板块导航 + 全局概览读数 + 设置/关于",
+      "desc": "应用的第一屏：各功能板块入口（相册库 / 扫描 / 智慧相册 / 时间线 / 回忆 / 智能搜索 / 创意工坊）、全局读数（照片/人物/相册统计）、隐藏相册解锁、应用内更新与设置菜单。",
+      "backend": [
+        ["overview_stats", "FEAT-123 全局概览快照：后端一次聚合（带签名缓存落 overview_cache 表），照片库没变时一句聚合都不跑，2~4 KB 返回"],
+        ["check_update", "检查应用更新；6 小时内查过直接返回内存结果（不联网），避免每开一页打一次 API"],
+        ["start_update_download / install_update / cancel_update_download", "更新下载与安装（含进度状态 update_state）"],
+        ["open_dev_data_window / open_dev_log_window / open_dev_resource_window", "开发三窗口：数据库查看（只读 SQL）、日志窗口、资源监视（resource_usage_snapshot 每 ~2s 轮询）"]
+      ]
+    },
+    {
+      "key": "albums",
+      "route": "/albums",
+      "title": "相册库",
+      "subtitle": "相册墙 + 左栏分组（年份/地点/分类/手动排序）+ 批量管理",
+      "desc": "相册就是本地文件夹，照片留在原地。封面自动取相册里最新一张。左栏随排序方式切换「年份 / 地点 / 分类 / 手动排序」，配合入库状态与搜索收窄范围；勾选后可合并、移动分组、批量入库。",
+      "backend": [
+        ["get_albums", "相册列表按 updated_at 降序；无封面自动补第一张图缩略图；async + spawn_blocking（每相册 walkdir 变更探测 + 可能的全量重扫）"],
+        ["create_album / import_albums", "新建相册 / 从系统文件夹批量导入（导入时可指定绑定人物 FEAT-118）"],
+        ["auto_detect_all_album_locations", "批量地点识别：对所有相册做 GPS→地名推断"],
+        ["get_manual_tree", "手动排序的分组树（create_folder / move_album / reorder_album / update_folder / delete_folder 维护）"],
+        ["batch_move_album_to_folder / batch_set_album_location / batch_set_album_tag", "批量：移动分组 / 设置地点 / 设置标签"],
+        ["merge_albums / delete_albums / rename_album / update_album", "合并、删除、重命名、更新相册元信息（多用户隔离：只能操作归属当前用户的相册）"],
+        ["prewarm_thumbs", "相册墙封面缩略图预热"]
+      ]
+    },
+    {
+      "key": "album-detail",
+      "route": "/album/:id",
+      "title": "相册详情",
+      "subtitle": "左栏三项：照片搜索 / 组合扫描 / 照片浏览",
+      "desc": "同一张照片列表的三个常驻工具收进左栏切换：照片浏览（网格 + 灯箱 + 批量操作）、组合扫描（EXIF/影调/AI 入库）、照片搜索（多维筛选）。顶部读数条展示相册规模与健康度。",
+      "backend": [
+        ["get_album", "单个相册详情；async + spawn_blocking，可能触发全量重扫 + 缩略图生成"],
+        ["list_album_photos", "普通相册轻量 walkdir 收集图片路径（排除记录删除与归档/隐藏标记）；虚拟相册直接查 photo_marks 表不做目录遍历"],
+        ["scan_album_combined", "组合扫描统一入库：scan_types ∈ {basic, tone, ai} 任选组合，落 photo_content_scan 表，返回统一行 UnifiedScanRow；支持 client_tag 留痕定位调用方"],
+        ["search_photo_content_with_filters", "相册内照片搜索（内容/时间/影调等结构化筛选组合）"],
+        ["get_album_person_cmd / bind_album_person_by_name_cmd", "FEAT-118 相册绑定人物：查询 / 按名字绑定换绑解绑（同名复用占位人物，person_ids 一次回填）"],
+        ["list_persons_in_album", "相册内出现过的人物（按当前相册计数，不混入其他相册/账号）"],
+        ["get_photo_thumbs", "批量生成/复用 256px 缩略图：表命中 0 IO 复用，未命中 spawn_blocking 现场生成，三步短锁避免 Mutex 跨线程"],
+        ["album_health_report", "入库体检：只读聚合 + 有界抽样，逐册事实，不触发重扫不改库"],
+        ["delete_photos_to_trash / export_photos / set_photo_rating / set_photo_marks", "回收站删除（IFileOperation）、导出、评分、归档/隐藏标记"]
+      ]
+    },
+    {
+      "key": "scan",
+      "route": "/scan",
+      "title": "扫描中心",
+      "subtitle": "单面板 Hub：全局照片扫描入库（默认）+ 性能/模型分区",
+      "desc": "整页只有一块组件面板：全局照片扫描入库为默认 tab，另有扫描性能设置、VCR 人脸模型、分类索引等分区。URL ?tab= 深链保持分区不丢。",
+      "backend": [
+        ["scan_album_combined", "全局组合扫描（EXIF+影调+AI 可选组合）并统一入库；cancel_scan 可取消；scan_library_totals 提供总量读数"],
+        ["list_vcr_models / set_vcr_model / get_face_tier_info / set_face_tier", "VCR 人脸识别通道：模型列表与档位切换（换档后需重建人物库）"],
+        ["get_vcr_accel / set_vcr_accel / set_vcr_dml_device / set_vcr_threads", "推理加速设置（DirectML 设备、线程数）；benchmark_vcr 测速"],
+        ["list_model_downloads / start_model_download / cancel_model_download", "模型下载管理（分段下载 model_dl_seg）；get_model_sources / probe_model_sources / set_model_sources 管理镜像源"],
+        ["get_scan_perf / set_scan_perf / calibrate_scan_threads / calibrate_scan_batch", "扫描性能档与线程/批大小自校准"],
+        ["list_categories / rebuild_categories / category_index_stats", "AI 分类索引：重建、统计与预览（preview_category / list_category_photos）"]
+      ]
+    },
+    {
+      "key": "scan-test",
+      "route": "/scan/test",
+      "title": "相册扫描分组工具",
+      "subtitle": "不落库的试扫：按时间/地点验证分组，再真实移动",
+      "desc": "四步流程：选文件夹扫描（每张图提取时间三级兜底 + GPS）→ GPS 聚类解析地名（本地省市点面判断，离线秒回，未命中才联网）→ 按时间（年→月）/按地点视图核对 → 「按年·地点组织移动」创建 {目录}/{年份}/{地点}/ 并移动照片（破坏性，需确认）。",
+      "backend": [
+        ["scan_test_photos", "试扫：提取 EXIF 时间与 GPS，不写库；任务状态由后端 ScanJobState（进程级）持有，退出页面任务不中断"],
+        ["get_scan_job / get_scan_job_photos", "轮询任务进度与分组结果照片"],
+        ["cancel_scan_job / clear_scan_job", "取消 / 清理任务"]
+      ]
+    },
+    {
+      "key": "smart",
+      "route": "/smart",
+      "title": "智慧相册",
+      "subtitle": "人脸/人物识别总览 + 人物画廊 + 分类/地点/回收站分区",
+      "desc": "模块页头（你在哪）+ 数据带（有多少）+ 二级 tab（人物/概览/分类/地点/回收站）。核心是人物画廊：本账号人物注册表，头像、封面、合并、重命名、重建注册表都在这里。",
+      "backend": [
+        ["list_persons", "人物注册表：本账号已标号人物（已命名/照片数降序），直读 persons.db；FEAT-118 把相册-人物绑定行合并进列表（规则高于识别）"],
+        ["get_person_avatar / get_person_avatars_bulk / get_person_covers_bulk", "人物头像与封面（批量接口避免 O(n²) 顺序 IPC）"],
+        ["list_person_photos", "人物照片列表（点开人物后的照片网格）"],
+        ["merge_persons / move_person_faces / rebuild_person_registry", "合并人物 / 移动人脸归属 / 重建人物注册表（换人脸模型档位后使用）"],
+        ["rename_person / delete_person / set_person_avatar_from_photo / restore_person_avatar", "命名与管理操作"],
+        ["list_categories / list_photo_locations", "AI 分类与地点分组数据源（CategoryGallery / LocationGallery 渲染）"],
+        ["dedupe_scan / dedupe_cancel / prune_duplicate_scan_rows", "重复照片扫描（感知哈希）与清理"],
+        ["junk_run / junk_run_cancel / junk_missing_metrics_count", "废片检测（模糊/过曝等指标缺失统计）"],
+        ["list_recently_deleted / restore_photo_records / delete_photo_records / clear_recently_deleted / purge_photo_data", "回收站：列表、恢复、彻底删除、清空"]
+      ]
+    },
+    {
+      "key": "timeline",
+      "route": "/timeline",
+      "title": "时间线",
+      "subtitle": "跨相册按拍摄时间组织 + 月份骨架滚动",
+      "desc": "左栏是按月骨架（每月计数 + 占位高度），右侧年组照片墙。骨架数据极小，滚动不卡；月内照片懒加载缩略图。",
+      "backend": [
+        ["timeline_index", "FEAT-122 时间线骨架：按月计数 + 统计读数。实测 24,980 张的库 < 20ms / 约 3KB（对比 list_timeline 的 15MB），前端据此画左栏与占位高度"],
+        ["timeline_month", "取某月照片列表（滚动到该月才拉取）"],
+        ["get_photo_thumbs", "照片墙缩略图批量懒加载"]
+      ]
+    },
+    {
+      "key": "memories",
+      "route": "/memories",
+      "title": "回忆",
+      "subtitle": "故事海报 + 月度/年度回顾 + 近期人物",
+      "desc": "网盘智能相册风格：渐变 Hero（关键统计）+ 按月故事海报卡（3:4 大图、月份/张数/主地点）+ 本月精选 + 年度回顾横滚（16:9 大卡）+ 近期人物。",
+      "backend": [
+        ["list_timeline", "数据源：当前用户全部已扫描照片按拍摄时间升序（跨相册聚合）"],
+        ["list_persons", "人物注册表，取出现次数 Top N 作「近期人物」"],
+        ["get_person_avatars_bulk", "近期人物头像批量获取"]
+      ]
+    },
+    {
+      "key": "collection",
+      "route": "/collection?type=recent | day | month | year",
+      "title": "照片集合",
+      "subtitle": "通用照片集合全页（按天/月/年/最近导入）",
+      "desc": "概览「那年今日」按天直达、回忆页月度/年度故事卡直达、最近导入按入库序倒序。共享 PhotoCollectionPage 分页热加载（FEAT-200 同款），返回逻辑只有一种（history back）。",
+      "backend": [
+        ["timeline_recent", "最近导入：按入库序倒序"],
+        ["timeline_day / timeline_month / timeline_year", "按拍摄日（date=YYYY-MM-DD）/ 月（year+month）/ 年（year）分组查询"],
+        ["get_photo_thumbs", "缩略图懒加载（数据源已入库且扫描预热过，未命中现场生成属自愈行为）"]
+      ]
+    },
+    {
+      "key": "search",
+      "route": "/search",
+      "title": "智能搜索",
+      "subtitle": "半自然语言 + 多维筛选 + 以图搜图",
+      "desc": "关键词宽匹配（内容/地点/标签/相册名/文件名）→ 组合结构化筛选（时间区间/地点/类别/标签/人物编号/影调）。「智能解析」把自然语言拆成结构化筛选自动填充；FEAT-067 双语义通道接入 RRF 融合。",
+      "backend": [
+        ["smart_search", "主搜索：关键词宽匹配 + 结构化筛选组合；语义两路（描述向量 + 图像向量）与关键词 RRF 融合排序"],
+        ["smart_search_by_image", "以图搜图：一张本地图片 → 图像塔编码 → 与已索引向量比余弦，结果 SmartHit 与 smart_search 同构"],
+        ["semantic_status / warmup_semantic_service", "语义服务状态查询与预热（向量索引就绪度）"],
+        ["list_persons", "人物编号精确过滤（人物走 faces.person_id 精确匹配，不进向量）"],
+        ["get_photo_thumbs", "结果网格缩略图（按 album_id 分组批量生成）"]
+      ]
+    },
+    {
+      "key": "workshop",
+      "route": "/workshop",
+      "title": "创意工坊",
+      "subtitle": "LR 导出 JPEG 之后的快速出图站：从导入到出图 ≤3 次点击",
+      "desc": "三层 IA（按「要不要自己选步骤」分）：① 一键出片（默认落地页：选图→选配方→出片）；② 工作台模式（进独立页）；③ 单算子（调色/胶片/人像/画质增强/主题手账/3D 打光/背景虚化等）。硬约束：不出现调参面板。",
+      "backend": [
+        ["ai_preview", "单张同步预览：转调 Python /preview，一次请求拿回本机算子效果图（data URL）。只跑本机链路，云端步被摘除，永不产生计费调用"],
+        ["ai_run_job / ai_job_status / ai_cancel_job", "提交配方作业（返回 jobId，前端 ~700ms 轮询进度）；可取消"],
+        ["ai_depth_map", "3D 打光台的 2.5D 深度网格：转调 Python /depth-map，粗 near 网格，不落盘不建作业"],
+        ["local_models_status", "本地增强资源状态（模型就绪 + 下载地址 + 内置 LUT 清单），转调 Python /local/models"],
+        ["read_photo_exif_one", "读取单张照片 EXIF（显示拍摄参数）"],
+        ["open_folder", "输出目录 / 模型目录在资源管理器中打开"],
+        ["workshopUi tray", "工坊素材盘：从工作台/相册右键「载入工坊素材」汇集到此"]
+      ]
+    },
+    {
+      "key": "workbench",
+      "route": "/workshop/workbench",
+      "title": "工作台",
+      "subtitle": "批量修图空间：三条出片路线 + 群图逐图状态",
+      "desc": "三栏布局：左栏工作集与三路导入（文件多选 / 导入文件夹 / 载入工坊素材）与输出目录；中栏前后对比（clip-path 分屏滑杆）+ 群图网格（勾选/状态徽标/进度条）；右栏意图输入与路线选择。三条出片路线：① 配方（与一键出片共用）；② 模型理解（语言模型规划 + 文生图执行，按调用计费）；③ 单算子微调。",
+      "backend": [
+        ["scan_album_photos", "导入文件夹：列目录内图片建工作集"],
+        ["workbench_thumb", "工作台缩略图：任意格式返回 ≤384px 缓存 JPEG（胶片条/网格不再整屏 24MP 解码，解码量降两个数量级；按路径+大小+mtime+长边缓存）"],
+        ["ai_preview", "单张同步预览（本机算子链路，不计费）"],
+        ["ai_run_job / ai_job_status / ai_cancel_job", "批量出片作业（配方/模型理解两路线都走作业队列，轮询进度）"],
+        ["ai_get_settings / ai_set_settings / ai_test_provider", "AI 供应商与模型绑定配置（apiKey 掩码返回；连通性测试按「供应商+模型」口径）"],
+        ["pickDir / open_folder", "输出目录选择与打开"]
+      ]
+    }
+  ]
+}

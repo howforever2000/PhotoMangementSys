@@ -3,6 +3,24 @@
   "description": "重点功能记录档案：记录功能的目的、实现方式和技术亮点，供项目发展与参考",
   "features": [
     {
+      "id": "FEAT-301",
+      "name": "全部页面总览单文件 HTML：CDP 捕获运行中 WebView2 的真实渲染 DOM+CSS 静态化成可双击打开的总览文档（15 路由 + 每页后端 invoke 命令说明 + 演示账号 test）",
+      "module": "_pano_capture.cjs、_pano_capture2.cjs、_pano_build.cjs、_pano_verify.cjs、_pano_verify2.cjs、_pano/notes.json → PhotoMangementSys-全部页面总览.html",
+      "status": "done",
+      "purpose": "用户要求「把所有界面融合到一个 html，打开可以看到所有页面，添加所有页面后端功能的说明，使用账号 test/044353」。明确不要截图贴图，要页面代码本身。目标：一个独立 HTML，不启动应用即可查看全部界面的真实形态（含登录态、真实数据），并逐页说明后端功能。",
+      "implementation": {
+        "捕获（_pano_capture.cjs / _pano_capture2.cjs）": "Playwright connectOverCDP 连 src-tauri debug exe 的 WebView2 调试口（--remote-debugging-port=9222）；先 logout 抓 /login（表单预填 test/044353）/register/forgot-password，再 invoke login 后逐路由整页 goto，滚动促发懒加载后 evaluate 捕获：#app outerHTML、html/body class、img.src 与内联背景图 fetch→base64（每页≤48 张、单图≤3MB）、canvas→img；最后统一收集 document.styleSheets 全量 cssText（含全部已访问路由的样式）。补抓：albums 页点「全部」清除残留「未入库」筛选；collection 页必须带 ?type=recent 参数。",
+        "组装（_pano_build.cjs）": "CSS 处理：dvh/dvw/svh/svw/lvh/lvw→vh/vw→calc(N*8px)/(N*12.8px)（对应 1280×800 窗口框的 1vh=8px/1vw=12.8px）；CSS 内 url() 资源（壁纸/字体）fetch 内嵌 base64、删 @import；每页 HTML 把 img src 与背景 URL 按 imgMap/bgMap 替换 base64（含 &amp; 转义变体）；每页包在 .pf 窗口框（带原 bodyClass，主题变量沿容器继承）+ 页头（编号/标题/路由徽章）+ 说明卡（页面定位 + 后端命令表，文案取自 Rust 命令注释与 Vue 头注释，整理于 _pano/notes.json）；顶部 sticky 目录导航 + 演示账号卡（test/044353）。",
+        "保真关键": "页面 DOM 是运行中真实渲染产物（真实数据：13 相册、22 人物、163 张已入库、test 用户头像），CSS 是 styleSheets 真实规则，主题 class（theme-on-image theme-dark mat-frost）挂在 frame 容器上完整继承变量链。"
+      },
+      "verification": [
+        "file:// 协议双击场景打开：15 个 section/frame/导航全部渲染，227 张图 0 损坏（loading=lazy 的视口外图不加载属正常），文档高 18197px，无 404 资源",
+        "每个 frame 主题变量有值（--fg/--brand），可见元素数 28~269/页（表单页少、照片墙页多，符合预期）",
+        "每页 frame scrollWidth=clientWidth=1278，无横向溢出",
+        "产物 9.57MB 单文件，顶部锚点导航可跳任意页"
+      ]
+    },
+    {
       "id": "FEAT-297",
       "name": "创意工坊「光影重塑」第一性原理打光引擎（photo-flash 式纯加法补光）：几何/光度法线 + 投影/AO + 高光 + 色温只染新增光 + 人脸解析曲面，无关键点加法椭圆回落，3D 打光台加法着色，WGSL 全分辨率合成（GPU/CPU 双路）",
       "module": "python/ai_studio/{relight_engine.py, gpu/relight_engine.py, depth.py, op_catalog.json}、python/tests/{test_relight_engine.py, test_relight_natural.py}、src/utils/{relightStage.ts, relightStage.test.ts, workbenchPlan.ts}、src/components/workshop/ai/{RelightStage.vue, WorkbenchSteps.vue}、docs/光影重塑第一性原理打光引擎.md",
