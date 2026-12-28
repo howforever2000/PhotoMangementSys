@@ -41,18 +41,16 @@ export const RAIL_WIDTHS = {
   workbenchStub: 34,
 } as const;
 
-/** 创意工坊落地页左侧导航的宽度 */
-export const WORKSHOP_NAV_WIDTHS = {
-  /** 展开：图标 + 文字（对齐模块工作空间的左栏尺度） */
-  expanded: 216,
-  /** 收起：只剩图标轨（图标仍可点，不必先展开才能换工具） */
-  collapsed: 56,
-} as const;
-
-/** 大组件内部分区侧栏（智慧相册 / 图片扫描 / 相册库）的展开与收起宽度 */
+/** 四个大组件主侧边栏统一栏宽：展开 232 / 收起 68 */
 export const MODULE_SIDEBAR_WIDTHS = {
   expanded: 232,
   collapsed: 68,
+} as const;
+
+/** 创意工坊落地页左侧导航与全站模块侧栏同宽 */
+export const WORKSHOP_NAV_WIDTHS = {
+  expanded: MODULE_SIDEBAR_WIDTHS.expanded,
+  collapsed: MODULE_SIDEBAR_WIDTHS.collapsed,
 } as const;
 
 /**

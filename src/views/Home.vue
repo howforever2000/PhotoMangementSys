@@ -9,7 +9,7 @@ import { useAlbumStore } from "../stores/album";
 import { useVaultStore } from "../stores/vault";
 import { useUpdateStore } from "../stores/update";
 import { useOverviewStore } from "../stores/overview";
-import ThemeDialog from "../components/ThemeDialog.vue";
+import { useUiStore } from "../stores/ui";
 import SupportDialog from "../components/SupportDialog.vue";
 import BrandMark from "../components/ui/BrandMark.vue";
 import WorkspaceIcon from "../components/ui/WorkspaceIcon.vue";
@@ -26,6 +26,8 @@ const vault = useVaultStore();
 /** FEAT-212：应用内更新状态（弹窗由 App.vue 渲染，这里只负责入口与状态） */
 const update = useUpdateStore();
 const overview = useOverviewStore();
+/** 全局界面开关（主题弹窗 / 命令面板由 App.vue 渲染） */
+const ui = useUiStore();
 
 /**
  * 弹窗面板主题样式（--pm-* 变量包）：由 theme store 统一下发（FEAT-086 上收），
@@ -322,11 +324,10 @@ async function submitProfile() {
   }
 }
 
-/* ---------------- 主题/皮肤设置（FEAT-086：弹窗抽为独立组件 ThemeDialog） ---------------- */
-const themeOpen = ref(false);
-
+/* ---------------- 主题/皮肤设置 ----------------
+   2026-12：弹窗改由 App.vue 全局渲染（任何页面都能开）。主页按钮只负责打开。 */
 function openTheme() {
-  themeOpen.value = true;
+  ui.openTheme();
 }
 
 /* ---------------- 设置菜单（⚙） ---------------- */
@@ -467,8 +468,21 @@ onBeforeUnmount(() => {
               class="avatar avatar-img"
               alt=""
             />
-            <span v-else class="avatar" aria-hidden="true">👤</span>
+            <span v-else class="avatar" aria-hidden="true">
+              <WorkspaceIcon name="user" :size="16" />
+            </span>
             <span class="user-name">{{ username() }}</span>
+          </button>
+          <!-- 2026-12：⌘K 入口（以前只在顶栏写着快捷键，没有真的面板） -->
+          <button
+            class="icon-btn cmd-btn"
+            type="button"
+            aria-label="打开命令面板（Ctrl+K）"
+            title="命令面板（Ctrl+K）"
+            @click="ui.openPalette()"
+          >
+            <WorkspaceIcon name="search" :size="16" />
+            <span class="cmd-kbd">⌘K</span>
           </button>
           <button
             class="icon-btn"
@@ -477,7 +491,7 @@ onBeforeUnmount(() => {
             title="主题 / 皮肤设置"
             @click="openTheme"
           >
-            🎨
+            <WorkspaceIcon name="palette" :size="17" />
           </button>
           <div class="settings-wrap">
             <button
@@ -489,26 +503,26 @@ onBeforeUnmount(() => {
               title="设置"
               @click="toggleSettings"
             >
-              ⚙️
+              <WorkspaceIcon name="settings" :size="17" />
             </button>
               <Transition name="menu-pop" @after-leave="onMenuAfterLeave">
                 <div v-if="settingsOpen" class="settings-menu" :style="pmStyle" role="menu">
                   <button class="settings-item" type="button" role="menuitem" @click="openDevLog">
-                    <span class="settings-item-icon">🧪</span>
+                    <span class="settings-item-icon"><WorkspaceIcon name="flask" :size="16" /></span>
                     <span class="settings-item-text">
                       <b>开发者视角</b>
                       <i>打开实时日志副窗口</i>
                     </span>
                   </button>
                   <button class="settings-item" type="button" role="menuitem" @click="openDevData">
-                    <span class="settings-item-icon">🗂️</span>
+                    <span class="settings-item-icon"><WorkspaceIcon name="database" :size="16" /></span>
                     <span class="settings-item-text">
                       <b>数据与路径</b>
                       <i>DB / 缓存 / 模型位置 · 只读预览</i>
                     </span>
                   </button>
                   <button class="settings-item" type="button" role="menuitem" @click="openDevResources">
-                    <span class="settings-item-icon">📊</span>
+                    <span class="settings-item-icon"><WorkspaceIcon name="chart" :size="16" /></span>
                     <span class="settings-item-text">
                       <b>资源使用情况</b>
                       <i>进程 PID / CPU / 内存 / GPU 配置态</i>
@@ -527,7 +541,7 @@ onBeforeUnmount(() => {
                   <span class="settings-sep" role="separator" aria-hidden="true"></span>
 
                   <button class="settings-item" type="button" role="menuitem" @click="openUpdate">
-                    <span class="settings-item-icon">🔄</span>
+                    <span class="settings-item-icon"><WorkspaceIcon name="refresh" :size="16" /></span>
                     <span class="settings-item-text">
                       <b>检查更新<span v-if="update.hasUpdate" class="update-dot" aria-hidden="true"></span></b>
                       <i>{{ update.hasUpdate ? `发现新版本 v${update.info?.latest}` : `当前版本 v${update.current || "…"}` }}</i>
@@ -535,7 +549,7 @@ onBeforeUnmount(() => {
                   </button>
 
                   <button class="settings-item" type="button" role="menuitem" @click="openSupport">
-                    <span class="settings-item-icon">💗</span>
+                    <span class="settings-item-icon"><WorkspaceIcon name="heart" :size="16" /></span>
                     <span class="settings-item-text">
                       <b>支持栖影</b>
                       <i>微信公众号 · 自愿赞助，不解锁任何功能</i>
@@ -801,8 +815,7 @@ onBeforeUnmount(() => {
         </div>
       </transition>
 
-      <!-- 主题 / 皮肤设置弹窗（FEAT-086：抽为独立组件，双页签） -->
-      <ThemeDialog v-if="themeOpen" @close="themeOpen = false" />
+      <!-- 主题 / 皮肤设置弹窗：2026-12 起由 App.vue 全局渲染（见 ui store），主页不再重复挂 -->
       <SupportDialog v-if="supportOpen" @close="supportOpen = false" />
     </teleport>
 
@@ -921,9 +934,40 @@ onBeforeUnmount(() => {
 }
 
 .avatar {
-  font-size: 16px;
-  /* 黑色回退字形（无 emoji 字体时）在深色玻璃上不可读 */
+  /* 2026-12：emoji 兜底换成线性图标；与 26px 的头像图占同一格，避免 chip 高度跳动 */
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--color-text) 10%, transparent);
   color: var(--color-text);
+}
+
+/* ⌘K 命令面板入口：图标 + 键帽，窄窗只留图标 */
+.home-topbar .cmd-btn {
+  width: auto;
+  padding: 0 9px;
+  gap: 6px;
+}
+.cmd-kbd {
+  padding: 2px 5px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--color-text) 18%, transparent);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.2;
+  color: var(--color-text-2, var(--color-text));
+}
+@media (max-width: 760px) {
+  .home-topbar .cmd-btn {
+    width: 34px;
+    padding: 0;
+  }
+  .cmd-kbd {
+    display: none;
+  }
 }
 
 /* FEAT-045：用户头像（user-chip 圆形小图 + 弹窗预览） */
@@ -1069,11 +1113,15 @@ onBeforeUnmount(() => {
 }
 
 .settings-item-icon {
-  font-size: 17px;
-  /* emoji 图标自带基线偏移，与两行文字并排时视觉偏下；压一点并允许收缩，
-     避免在窄菜单里把文字挤走。 */
+  /* 2026-12：emoji 换成线性图标后不再有基线偏移，改为居中对齐 + 统一尺寸 */
   flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
   line-height: 1;
+  color: var(--pm-label);
 }
 
 .settings-item-text {
@@ -1561,7 +1609,13 @@ onBeforeUnmount(() => {
   align-items: flex-end;
   justify-content: space-between;
   gap: 16px;
-  margin: 26px 0 13px;
+  margin: 22px 0 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--glass-border, var(--rule));
+  border-radius: 14px;
+  background-color: var(--glass-bg, var(--color-surface));
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
 }
 .section-head h2 {
   margin: 0;
@@ -1569,12 +1623,12 @@ onBeforeUnmount(() => {
   line-height: 1.3;
   font-weight: 650;
   letter-spacing: -0.015em;
-  color: var(--fg, var(--color-text));
+  color: var(--color-text, var(--fg));
 }
 .section-head p {
   margin: 4px 0 0;
   font-size: 12px;
-  color: var(--fg-2, var(--color-text-2));
+  color: var(--color-text-2, var(--color-text));
 }
 .section-actions {
   display: flex;
@@ -1651,8 +1705,8 @@ onBeforeUnmount(() => {
   padding: 3px 8px;
   border-radius: 999px;
   font-size: 10px;
-  color: var(--fg-2, var(--color-text-2));
-  background-color: var(--hover);
+  color: var(--color-text-2, var(--color-text));
+  background-color: var(--color-surface-2, var(--glass-bg));
   white-space: nowrap;
 }
 .module-card .module-body {
@@ -1766,8 +1820,8 @@ onBeforeUnmount(() => {
 .recent-photo::after {
   content: "";
   position: absolute;
-  inset: 45% 0 0;
-  background-image: linear-gradient(transparent, rgba(8, 12, 24, 0.68));
+  inset: 32% 0 0;
+  background-image: linear-gradient(transparent, rgba(8, 12, 24, 0.88));
   pointer-events: none;
 }
 .recent-caption {
@@ -1946,5 +2000,13 @@ onBeforeUnmount(() => {
   .recent-skeleton {
     animation: none;
   }
+}
+</style>
+
+<style>
+/* 浅色液态/磨砂顶光下，链接色向深墨压一档以保证 ≥4.5:1（限定 .home-page 作用域） */
+body:not(.theme-dark) .home-page .workspace-pill,
+body:not(.theme-dark) .home-page .module-foot {
+  color: color-mix(in srgb, var(--color-link, var(--c-accent)) 78%, #000);
 }
 </style>

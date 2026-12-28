@@ -59,7 +59,10 @@ const layoutStyle = computed(() => ({
   display: grid;
   grid-template-columns: var(--mws-nav-w, 232px) minmax(0, 1fr);
   align-items: start;
+  gap: 12px;
   min-width: 0;
+  padding: 12px 0 12px 12px;
+  box-sizing: border-box;
   transition: grid-template-columns var(--dur-3) var(--ease-both);
 }
 
@@ -91,6 +94,8 @@ const layoutStyle = computed(() => ({
 @media (max-width: 900px) {
   .mws-layout {
     grid-template-columns: 68px minmax(0, 1fr);
+    gap: 8px;
+    padding: 10px 0 10px 8px;
   }
 }
 

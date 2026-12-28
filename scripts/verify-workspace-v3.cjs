@@ -170,6 +170,9 @@ async function overflowInfo(page) {
   }));
 }
 
+module.exports = { STUB, MIST_PRESET };
+
+if (require.main === module) {
 (async () => {
   const browser = await chromium.launch({ channel: "msedge", headless: true });
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
@@ -328,13 +331,79 @@ async function overflowInfo(page) {
   await page.waitForTimeout(500);
   await page.locator(".ws-side .side-toggle").first().click();
   await page.waitForTimeout(200);
-  check("创意工坊原有工具侧栏与手风琴保留", (await page.locator(".ws-side .side-item").count()) >= 8 && (await page.locator(".ws-module-head").count()) === 1, `items=${await page.locator(".ws-side .side-item").count()}`);
+  check("创意工坊原有工具侧栏与手风琴保留", (await page.locator(".ws-side .side-item").count()) >= 8 && (await page.locator(".ws-side-head-wrap").count()) === 1, `items=${await page.locator(".ws-side .side-item").count()}`);
   await page.screenshot({ path: path.join(OUT, "09-workshop-expanded.png") });
   await page.locator(".ws-side .side-collapse").click();
   await page.waitForTimeout(350);
   const wsCol = await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector(".ws-layout")).gridTemplateColumns.split(" ")[0]));
-  check("创意工坊侧栏收起为 56px 可点击图标轨", Math.abs(wsCol - 56) <= 1 && (await page.locator(".ws-side .side-rail").count()) === 1, `width=${wsCol}`);
+  check("创意工坊侧栏收起为 68px 可点击图标轨", Math.abs(wsCol - 68) <= 1 && (await page.locator(".ws-side .side-rail").count()) === 1, `width=${wsCol}`);
   await page.screenshot({ path: path.join(OUT, "10-workshop-collapsed.png") });
+
+  // ---------- 四大组件侧栏：统一行样式 + plain/liquid/frost 材质真实调控 ----------
+  const matDir = path.join(OUT, "materials");
+  fs.mkdirSync(matDir, { recursive: true });
+  const matCtx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  await matCtx.addInitScript(STUB);
+  const matPage = await matCtx.newPage();
+  matPage.on("pageerror", (e) => errors.push("material: " + String(e.message).split("\n")[0]));
+  const sidebars = [
+    { key: "album", name: "相册管理", route: "/albums", root: ".album-side", item: ".album-side .side-item", label: ".album-side .side-h", home: ".album-side-home" },
+    { key: "scan", name: "图片扫描", route: "/scan", root: ".scan-hub .ms-root", item: ".scan-hub .ms-item", label: ".scan-hub .ms-group-label", home: ".ms-home" },
+    { key: "workshop", name: "创意工坊", route: "/workshop", root: ".ws-side", item: ".ws-side .side-item", label: ".ws-side .side-h", home: ".ws-side-home" },
+    { key: "smart", name: "智慧相册", route: "/smart", root: ".smart-page .ms-root", item: ".smart-page .ms-item", label: ".smart-page .ms-group-label", home: ".ms-home" },
+  ];
+  const materialSigs = Object.fromEntries(sidebars.map((s) => [s.key, []]));
+  const styleSpecs = {};
+  for (const s of sidebars) {
+    for (const mat of ["plain", "liquid", "frost"]) {
+      await matPage.goto(BASE + s.route, { waitUntil: "networkidle" });
+      await matPage.evaluate((m) => {
+        const pinia = document.querySelector("#app").__vue_app__.config.globalProperties.$pinia;
+        const theme = pinia._s.get("theme");
+        theme.bgStyle = "image";
+        theme.material = m;
+      }, mat);
+      await matPage.waitForTimeout(450);
+      const probe = await matPage.evaluate(({ rootSel, itemSel, labelSel, m }) => {
+        const root = document.querySelector(rootSel);
+        const item = [...document.querySelectorAll(itemSel)].find((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        });
+        const label = document.querySelector(labelSel);
+        const cs = getComputedStyle(root);
+        const aft = getComputedStyle(root, "::after");
+        const ics = getComputedStyle(item);
+        const lcs = getComputedStyle(label);
+        const rr = root.getBoundingClientRect();
+        return {
+          rootWidth: Math.round(rr.width),
+          mGlass: root.classList.contains("m-glass"),
+          glassVariant: root.getAttribute("data-glass-variant"),
+          radius: cs.borderRadius,
+          itemStyle: [ics.height, ics.borderRadius, ics.paddingLeft, ics.fontSize, ics.fontWeight],
+          labelStyle: [lcs.fontSize, lcs.fontWeight, lcs.letterSpacing, lcs.paddingLeft, lcs.textTransform],
+          sig: JSON.stringify({ bgImg: cs.backgroundImage, bgColor: cs.backgroundColor, blur: cs.backdropFilter, shadow: cs.boxShadow, afterDisplay: aft.display, afterBlur: aft.backdropFilter, afterBg: aft.backgroundImage }),
+          matOk: m === "plain"
+            ? aft.display === "none" && cs.backdropFilter === "none"
+            : m === "liquid"
+              ? cs.backdropFilter !== "none" && cs.backgroundImage.includes("gradient")
+              : aft.display !== "none" && aft.backdropFilter.includes("blur") && cs.backdropFilter === "none",
+          bodyMat: document.body.className.includes(`mat-${m}`),
+        };
+      }, { rootSel: s.root, itemSel: s.item, labelSel: s.label, m: mat });
+      check(`${s.name} ${mat} 材质由根节点 v-glass 消费且光学生效`, probe.mGlass && probe.matOk && probe.bodyMat, JSON.stringify(probe));
+      check(`${s.name} ${mat} 宽度/圆角/导航行/分组小标统一`, probe.rootWidth === 232 && probe.radius === "18px" && JSON.stringify(probe.itemStyle) === JSON.stringify(["40px", "11px", "10px", "12.5px", "650"]) && JSON.stringify(probe.labelStyle) === JSON.stringify(["10.5px", "600", "0.84px", "8px", "none"]), JSON.stringify(probe.itemStyle) + " label=" + JSON.stringify(probe.labelStyle));
+      materialSigs[s.key].push(probe.sig);
+      await matPage.screenshot({ path: path.join(matDir, `${s.key}-${mat}.png`) });
+    }
+    const homeLabel = await matPage.locator(s.home).textContent();
+    check(`${s.name} 侧栏头部含统一返回主页入口`, (await matPage.locator(s.home).count()) === 1 && homeLabel.trim() === "返回主页");
+  }
+  for (const s of sidebars) {
+    check(`${s.name} 普通/液态/磨砂三种材质表现互不混同`, new Set(materialSigs[s.key]).size === 3);
+  }
+  await matCtx.close();
 
   // ---------- 深色模式与多分辨率溢出 ----------
   const DARK_PRESET = { id: "night-check", name: "藏青夜", mode: "dark", colors: ["#151d2c", "#1f2b42", "#101724"], angle: 165, compColor: "#222c42", compAlpha: 0.8, material: "plain", accent: "#8ea2ff", accent2: "#b3c0ff" };
@@ -423,3 +492,4 @@ async function overflowInfo(page) {
   console.error(e);
   process.exit(2);
 });
+}

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import type { ModuleNavGroup, ModuleNavItem } from "../../utils/moduleNav";
 import { isModuleNavTargetActive } from "../../utils/moduleNav";
@@ -48,14 +49,37 @@ function isActive(item: ModuleNavItem): boolean {
     props.defaultTab,
   );
 }
+
+/* ---------------- 键盘导航（2026-12 交互优化） ----------------
+   分区按钮是普通 button：Tab 能进，但要在 8~10 项之间按十几次 Tab 才到下一个分区。
+   这里加 ↑/↓/Home/End 在分区之间移动焦点，Enter / 空格仍由按钮自己处理。 */
+const navEl = ref<HTMLElement | null>(null);
+
+function onNavKey(e: KeyboardEvent) {
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
+  const el = navEl.value;
+  if (!el) return;
+  const items = Array.from(el.querySelectorAll<HTMLButtonElement>(".ms-item"));
+  if (!items.length) return;
+  const cur = items.indexOf(document.activeElement as HTMLButtonElement);
+  let next: number;
+  if (e.key === "ArrowDown") next = cur < 0 ? 0 : (cur + 1) % items.length;
+  else if (e.key === "ArrowUp") next = cur <= 0 ? items.length - 1 : cur - 1;
+  else if (e.key === "Home") next = 0;
+  else next = items.length - 1;
+  e.preventDefault();
+  items[next]?.focus();
+}
 </script>
 
 <template>
   <aside
+    v-glass
     class="ms-root"
     :class="{ 'is-collapsed': collapsed }"
     :aria-label="`${title}内部导航`"
   >
+    <div class="module-sidebar-veil" aria-hidden="true"></div>
     <div class="ms-head">
       <div class="ms-head-top">
         <span class="ms-module-mark" aria-hidden="true">
@@ -91,7 +115,7 @@ function isActive(item: ModuleNavItem): boolean {
       </button>
     </div>
 
-    <nav class="ms-nav" :aria-label="`${title}功能分区`">
+    <nav ref="navEl" class="ms-nav" :aria-label="`${title}功能分区`" @keydown="onNavKey">
       <section v-for="group in groups" :key="group.label" class="ms-group">
         <h2 class="ms-group-label">{{ group.label }}</h2>
         <button
@@ -129,18 +153,18 @@ function isActive(item: ModuleNavItem): boolean {
 
 <style scoped>
 .ms-root {
+  /* 材质填充、模糊、描边/光学与阴影全部由根上的 v-glass (.m-glass) 下发 */
   position: sticky;
-  top: 54px;
+  top: 66px;
   align-self: start;
   display: flex;
   flex-direction: column;
   width: 100%;
-  height: calc(100vh - 54px);
+  height: calc(100vh - 78px);
   box-sizing: border-box;
-  padding: 20px 12px 14px;
+  padding: 16px 12px;
+  border-radius: 18px;
   overflow: hidden;
-  background-color: color-mix(in srgb, var(--glass-bg, var(--color-surface)) 76%, transparent);
-  border-right: 1px solid var(--rule);
   color: var(--fg);
 }
 
@@ -464,5 +488,42 @@ function isActive(item: ModuleNavItem): boolean {
   .ms-collapse {
     transition: none;
   }
+}
+</style>
+
+<style scoped>
+/* 材质卡面上的文字一律用组件语境令牌（--color-text*），不用壁纸阅读层 --fg-2 */
+.ms-root {
+  isolation: isolate;
+  color: var(--color-text, var(--fg));
+}
+.ms-root > :not(.module-sidebar-veil) {
+  position: relative;
+  z-index: 1;
+}
+.ms-head-copy strong,
+.ms-item.is-active {
+  color: var(--color-text, var(--fg));
+}
+.ms-item.is-active {
+  color: var(--color-link, var(--c-accent));
+}
+.ms-head-copy p,
+.ms-collapse,
+.ms-home,
+.ms-group-label,
+.ms-item,
+.ms-count,
+.ms-settings {
+  color: var(--color-text-2, var(--color-text));
+}
+.ms-collapse:hover,
+.ms-home:hover,
+.ms-item:hover:not(.is-active),
+.ms-settings:hover {
+  color: var(--color-text, var(--fg));
+}
+.ms-item.is-active .ms-count {
+  color: var(--color-link, var(--c-accent));
 }
 </style>

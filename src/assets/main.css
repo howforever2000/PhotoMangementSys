@@ -460,6 +460,18 @@ body.mat-frost {
   border-bottom: 1px solid color-mix(in srgb, var(--glass-border) 70%, #000);
 }
 
+/* 模块侧栏（v-glass）局部顶部均光层：把液态/磨砂的高光峰值向玻璃基础填充色收拢，
+   底色仍引用 --glass-bg（随材质与主题变化），保证压在顶部的标题/副标题对比度稳定。
+   真实元素而非伪元素，避免与 mat-plain / mat-frost 的伪元素显隐规则冲突。 */
+.module-sidebar-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  background-image: linear-gradient(180deg, var(--glass-bg) 0%, transparent 30%);
+  pointer-events: none;
+}
+
 /* —— 普通卡片：关闭 backdrop-filter，去掉玻璃棱环/材质纹理 —— */
 body.mat-plain .glass-surface,
 body.mat-plain .glass-card,

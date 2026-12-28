@@ -179,7 +179,15 @@ export const useThemeStore = defineStore("theme", () => {
     }
   }
 
-  /** FEAT-086：一键套用预定义效果（整套联动：三段渐变 + 组件色 + 透明度 + 普通卡片） */
+  /** FEAT-086：一键套用预定义效果（整套联动：三段渐变 + 组件色 + 透明度 + 深浅模式）
+   *
+   *  2026-12 交互修正：**不再覆盖材质**。
+   *  材质是"这个界面是什么做的"（普通卡片 / 液态 / 磨砂），与"配色是哪一套"是两条
+   *  独立的轴；主题弹窗里也一直把材质放在「自定义效果」而不是预定义页。
+   *  旧行为是每次点预设都把材质重置成普通卡片 —— 用户先选好液态玻璃、再点一套配色，
+   *  材质就悄悄没了，只能回去重选。预设仍然携带 material 字段（presets.test 依赖它），
+   *  只是应用时不再下发。
+   */
   function applyPreset(p: Preset) {
     const patch = presetPrefs(p);
     bgStyle.value = patch.bgStyle!;
@@ -189,7 +197,6 @@ export const useThemeStore = defineStore("theme", () => {
     gradAngle.value = patch.gradAngle!;
     compColor.value = patch.compColor!;
     compAlpha.value = patch.compAlpha!;
-    material.value = patch.material!;
     /* FEAT-103：预设现在自带深浅模式（深浅配对）。
        必须走 setMode 而不是直接 mode.value = ...，因为 setMode 还负责
        "把纯色背景从另一模式的默认值同步过去"（避免深色模式 + 浅色纯底色

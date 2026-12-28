@@ -1645,30 +1645,43 @@ function onKey(e: KeyboardEvent) {
     <div class="album-layout" :style="albumSideVars">
       <!-- 左栏：模块身份 + 排序/筛选合一，可收起为可点击图标轨 -->
       <aside
+        v-glass
         class="album-side"
         :class="{ 'is-collapsed': sideCollapsed }"
         aria-label="相册管理侧边栏"
       >
-        <div class="album-side-head">
-          <span class="album-side-mark" aria-hidden="true">
-            <WorkspaceIcon name="album" :size="19" />
-          </span>
-          <div class="album-side-title">
-            <strong>相册管理</strong>
-            <small>本地相册与入库筛选</small>
+        <div class="module-sidebar-veil" aria-hidden="true"></div>
+        <div class="album-side-head-wrap">
+          <div class="album-side-head">
+            <span class="album-side-mark" aria-hidden="true">
+              <WorkspaceIcon name="album" :size="21" />
+            </span>
+            <div class="album-side-title">
+              <strong>相册管理</strong>
+              <small>本地相册与入库筛选</small>
+            </div>
+            <button
+              type="button"
+              class="album-side-toggle"
+              :aria-label="sideCollapsed ? '展开相册筛选侧边栏' : '收起相册筛选侧边栏'"
+              :aria-expanded="!sideCollapsed"
+              :title="sideCollapsed ? '展开侧边栏' : '收起侧边栏'"
+              @click="sideCollapsed = !sideCollapsed"
+            >
+              <WorkspaceIcon
+                :name="sideCollapsed ? 'chevron-right' : 'chevron-left'"
+                :size="16"
+              />
+            </button>
           </div>
           <button
             type="button"
-            class="album-side-toggle"
-            :aria-label="sideCollapsed ? '展开相册筛选侧边栏' : '收起相册筛选侧边栏'"
-            :aria-expanded="!sideCollapsed"
-            :title="sideCollapsed ? '展开侧边栏' : '收起侧边栏'"
-            @click="sideCollapsed = !sideCollapsed"
+            class="album-side-home"
+            title="返回主页（切换其他大组件）"
+            @click="router.push('/home')"
           >
-            <WorkspaceIcon
-              :name="sideCollapsed ? 'chevron-right' : 'chevron-left'"
-              :size="15"
-            />
+            <WorkspaceIcon name="arrow-left" :size="15" />
+            <span class="side-home-label">返回主页</span>
           </button>
         </div>
 
@@ -2545,34 +2558,44 @@ function onKey(e: KeyboardEvent) {
    所以旧值 70px（按「顶栏 54 + 间距」算）会让筛选栏悬在离顶 60px 的地方。
    现在贴顶 6px 即可。 */
 .album-side {
+  /* 背景/模糊/材质光学交给根节点 v-glass，这里只定几何与排布 */
   position: sticky;
-  top: 10px;
+  top: 12px;
   display: flex;
   flex-direction: column;
-  max-height: calc(100vh - 20px);
-  padding: 14px 10px 12px;
-  border: 1px solid var(--rule);
+  max-height: calc(100vh - 24px);
+  box-sizing: border-box;
+  padding: 16px 12px;
   border-radius: 18px;
-  background-color: color-mix(in srgb, var(--glass-bg, var(--color-surface)) 78%, transparent);
   overflow: hidden;
+  isolation: isolate;
+  color: var(--color-text, var(--fg));
+}
+.album-side > :not(.module-sidebar-veil) {
+  position: relative;
+  z-index: 1;
+}
+.album-side-head-wrap {
+  flex: none;
+  padding: 0 4px 14px;
+  border-bottom: 1px solid var(--rule);
 }
 .album-side-head {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  flex: none;
-  padding: 0 4px 12px;
-  border-bottom: 1px solid var(--rule);
+  align-items: flex-start;
+  gap: 11px;
+  min-width: 0;
 }
 .album-side-mark {
   display: grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
+  width: 40px;
+  height: 40px;
   flex: none;
-  border-radius: 12px;
+  border-radius: 13px;
   color: var(--color-link, var(--c-accent));
   background-color: color-mix(in srgb, var(--color-primary) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-primary) 16%, transparent);
 }
 .album-side-title {
   min-width: 0;
@@ -2580,14 +2603,18 @@ function onKey(e: KeyboardEvent) {
 }
 .album-side-title strong {
   display: block;
-  font-size: 14px;
-  color: var(--fg);
+  font-size: 15px;
+  line-height: 1.35;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--color-text, var(--fg));
 }
 .album-side-title small {
   display: block;
-  margin-top: 2px;
-  font-size: 10.5px;
-  color: var(--fg-2);
+  margin-top: 5px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--color-text-2, var(--fg-2));
 }
 .album-side-toggle {
   display: grid;
@@ -2595,59 +2622,105 @@ function onKey(e: KeyboardEvent) {
   width: 34px;
   height: 34px;
   flex: none;
+  margin: -3px -3px 0 0;
   padding: 0;
   border: 0;
   border-radius: 9px;
   background: transparent;
   color: var(--fg-2);
   cursor: pointer;
+  transition: color var(--dur-2) var(--ease-out), background-color var(--dur-2) var(--ease-out);
 }
 .album-side-toggle:hover {
   color: var(--fg);
   background-color: var(--hover);
 }
+.album-side-home {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 32px;
+  margin-top: 12px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--color-text-2, var(--fg-2));
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: color var(--dur-2) var(--ease-out), background-color var(--dur-2) var(--ease-out);
+}
+.album-side-home:hover {
+  color: var(--fg);
+  background-color: var(--hover);
+}
 .album-side-toggle:focus-visible,
+.album-side-home:focus-visible,
 .side-item:focus-visible {
   outline: 2px solid var(--color-primary);
   outline-offset: 2px;
 }
 .album-side-scroll {
+  flex: 1;
   min-height: 0;
-  margin-top: 12px;
+  margin: 6px -4px 0;
+  padding: 4px;
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: thin;
+  scrollbar-color: var(--ctrl-line) transparent;
 }
 .side-item-ico {
   display: inline-grid;
   place-items: center;
+  width: 19px;
   flex: none;
 }
 
 @media (min-width: 901px) {
   .album-side.is-collapsed {
-    padding: 12px 6px;
+    padding: 16px 8px 12px;
+  }
+  .album-side.is-collapsed .album-side-head-wrap {
+    padding: 0 0 10px;
   }
   .album-side.is-collapsed .album-side-head {
     flex-direction: column;
+    align-items: center;
     gap: 8px;
-    padding: 0 0 10px;
+  }
+  .album-side.is-collapsed .album-side-mark {
+    width: 38px;
+    height: 38px;
   }
   .album-side.is-collapsed .album-side-title,
   .album-side.is-collapsed .side-h,
   .album-side.is-collapsed .side-label,
   .album-side.is-collapsed .side-n,
-  .album-side.is-collapsed .side-dimension {
+  .album-side.is-collapsed .side-dimension,
+  .album-side.is-collapsed .side-home-label {
     display: none;
   }
+  .album-side.is-collapsed .album-side-toggle {
+    margin: 0;
+    width: 44px;
+    height: 40px;
+  }
+  .album-side.is-collapsed .album-side-home,
   .album-side.is-collapsed .side-item {
     justify-content: center;
     width: 44px;
+    min-height: 44px;
     height: 44px;
     margin: 3px auto;
     padding: 0;
   }
+  .album-side.is-collapsed .album-side-home {
+    margin-top: 8px;
+  }
   .album-side.is-collapsed .side-group + .side-group {
+    margin-top: 12px;
     padding-top: 10px;
     border-top: 1px solid var(--rule);
   }
@@ -2729,50 +2802,48 @@ function onKey(e: KeyboardEvent) {
 }
 .side-h {
   margin: 0 0 6px;
-  /* 与数据带标签、组头读数同一套字阶（FEAT-107） */
-  font-size: 9.5px;
-  letter-spacing: 0.15em;
-  text-transform: uppercase;
+  padding: 0 8px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  letter-spacing: 0.08em;
+  text-transform: none;
   font-weight: 600;
-  /* 分组标题是“这一栏是什么”的唯一标识，属于要读的文字。
-     之前用 --c-fg-3（3.15:1）不达标；现在用 --fg-2（≥5:1）。 */
-  color: var(--fg-2);
+  color: var(--color-text-2, var(--fg-2));
 }
 
-/* 筛选项：整行可点，选中用左侧 2px 金条 + 文字提亮 ——
-   不用背景块填充：一栏里 15 个带背景的格子会变成"标签云"，读不出层级。 */
+/* 与 ModuleSidebar 同一导航行规格 */
 .side-item {
   position: relative;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  justify-content: flex-start;
+  gap: 10px;
   width: 100%;
-  height: 27px;
-  padding: 0 7px 0 9px;
-  border: none;
-  border-radius: 5px;
-  background: none;
+  min-height: 40px;
+  height: 40px;
+  margin: 3px 0;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 11px;
+  background: transparent;
   font-size: 12.5px;
-  color: var(--fg-2);
+  color: var(--color-text-2, var(--fg-2));
   text-align: left;
   cursor: pointer;
-  transition: color var(--dur-2) var(--ease-out), background var(--dur-2) var(--ease-out);
+  transition: color var(--dur-2) var(--ease-out), background-color var(--dur-2) var(--ease-out);
+}
+.side-dimension .side-item {
+  padding-left: 39px;
 }
 .side-item:hover {
   color: var(--fg);
-  background: var(--hover);
+  background-color: var(--hover);
 }
-/* 选中 = 文字提亮 + 字重 + 底部 1.5px 强调下划线；底只给 --hover（≈5% 白，几乎不可见）。
-   不用“整块高亮”：一列十几项，每项都有一块底就是十几个小卡片。
-   不用左侧 2px 竖条：那是「圆角盒子单侧边条」（craft-floor 绝对禁令）——
-   border-radius 会把竖条两端切出弯钩，读起来像独立的小板块。
-   下划线与顶栏导航 `.mh-nav-item.on::after` 用同一套语言（全站只有一种"当前项"）。 */
 .side-item.on {
   color: var(--color-link, var(--c-accent));
   font-weight: 650;
   background-color: color-mix(in srgb, var(--color-primary) 13%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-primary) 16%, transparent);
+  border-color: color-mix(in srgb, var(--color-primary) 18%, transparent);
 }
 .side-item.on::after {
   display: none;
@@ -2782,14 +2853,17 @@ function onKey(e: KeyboardEvent) {
   cursor: not-allowed;
 }
 .side-n {
-  font-size: 10.5px;
-  /* 计数是用户判断"该组多少个"的依据 —— 要读，用 --fg-3（已提到 ≥4.5:1） */
-  color: var(--fg-3);
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  color: var(--fg-2);
+  background-color: var(--hover);
   font-variant-numeric: tabular-nums;
 }
 .side-item.on .side-n {
-  /* 选中项的计数跟着提亮一档（仍在弱色系，不再用金色 —— 金色留给竖条） */
-  color: var(--fg-2);
+  color: var(--color-link, var(--c-accent));
+  background-color: color-mix(in srgb, var(--color-primary) 14%, transparent);
 }
 
 /* 左栏两级（FEAT-229）：省级行带折叠箭头，市级行缩进一级。
@@ -2813,18 +2887,19 @@ function onKey(e: KeyboardEvent) {
 .side-fold-empty {
   visibility: hidden;
 }
-.side-item-city {
-  padding-left: 22px;
+.side-item-city,
+.side-dimension .side-item-city {
+  padding-left: 52px;
   font-size: 12px;
-  color: var(--fg-3);
+  color: var(--fg-2);
 }
 .side-item-city.on {
-  color: var(--fg);
+  color: var(--color-link, var(--c-accent));
 }
 .side-empty {
-  margin: 4px 0 0 9px;
+  margin: 4px 0 0 12px;
   font-size: 11px;
-  color: var(--fg-3);
+  color: var(--fg-2);
 }
 
 /* 右栏内容头部：左计数 + 右操作，同一行
@@ -2872,13 +2947,14 @@ function onKey(e: KeyboardEvent) {
     padding: 10px;
     overflow: hidden;
   }
-  .album-side-head {
+  .album-side-head-wrap {
     display: none;
   }
   .album-side-scroll {
     display: flex;
     gap: 16px;
-    margin-top: 0;
+    margin: 0;
+    padding: 0;
     overflow-x: auto;
     scrollbar-width: none;
   }
@@ -2891,8 +2967,15 @@ function onKey(e: KeyboardEvent) {
   .side-group {
     flex: 0 0 auto;
   }
-  .side-item {
-    height: 24px;
+  .side-item,
+  .side-dimension .side-item,
+  .side-dimension .side-item-city {
+    width: auto;
+    min-height: 32px;
+    height: 32px;
+    margin: 3px 0;
+    padding: 0 10px;
+    border-radius: 9px;
   }
 }
 
@@ -4088,6 +4171,20 @@ function onKey(e: KeyboardEvent) {
     width: 100%;
     padding: 20px;
   }
+}
+</style>
+
+<style scoped>
+.album-side .album-side-toggle,
+.album-side .side-n {
+  color: var(--color-text-2, var(--color-text));
+}
+.album-side .side-item.on .side-n {
+  color: var(--color-link, var(--c-accent));
+}
+.album-side .album-side-home:hover,
+.album-side .side-item:hover:not(.on) {
+  color: var(--color-text, var(--fg));
 }
 </style>
 

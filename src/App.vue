@@ -4,9 +4,12 @@ import { useRouter } from "vue-router";
 import { useAlbumStore } from "./stores/album";
 import { useAuthStore } from "./stores/auth";
 import { useThemeStore } from "./stores/theme";
+import { useUiStore } from "./stores/ui";
 import { useUpdateStore } from "./stores/update";
 import ToastContainer from "./components/ToastContainer.vue";
 import UpdateDialog from "./components/UpdateDialog.vue";
+import ThemeDialog from "./components/ThemeDialog.vue";
+import CommandPalette from "./components/ui/CommandPalette.vue";
 import GlassFilters from "./components/ui/GlassFilters.vue";
 
 // 应用根组件：渲染全局背景层 + 路由出口 + 全局 Toast 容器
@@ -19,6 +22,7 @@ import GlassFilters from "./components/ui/GlassFilters.vue";
 const auth = useAuthStore();
 const store = useAlbumStore();
 const theme = useThemeStore();
+const ui = useUiStore();
 const update = useUpdateStore();
 const router = useRouter();
 
@@ -54,12 +58,26 @@ function onGlobalEsc(e: KeyboardEvent) {
   const tag = target?.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA" || target?.isContentEditable) return;
   // 弹窗 / mask / dialog 出现时也跳过（由页面级处理；.psd-mask = 性能设置/模型管理弹窗，.mb-mask = 回忆页月度浏览框）
-  if (document.querySelector(".pm-modal, .pg-mask, .lb-overlay, .context-menu, .dialog-mask, .psd-mask, .mb-mask")) return;
+  if (document.querySelector(".pm-modal, .pg-mask, .lb-overlay, .context-menu, .dialog-mask, .psd-mask, .mb-mask, .cp-mask")) return;
   // 路由返回上一级
   if (window.history.length > 1) {
     e.preventDefault();
     router.back();
   }
+}
+
+/**
+ * 全局 ⌘K / Ctrl+K：命令面板（2026-12 新增）。
+ * 顶栏的搜索框一直写着这个快捷键，但此前没有任何监听 —— 这里把它接到真的面板上。
+ * 只在已登录时生效（公开页不需要，也不该有全局浮层）。
+ */
+function onGlobalShortcut(e: KeyboardEvent) {
+  if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+  if (e.key.toLowerCase() !== "k") return;
+  if (!auth.user) return;
+  e.preventDefault();
+  if (ui.paletteOpen) ui.closePalette();
+  else ui.openPalette();
 }
 
 onMounted(async () => {
@@ -72,9 +90,11 @@ onMounted(async () => {
     store.fetchAlbums().catch(() => {});
   }
   window.addEventListener("keydown", onGlobalEsc);
+  window.addEventListener("keydown", onGlobalShortcut);
 });
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onGlobalEsc);
+  window.removeEventListener("keydown", onGlobalShortcut);
 });
 </script>
 
@@ -98,6 +118,10 @@ onBeforeUnmount(() => {
     </div>
     <!-- 更新弹窗（FEAT-212）：挂在根节点，与登录态无关 —— 未登录时也要能提示更新 -->
     <UpdateDialog v-if="update.dialogOpen" @close="update.closeDialog()" />
+    <!-- 主题 / 皮肤设置（2026-12 起全局可开：任何页面都能换材质与预设，不再只有主页） -->
+    <ThemeDialog v-if="ui.themeDialogOpen" @close="ui.closeTheme()" />
+    <!-- 命令面板（⌘K / Ctrl+K） -->
+    <CommandPalette v-if="ui.paletteOpen" @close="ui.closePalette()" />
     <ToastContainer />
   </div>
 </template>

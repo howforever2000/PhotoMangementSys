@@ -31,6 +31,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import AppHeader from "../components/ui/AppHeader.vue";
+import WorkspaceIcon from "../components/ui/WorkspaceIcon.vue";
 import PhotoTray from "../components/workshop/PhotoTray.vue";
 import ToolIcon from "../components/workshop/ToolIcon.vue";
 import AiSettingsDialog from "../components/workshop/ai/AiSettingsDialog.vue";
@@ -418,25 +419,37 @@ function selectTool(t: CatalogToolDef) {
         左栏：三层 IA。分区是展示口径，工具集合仍是一张 catalog 表。
         收起 = 只剩图标轨（图标仍可点，换工具不必先展开）；栅格宽度由 navCols 下发。
       -->
-      <aside class="ws-side" :class="{ 'nav-collapsed': ui.navCollapsed }" aria-label="功能">
-        <button
-          class="side-collapse"
-          type="button"
-          :title="ui.navCollapsed ? '展开导航' : '收起导航，把宽度还给工作区'"
-          :aria-expanded="!ui.navCollapsed"
-          @click="ui.toggleNav()"
-        >
-          <RailChevron :dir="ui.navCollapsed ? 'right' : 'left'" />
-        </button>
-
-        <div v-if="!ui.navCollapsed" class="ws-module-head">
-          <span class="ws-module-mark" aria-hidden="true">
-            <ToolIcon name="enhance" :size="18" />
-          </span>
-          <div class="ws-module-copy">
-            <strong>创作工具空间</strong>
-            <small>快速出图与单步创作</small>
+      <aside v-glass class="ws-side" :class="{ 'nav-collapsed': ui.navCollapsed }" aria-label="创意工坊侧边栏">
+        <div class="module-sidebar-veil" aria-hidden="true"></div>
+        <div class="ws-side-head-wrap">
+          <div class="ws-side-head-top">
+            <span class="ws-module-mark" aria-hidden="true">
+              <WorkspaceIcon name="workshop" :size="21" />
+            </span>
+            <div class="ws-module-copy">
+              <strong>创意工坊</strong>
+              <small>快速出片、批量修图与单步创作</small>
+            </div>
+            <button
+              class="side-collapse"
+              type="button"
+              :aria-label="ui.navCollapsed ? '展开创意工坊侧边栏' : '收起创意工坊侧边栏'"
+              :title="ui.navCollapsed ? '展开侧边栏' : '收起侧边栏，把宽度还给工作区'"
+              :aria-expanded="!ui.navCollapsed"
+              @click="ui.toggleNav()"
+            >
+              <RailChevron :dir="ui.navCollapsed ? 'right' : 'left'" />
+            </button>
           </div>
+          <button
+            type="button"
+            class="ws-side-home"
+            title="返回主页（切换其他大组件）"
+            @click="router.push('/home')"
+          >
+            <WorkspaceIcon name="arrow-left" :size="15" />
+            <span class="ws-home-label">返回主页</span>
+          </button>
         </div>
 
         <!--
@@ -700,97 +713,10 @@ function selectTool(t: CatalogToolDef) {
 }
 
 /* 左栏吸顶：工具切换始终可点；桌面端对齐参考稿的独立侧栏面板 */
+/* 根节点材质由 v-glass 下发，此处只声明吸顶几何 */
 .ws-side {
   position: sticky;
-  top: 70px;
-  padding-top: 2px;
-}
-
-@media (min-width: 901px) {
-  .ws-side {
-    max-height: calc(100vh - 84px);
-    padding: 12px 10px;
-    border: 1px solid var(--rule);
-    border-radius: 18px;
-    background-color: color-mix(in srgb, var(--glass-bg, var(--color-surface)) 78%, transparent);
-    overflow-x: hidden;
-    overflow-y: auto;
-    scrollbar-width: thin;
-    scrollbar-color: var(--ctrl-line) transparent;
-  }
-  .ws-side.nav-collapsed {
-    padding: 12px 6px;
-  }
-  .ws-side .side-collapse {
-    width: 34px;
-    height: 34px;
-    margin-bottom: 8px;
-    border-radius: 9px;
-  }
-  .ws-side .side-group + .side-group {
-    margin-top: 16px;
-  }
-  .ws-side .side-item {
-    min-height: 36px;
-    height: 36px;
-    padding: 0 9px;
-    border-radius: 10px;
-    border: 1px solid transparent;
-  }
-  .ws-side .side-item:hover {
-    background-color: var(--hover);
-  }
-  .ws-side .side-item.on {
-    color: var(--color-link, var(--c-accent));
-    font-weight: 650;
-    background-color: color-mix(in srgb, var(--color-primary) 13%, transparent);
-    border-color: color-mix(in srgb, var(--color-primary) 16%, transparent);
-  }
-  .ws-side .side-item.on::after {
-    display: none;
-  }
-  .ws-side .side-rail {
-    max-height: calc(100vh - 150px);
-    gap: 5px;
-  }
-  .ws-side .rail-item {
-    width: 40px;
-    height: 40px;
-    border-radius: 10px;
-  }
-}
-
-.ws-module-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 2px 2px 12px;
-  margin-bottom: 10px;
-  border-bottom: 1px solid var(--rule);
-}
-.ws-module-mark {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  flex: none;
-  border-radius: 12px;
-  color: var(--color-link, var(--c-accent));
-  background-color: color-mix(in srgb, var(--color-primary) 12%, transparent);
-}
-.ws-module-copy {
-  min-width: 0;
-}
-.ws-module-copy strong {
-  display: block;
-  font-size: 13.5px;
-  color: var(--fg);
-}
-.ws-module-copy small {
-  display: block;
-  margin-top: 3px;
-  font-size: 10.5px;
-  color: var(--fg-2);
+  top: 66px;
 }
 
 .side-group + .side-group {
@@ -1466,5 +1392,325 @@ body.theme-on-image .colophon + .colophon {
   .main-sub {
     display: none;
   }
+}
+</style>
+
+<style scoped>
+/* ===== 四大组件侧栏统一视觉（放在末尾以压过本页早期左栏覆盖规则） ===== */
+.ws-side {
+  isolation: isolate;
+  color: var(--color-text, var(--fg));
+}
+.ws-side > :not(.module-sidebar-veil) {
+  position: relative;
+  z-index: 1;
+}
+.ws-side .side-h,
+.ws-side .side-sub-toggle,
+.ws-side .side-sub-count,
+.ws-side .side-tag,
+.ws-side .side-arrow {
+  color: var(--color-text-2, var(--fg-2));
+}
+.ws-side .side-item {
+  color: var(--color-text-2, var(--fg-2));
+}
+.ws-side .side-item:hover,
+.ws-side .side-sub-toggle:hover {
+  color: var(--color-text, var(--fg));
+}
+.ws-side-head-wrap {
+  flex: none;
+  padding: 0 4px 14px;
+  border-bottom: 1px solid var(--rule);
+}
+.ws-side-head-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  min-width: 0;
+}
+.ws-module-mark {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  border-radius: 13px;
+  color: var(--color-link, var(--c-accent));
+  background-color: color-mix(in srgb, var(--color-primary) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-primary) 16%, transparent);
+}
+.ws-module-copy {
+  min-width: 0;
+  flex: 1;
+}
+.ws-module-copy strong {
+  display: block;
+  font-size: 15px;
+  line-height: 1.35;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--color-text, var(--fg));
+}
+.ws-module-copy small {
+  display: block;
+  margin-top: 5px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--color-text-2, var(--fg-2));
+}
+.ws-side-home {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 32px;
+  margin-top: 12px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--color-text-2, var(--fg-2));
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: color var(--dur-2) var(--ease-out), background-color var(--dur-2) var(--ease-out);
+}
+.ws-side-home:hover {
+  color: var(--fg);
+  background-color: var(--hover);
+}
+
+@media (min-width: 901px) {
+  .ws-side {
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100vh - 78px);
+    box-sizing: border-box;
+    padding: 16px 12px;
+    border-radius: 18px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--ctrl-line) transparent;
+  }
+  .ws-side.nav-collapsed {
+    padding: 16px 8px 12px;
+    overflow-y: hidden;
+  }
+  .ws-side .side-collapse {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    margin: -3px -3px 0 0;
+    padding: 0;
+    border: 0;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--fg-2);
+  }
+  .ws-side .side-collapse:hover {
+    color: var(--fg);
+    background-color: var(--hover);
+    border-color: transparent;
+  }
+  .ws-side .side-group {
+    flex: none;
+  }
+  .ws-side .side-group + .side-group {
+    margin-top: 18px;
+  }
+  .ws-side .side-h {
+    margin: 0 0 6px;
+    padding: 0 8px;
+    font-size: 10.5px;
+    line-height: 1.4;
+    letter-spacing: 0.08em;
+    text-transform: none;
+    color: var(--color-text-2, var(--fg-2));
+  }
+  .ws-side .side-item {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 40px;
+    height: 40px;
+    margin: 3px 0;
+    padding: 0 10px;
+    border: 1px solid transparent;
+    border-radius: 11px;
+    background: transparent;
+    font-size: 12.5px;
+    color: var(--color-text-2, var(--fg-2));
+    box-shadow: none;
+  }
+  .ws-side .side-item:hover {
+    color: var(--fg);
+    background-color: var(--hover);
+  }
+  .ws-side .side-item.on {
+    color: var(--color-link, var(--c-accent));
+    font-weight: 650;
+    background-color: color-mix(in srgb, var(--color-primary) 13%, transparent);
+    border-color: color-mix(in srgb, var(--color-primary) 18%, transparent);
+    box-shadow: none;
+  }
+  .ws-side .side-item.on::after {
+    display: none;
+  }
+  .ws-side .side-ico {
+    display: grid;
+    place-items: center;
+    width: 19px;
+    height: 19px;
+    flex: none;
+  }
+  .ws-side .side-name {
+    flex: 1;
+    min-width: 0;
+  }
+  .ws-side .side-toggle {
+    width: 100%;
+    height: 36px;
+    margin: 0 0 4px;
+    padding: 0 8px;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    background: transparent;
+  }
+  .ws-side .side-toggle:hover {
+    background-color: var(--hover);
+  }
+  .ws-side .side-toggle .side-h {
+    margin: 0;
+    padding: 0;
+    font-size: 11px;
+  }
+  .ws-side .side-toggle .side-chevron {
+    position: static;
+    margin-left: auto;
+  }
+  .ws-side .side-sub-toggle {
+    width: calc(100% - 4px);
+    height: 32px;
+    margin: 4px 0 2px 4px;
+    padding: 0 8px;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    font-size: 11.5px;
+    letter-spacing: 0.02em;
+    color: var(--fg-2);
+  }
+  .ws-side .side-sub-toggle:hover {
+    background-color: var(--hover);
+    color: var(--fg);
+  }
+  .ws-side .side-sub-count {
+    margin-left: auto;
+    padding: 2px 6px;
+    border-radius: 999px;
+    font-size: 10px;
+    color: var(--fg-2);
+    background-color: var(--hover);
+  }
+  .ws-side .side-sub-toggle .side-chevron {
+    position: static;
+    margin-left: 0;
+  }
+  .ws-side .side-sub-items .side-item {
+    padding-left: 20px;
+  }
+  .ws-side .side-acts {
+    margin: 4px 0 6px 8px;
+  }
+  .ws-side .side-act {
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+  }
+  .ws-side .side-rail {
+    flex: 1;
+    max-height: none;
+    min-height: 0;
+    margin: 6px -4px 0;
+    padding: 4px 0;
+    gap: 3px;
+    overflow-y: auto;
+  }
+  .ws-side .rail-item {
+    width: 44px;
+    height: 44px;
+    margin: 1px auto;
+    border: 1px solid transparent;
+    border-radius: 11px;
+    background: transparent;
+  }
+  .ws-side .rail-item:hover {
+    background-color: var(--hover);
+  }
+  .ws-side .rail-item.on {
+    color: var(--color-link, var(--c-accent));
+    background-color: color-mix(in srgb, var(--color-primary) 13%, transparent);
+    border-color: color-mix(in srgb, var(--color-primary) 18%, transparent);
+  }
+  .ws-side .rail-item.on::after {
+    display: none;
+  }
+  .ws-side.nav-collapsed .ws-side-head-wrap {
+    padding: 0 0 10px;
+  }
+  .ws-side.nav-collapsed .ws-side-head-top {
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+  }
+  .ws-side.nav-collapsed .ws-module-mark {
+    width: 38px;
+    height: 38px;
+  }
+  .ws-side.nav-collapsed .ws-module-copy,
+  .ws-side.nav-collapsed .ws-home-label {
+    display: none;
+  }
+  .ws-side.nav-collapsed .side-collapse {
+    margin: 0;
+    width: 44px;
+    height: 40px;
+  }
+  .ws-side.nav-collapsed .ws-side-home {
+    justify-content: center;
+    width: 44px;
+    min-height: 44px;
+    height: 44px;
+    margin: 8px auto 0;
+    padding: 0;
+  }
+}
+
+@media (max-width: 900px) {
+  /* 窄屏保留原有横向工具条，同时折叠键仍在第一格可点 */
+  .ws-side-head-wrap,
+  .ws-side-head-top {
+    display: contents;
+  }
+  .ws-side .ws-module-mark,
+  .ws-side .ws-module-copy,
+  .ws-side-home {
+    display: none;
+  }
+  .ws-side .side-collapse {
+    flex: none;
+    margin: 0;
+  }
+}
+
+.ws-side .side-collapse {
+  color: var(--color-text-2, var(--color-text));
+}
+.ws-side .side-collapse:hover {
+  color: var(--color-text, var(--fg));
 }
 </style>

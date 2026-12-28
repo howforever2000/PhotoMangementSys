@@ -3,6 +3,24 @@
   "description": "重点功能记录档案：记录功能的目的、实现方式和技术亮点，供项目发展与参考",
   "features": [
     {
+      "id": "FEAT-303",
+      "name": "2026-12 界面精修：主题弹窗全局可开与重做、⌘K/Ctrl+K 命令面板、预设不再重置材质、四大模块侧栏统一行样式与材质、原生控件精修层",
+      "module": "src/App.vue、src/main.ts、src/stores/{ui,theme}.ts、src/assets/{polish.css,main.css,tokens.css}、src/components/{ThemeDialog.vue,ui/{CommandPalette,AppHeader,ModuleSidebar,ModuleSidebarLayout,WorkspaceIcon}.vue}、src/views/{AlbumList,Home,ScanHub,TestScan,Workshop}.vue、src/utils/railLayout.ts、scripts/{verify-workspace-v3,audit-workspace-contrast}.cjs",
+      "status": "done",
+      "purpose": "在 v3 工作空间改版（FEAT-302）之上做界面精修：修复「主题弹窗只有主页能开」「顶栏写 Ctrl+K 但无监听」「点配色预设把已选材质重置回普通卡片」三处交互断点，统一四大模块侧边栏头部/行样式/返回主页入口/折叠 68px 图标轨并让侧栏真正响应 plain/liquid/frost 材质，补全局原生控件主题化与键盘焦点环精修层。",
+      "implementation": {
+        "globalOverlay": "新增 stores/ui.ts（themeDialogOpen / paletteOpen）与 App.vue 全局挂载 ThemeDialog、CommandPalette；AppHeader 主题入口直接打开全局弹窗；App.vue 监听 Ctrl/⌘+K 开关命令面板（仅登录后生效，弹层类名 .cp-mask 加入全局 Esc 跳过表），主题弹窗内部选材质与配色联动。",
+        "presetMaterial": "stores/theme.ts 的 applyPreset 不再下发 material 字段（presets 数据仍带 material 字段兼容 presets.test），配色轴与材质轴解耦，用户选好液态/磨砂玻璃后换配色不再丢材质。",
+        "sidebarPolish": "AlbumList / ScanHub / TestScan / SmartAlbum / Workshop 等侧栏头部统一为图标软底块 + 标题副标 + 折叠按钮 + 「返回主页」入口（.ws-side-head-wrap / .ws-side-home / album-side-home 等），侧栏行样式与玻璃材质令牌对齐，创意工坊侧栏宽度 216/68px；railLayout.ts 与 verify-workspace-v3.cjs 同步。",
+        "polishCss": "新增 assets/polish.css 并在 main.ts 中于 main.css / pm-dialog.css 之后引入：原生 select/input/button 主题化、键盘 focus-visible 焦点环、文本选区色，仅补缺不改组件高优先级规则；tokens.css / main.css 补充配套令牌。"
+      },
+      "verification": [
+        "npx vue-tsc --noEmit 通过；npm test 562/562 通过。",
+        "Playwright scripts/verify-workspace-v3.cjs（dev 端口 1425）：100 passed / 0 failed，覆盖四大模块侧栏 plain/liquid/frost 真实调控、主页与四模块 390~1280 多分辨率无横向溢出、折叠 68px 图标轨、零 pageerror。",
+        "真实渲染像素对比度审计 scripts/audit-workspace-contrast.cjs：主页与四模块侧栏 × plain/liquid/frost 共 17 场景全部 0 不达标，整体最低对比度 5.37:1。"
+      ]
+    },
+    {
       "id": "FEAT-302",
       "name": "LumaPerch v3 工作空间改版：主页 Hero/模块卡/最近照片/图库概况，四大组件内部导航统一为可折叠侧边栏，标语换为「当回忆有了影子」",
       "module": "src/views/{Home,SmartAlbum,Memories,Timeline,SmartSearch,ScanHub,TestScan,AlbumList,Workshop}.vue、src/components/ui/{ModuleSidebar,ModuleSidebarLayout,WorkspaceIcon,AppHeader}.vue、src/components/{GlobalScanPanel.vue,scan/ScanShell.vue}、src/utils/{brand,moduleNav,scanNavContext,railLayout}.ts",
@@ -12418,5 +12436,5 @@
       "updated_at": "2026-12-22"
     }
   ],
-  "updated": "2026-12-22T14:53:00+08:00"
+  "updated": "2026-12-28T19:46:17+08:00"
 }

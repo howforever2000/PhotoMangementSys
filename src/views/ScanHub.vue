@@ -116,7 +116,7 @@ watch(
   flex: 1;
   min-height: 0;
   display: flex;
-  padding: 12px 16px 16px;
+  padding: 0 16px 0 4px;
   box-sizing: border-box;
 }
 
@@ -127,7 +127,7 @@ watch(
 
 @media (max-width: 900px) {
   .scan-canvas {
-    padding: 10px 10px 12px;
+    padding: 0 10px 0 2px;
   }
 }
 </style>

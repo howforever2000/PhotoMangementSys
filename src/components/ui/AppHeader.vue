@@ -32,6 +32,7 @@
 import { computed } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useAuthStore } from "../../stores/auth";
+import { useUiStore } from "../../stores/ui";
 import type { HeaderTab } from "../../types/ui";
 import WorkspaceIcon from "./WorkspaceIcon.vue";
 
@@ -58,6 +59,7 @@ const emit = defineEmits<{ pick: [key: string] }>();
 const router = useRouter();
 const route = useRoute();
 const auth = useAuthStore();
+const ui = useUiStore();
 const username = computed(() => auth.user?.username ?? "");
 
 /** 四个主模块统一使用线性图标，避免彩色 emoji 破坏参考稿的克制感 */
@@ -143,12 +145,18 @@ function isTabOn(to?: string): boolean {
 
       <div class="mh-sp"></div>
 
-      <button class="mh-search" type="button" title="搜索照片（⌘K）" @click="router.push('/search')">
+      <button class="mh-search" type="button" title="命令面板（Ctrl+K）" @click="ui.openPalette()">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true">
           <circle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="2" />
           <path d="M16 16l4.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
         </svg>
-        <span class="mh-search-txt">搜索照片</span>
+        <span class="mh-search-txt">搜索 / 命令</span>
+        <kbd class="mh-search-kbd">⌘K</kbd>
+      </button>
+
+      <!-- 2026-12：主题入口进顶栏 —— 以前换材质/配色只能回主页 -->
+      <button class="mh-icon-btn" type="button" title="主题 / 皮肤设置" aria-label="主题 / 皮肤设置" @click="ui.openTheme()">
+        <WorkspaceIcon name="palette" :size="16" />
       </button>
 
       <button
@@ -158,7 +166,7 @@ function isTabOn(to?: string): boolean {
         :title="`${username} · 账户设置`"
         @click="router.push('/home')"
       >
-        <span aria-hidden="true">👤</span>
+        <WorkspaceIcon name="user" :size="14" />
       </button>
     </div>
   </header>
@@ -382,6 +390,35 @@ body:not(.theme-dark) .mh {
   color: var(--fg);
   border-color: color-mix(in srgb, var(--c-accent) 40%, transparent);
 }
+/* 键帽：把「⌘K」写在控件上，快捷键才有人知道（以前只写在 title 里） */
+.mh-search-kbd {
+  padding: 1px 5px;
+  border-radius: 5px;
+  box-shadow: inset 0 0 0 1px var(--c-rule);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--fg-3, var(--fg-2));
+}
+
+/* —— 图标按钮（主题入口）—— 与搜索药丸同高，图标居中 —— */
+.mh-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: none;
+  color: var(--fg-2);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color var(--dur-2) var(--ease-out), background var(--dur-2) var(--ease-out);
+}
+.mh-icon-btn:hover {
+  color: var(--fg);
+  background: var(--hover, rgba(255, 255, 255, 0.055));
+}
 
 /* —— 用户 —— */
 .mh-user {
@@ -393,15 +430,15 @@ body:not(.theme-dark) .mh {
   padding: 0;
   border: none;
   background: linear-gradient(140deg, #b98a45, #6d4a2a);
+  color: #fff;
   cursor: pointer;
   flex-shrink: 0;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.3),
     0 2px 8px rgba(0, 0, 0, 0.35);
 }
-.mh-user span {
-  font-size: 12px;
-  opacity: 0.85;
+.mh-user svg {
+  opacity: 0.92;
 }
 
 /* 窄窗：分区导航横向滚动而不是换行（换行会把顶栏撑成两行，吸顶高度不稳定） */
@@ -429,6 +466,9 @@ body:not(.theme-dark) .mh {
     font-size: var(--fs-title);
   }
   .mh-search-txt {
+    display: none;
+  }
+  .mh-search-kbd {
     display: none;
   }
   .mh-search {

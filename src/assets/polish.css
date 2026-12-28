@@ -1,0 +1,156 @@
+/* ==========================================================================
+   界面精修层（polish.css · 2026-12）
+   ══════════════════════════════════════════════════════════════════════════
+   只做三件事，全部是**全局、跨页面、零组件改动**的收口：
+
+   1) 原生控件主题化 —— range / checkbox / radio / select 此前全部是 UA 默认外观
+      （主题弹窗里的滑块是系统蓝，与落日金强调色放在一起像另一个软件）。
+      这里统一到 --color-primary，并给足热区（拇指 16px）。
+   2) 键盘焦点环 —— 组件各自写了 focus-visible 的不受影响（特异性更高），
+      没写的（卡片、图标按钮、链接）统一补一圈。
+   3) 文本选区 / 细节 —— 选区色跟随强调色；数字与单位之间不再出现孤立换行。
+
+   约定：本文件**不定义任何颜色字面量**，一律引用 tokens.css / theme store 下发的
+   运行时令牌，因此换预设、换材质、切深浅都不会漏改。
+   顺序：必须在 main.css 之后引入（main.ts 已按此顺序），否则会被全局兜底覆盖。
+   ========================================================================== */
+
+/* ── 1. 滑块（range）────────────────────────────────────────────────────── */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: var(--thumb-size, 16px);
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+  /* 轨道用「已填充 / 未填充」两段表达进度：Chromium 走下面的渐变，
+     Firefox 走 ::-moz-range-progress，两条路径各自成立。 */
+  --range-track: color-mix(in srgb, var(--color-text, #fff) 16%, transparent);
+  --range-fill: var(--color-primary, #d4a24a);
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: var(--track-h, 4px);
+  border-radius: 999px;
+  background: var(--range-track);
+}
+
+input[type="range"]::-moz-range-track {
+  height: var(--track-h, 4px);
+  border-radius: 999px;
+  background: var(--range-track);
+}
+
+input[type="range"]::-moz-range-progress {
+  height: var(--track-h, 4px);
+  border-radius: 999px;
+  background: var(--range-fill);
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: var(--thumb-size, 16px);
+  height: var(--thumb-size, 16px);
+  margin-top: calc((var(--track-h, 4px) - var(--thumb-size, 16px)) / 2);
+  border-radius: 50%;
+  border: 2px solid var(--range-fill);
+  background: var(--color-surface, #fff);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+  transition: transform var(--dur-1, 90ms) var(--ease-out, ease-out),
+    box-shadow var(--dur-2, 180ms) var(--ease-out, ease-out);
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: calc(var(--thumb-size, 16px) - 4px);
+  height: calc(var(--thumb-size, 16px) - 4px);
+  border-radius: 50%;
+  border: 2px solid var(--range-fill);
+  background: var(--color-surface, #fff);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+}
+
+input[type="range"]:hover::-webkit-slider-thumb,
+input[type="range"]:active::-webkit-slider-thumb {
+  transform: scale(1.12);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32);
+}
+
+input[type="range"]:focus-visible {
+  outline: none;
+}
+
+input[type="range"]:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-primary, #d4a24a) 35%, transparent);
+}
+
+input[type="range"]:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ── 2. 勾选 / 单选 / 下拉 ─────────────────────────────────────────────── */
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--color-primary, #d4a24a);
+  cursor: pointer;
+}
+
+select {
+  cursor: pointer;
+}
+
+/* ── 3. 键盘焦点环（只补缺，不覆盖组件自己的）────────────────────────────
+   :focus-visible 的特异性是 (0,1,0)；组件 scoped 的 `.xxx:focus-visible` 是 (0,2,0)，
+   仍会照旧胜出。 */
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: var(--focus-ring, 2px) solid color-mix(in srgb, var(--color-primary, #d4a24a) 70%, transparent);
+  outline-offset: var(--focus-offset, 2px);
+}
+
+/* 输入类控件的焦点用「描边 + 外发光」而不是外框，避免与圆角边框重叠出双线 */
+input[type="text"]:focus-visible,
+input[type="search"]:focus-visible,
+input[type="password"]:focus-visible,
+input[type="email"]:focus-visible,
+input[type="number"]:focus-visible,
+input[type="tel"]:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: none;
+  border-color: color-mix(in srgb, var(--color-primary, #d4a24a) 60%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-primary, #d4a24a) 18%, transparent);
+}
+
+/* ── 4. 文本选区 / 排版细节 ───────────────────────────────────────────── */
+::selection {
+  background: color-mix(in srgb, var(--color-primary, #d4a24a) 28%, transparent);
+  color: inherit;
+}
+
+/* 数字 + 单位（如「340 张」「0.6 GB」）不再被拆到两行 */
+.stat-num,
+.ms-count,
+.mh-nav-n,
+.pm-range b {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 5. 减少动态效果：不动效的开关已经在 tokens.css 里把时长归零，
+        这里只补一条：滑块拇指的缩放也一并取消。 */
+@media (prefers-reduced-motion: reduce) {
+  input[type="range"]::-webkit-slider-thumb {
+    transition: none;
+  }
+  input[type="range"]:hover::-webkit-slider-thumb,
+  input[type="range"]:active::-webkit-slider-thumb {
+    transform: none;
+  }
+}

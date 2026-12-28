@@ -1499,7 +1499,7 @@ const organizePreview = computed(() => {
   flex: 1;
   min-height: 0;
   display: flex;
-  padding: 12px 16px 16px;
+  padding: 0 16px 0 4px;
   box-sizing: border-box;
 }
 .scan-tool-canvas > * {
@@ -1508,7 +1508,7 @@ const organizePreview = computed(() => {
 }
 @media (max-width: 900px) {
   .scan-tool-canvas {
-    padding: 10px 12px 12px;
+    padding: 0 10px 0 2px;
   }
 }
 

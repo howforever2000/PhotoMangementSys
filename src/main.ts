@@ -10,6 +10,9 @@ import "./assets/widget.css"; /* FEAT-110：Widget 仪表墙（--w-* / .ui-widge
 import "./assets/main.css";
 import "./assets/pm-dialog.css"; /* FEAT-086：共享弹窗样式（.pm-*） */
 import "./assets/auth.css"; /* FEAT-093：三张鉴权页共用样式（.auth-*） */
+/* 2026-12 界面精修层：原生控件主题化 + 键盘焦点环 + 选区。必须在 main.css /
+   pm-dialog.css 之后引入 —— 它只补缺（组件自己的规则特异性更高），顺序反了会被兜底盖掉。 */
+import "./assets/polish.css";
 /* FEAT-243：珍珠玻璃页面级设计层。全部规则作用域化在 `.pg` 之下（令牌 / 材质 /
    控件 / 仪器语法都带前缀），未加 `.pg` 的页面完全不受影响 —— 相册详情页
    （AlbumDetail）是第一个消费方，外壳、左栏与读数带都从这里取令牌。 */
