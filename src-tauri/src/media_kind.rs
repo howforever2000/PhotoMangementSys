@@ -22,8 +22,32 @@
 
 use std::path::Path;
 
-/// 静态图片扩展名（不含动图与视频）
-pub const STILL_IMAGE_EXTS: &[&str] = &["jpg", "jpeg", "png", "bmp", "heic", "heif", "tif", "tiff"];
+/// RAW 相机原始格式扩展名（L0 只抽**内嵌 JPEG 预览**，不解 Bayer）
+///
+/// 为什么不把 raw 直接写进 [`STILL_IMAGE_EXTS`]：两者语义不同 ——
+/// 前者「能解出一张图」（靠 `raw_probe` 抽预览），后者「解码器直接认这个容器」。
+/// 归到同一类会让「哪条链路能拿到什么样的像素」变得不可推理；分类上仍算静态图
+///（见 [`kind_of_ext`]），因为对外它们就是一张图。
+///
+/// 只收三大厂 + 主流：小众格式收进来解不了，只会制造「能导入、打不开」。
+pub const RAW_EXTS: &[&str] = &[
+    // SONY
+    "arw", "srf", "sr2",
+    // Canon
+    "cr2", "cr3", "crw",
+    // Nikon
+    "nef", "nrw",
+    // 主流其他
+    "dng", "raf", "orf", "rw2", "pef", "srw",
+];
+
+/// 静态图片扩展名（不含动图与视频；含 RAW —— 对外它就是要显示的一张图）
+pub const STILL_IMAGE_EXTS: &[&str] = &[
+    "jpg", "jpeg", "png", "bmp", "heic", "heif", "tif", "tiff",
+    // RAW 家族（值展开自 RAW_EXTS，避免两处手抄漂移）
+    "arw", "srf", "sr2", "cr2", "cr3", "crw", "nef", "nrw", "dng", "raf", "orf", "rw2", "pef",
+    "srw",
+];
 
 /// 动图扩展名（gif 与动态 webp；静态 webp 也归入此类，见 [`kind_of_ext`] 注释）
 pub const ANIMATED_EXTS: &[&str] = &["gif", "webp"];
@@ -108,6 +132,20 @@ pub fn is_still_image(path: impl AsRef<Path>) -> bool {
     kind_of(path) == Some(MediaKind::Image)
 }
 
+/// 扩展名是否 RAW 家族
+pub fn is_raw_ext(ext: &str) -> bool {
+    RAW_EXTS.contains(&ext.to_ascii_lowercase().as_str())
+}
+
+/// 路径是否 RAW 家族（`imgio` 据此把解码分给 `raw_probe`）
+pub fn is_raw_path(path: impl AsRef<Path>) -> bool {
+    path.as_ref()
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(is_raw_ext)
+        .unwrap_or(false)
+}
+
 /// 是否可视媒体（静态图 / 动图 / 视频）
 ///
 /// 供相册浏览、统计、缩略图生成使用。
@@ -144,6 +182,18 @@ mod tests {
             assert_eq!(kind_of(p), Some(MediaKind::Image), "{p}");
             assert!(is_still_image(p));
         }
+    }
+
+    /// RAW 也算「能解出一张图」—— L0 抽内嵌预览，不解 Bayer。
+    /// 这条守的是「相册里能看见 RAW」：漏了它，`is_decodable_image` 会把 RAW 挡在门外。
+    #[test]
+    fn raw_counted_as_image() {
+        for p in ["a.ARW", "b.nef", "c.CR3", "d.dng", "e.cr2", "f.raf", "g.orf"] {
+            assert_eq!(kind_of(p), Some(MediaKind::Image), "{p}");
+            assert!(is_decodable_image(p), "{p}");
+            assert!(is_raw_path(p), "{p}");
+        }
+        assert!(!is_raw_path("a.jpg"), "普通图片不该被判成 RAW");
     }
 
     #[test]

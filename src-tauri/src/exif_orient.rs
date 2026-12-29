@@ -64,6 +64,20 @@ use exif;
 /// 单独成函数的原因：调用点常常已经在别处持有 `&Path`，而 JPEG 头必须重新按流读
 /// —— 无法复用已解码的图像。
 pub fn read_orientation(path: &Path) -> Option<u32> {
+    if let Some(o) = read_container_orientation(path) {
+        return Some(o);
+    }
+    // RAW 兜底：ARW/NEF/CR2 本身就是 TIFF，上面的容器读取已覆盖；
+    // **CR3 是 ISO-BMFF**，文件头没有 IFD 可读，它的 EXIF 只存在于内嵌预览 JPEG 里，
+    // 所以这里改用预览的 APP1 段（同 `raw_probe::jpeg_exif_orientation`）。
+    if crate::media_kind::is_raw_path(path) {
+        return crate::raw_probe::orientation(path).map(u32::from);
+    }
+    None
+}
+
+/// 按容器（JPEG APP1 / TIFF IFD0）读 Orientation；不做 RAW 特判
+fn read_container_orientation(path: &Path) -> Option<u32> {
     let file = std::fs::File::open(path).ok()?;
     let mut reader = std::io::BufReader::new(file);
     let exif = exif::Reader::new().read_from_container(&mut reader).ok()?;

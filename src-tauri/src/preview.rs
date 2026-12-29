@@ -40,8 +40,10 @@ fn preview_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 }
 
 /// 该原图是否必须走预览（WebView2 不认识的格式）
+///
+/// RAW 也在列：Chromium 同样不认识 `.ARW/.CR3/.NEF`，直接喂原文件就是一片空白。
 pub fn needs_preview(path: &Path) -> bool {
-    crate::heic::is_heif_path(path)
+    crate::heic::is_heif_path(path) || crate::media_kind::is_raw_path(path)
 }
 
 /// 确保预览存在，返回可交给前端的本地路径
@@ -115,6 +117,21 @@ fn decode_limited(path: &Path, max_edge: u32) -> Result<image::RgbImage, String>
     let oriented = |img: image::DynamicImage| -> image::DynamicImage {
         crate::exif_orient::apply_orientation(img, orientation)
     };
+
+    // RAW：默认用相机内嵌预览（毫秒级）；只有当「要的边比内嵌预览还大」且装了解码包时，
+    // 才值得动用真解码（42MP 一张约 4s）—— 预览按 max_edge 分档缓存，慢的只慢第一次。
+    if crate::media_kind::is_raw_path(path) && crate::raw_codec::installed() {
+        let preview_edge = crate::raw_probe::extract(path)
+            .map(|p| p.w.max(p.h))
+            .unwrap_or(0);
+        if preview_edge < max_edge {
+            if let Ok(img) = crate::raw_codec::decode_full(path, max_edge) {
+                // 解码器按 user_flip=0 出**未转正**像素，统一在这里转正
+                return Ok(oriented(img).to_rgb8());
+            }
+            // 解码失败（坏文件/超时）→ 回落内嵌预览，不让大图白白打不开
+        }
+    }
 
     if is_jpeg_by_magic(path) {
         if let Ok(small) = crate::thumbnail::decode_jpeg_scaled_pub(path, max_edge) {

@@ -351,6 +351,36 @@ fn specs() -> Vec<DlSpec> {
         pin: None,
     }];
 
+    // 可选 RAW 解码组件（本仓库 Release 资产，与 win 侧车同源分发）
+    //
+    // 落位到 `rawcodec/` 而不是模型根目录：它不是一个 onnx 模型，
+    // 混在模型堆里会让「打开模型目录」看到一堆 exe/dll。
+    // 版本号写进资产路径（`rawcodec-1.0`），换解码器版本 = 换 URL，
+    // 不用改主程序版本 —— 这是「新机身支持不必发整包」的落地方式。
+    const RAW_CODEC: &[DlFile] = &[
+        // exe 与 dll 必须同目录（dll 由 exe 自己按工作目录加载）
+        DlFile {
+            remote: "",
+            local: "rawcodec/raw-dec.exe",
+            abs_url: Some(
+                "https://github.com/howforever2000/PhotoMangementSys/releases/download/rawcodec-1.0/raw-dec.exe",
+            ),
+            // 下限只挡「错误页/半包」；发布后把真实 sha256 填进 pin，
+            // 与其它模型一样获得「同尺寸损坏」也能拦住的能力
+            expect_min: 60_000,
+            pin: None,
+        },
+        DlFile {
+            remote: "",
+            local: "rawcodec/libraw.dll",
+            abs_url: Some(
+                "https://github.com/howforever2000/PhotoMangementSys/releases/download/rawcodec-1.0/libraw.dll",
+            ),
+            expect_min: 700_000,
+            pin: None,
+        },
+    ];
+
     vec![
         DlSpec {
             name: "person-det",
@@ -466,6 +496,21 @@ fn specs() -> Vec<DlSpec> {
             files: EYE_CLOSED,
             required: false,
             expect_bytes: 46_164,
+        },
+        // 可选 RAW 解码包：只在「要真像素」时才需要
+        //
+        // 不装也能用：相册靠 `raw_probe` 抽相机内嵌的 JPEG 预览（常驻 0 体积），
+        // 装了解码器才有去马赛克后的真像素（放大/导出/调色前级）。
+        // 命名用 `local-` 前缀 = 创意工坊分区（`modelCatalog.ts` 的判据），
+        // 因此它只会出现在创意工坊「本地模型」列表里，不污染扫描侧的识别模型清单。
+        DlSpec {
+            name: "local-raw-codec",
+            label: "RAW 解码 · 相机原始格式",
+            note: "约 2MB · SONY/Canon/Nikon 的 ARW·CR3·NEF 出真像素；不装也能看图（用相机内嵌预览）",
+            repo: "",
+            files: RAW_CODEC,
+            required: false,
+            expect_bytes: 2_200_000,
         },
     ]
 }

@@ -35,6 +35,10 @@ mod geo_index;
 // FEAT-142：HEIC/HEIF 解码（Windows 系统编解码器通道）
 mod heic;
 mod imgio;
+/// RAW 容器「读箱子」：只抽相机内嵌的 JPEG 预览，不解 Bayer（常驻 0 体积）
+mod raw_probe;
+/// 可选 RAW 解码包：独立子进程按需拉起（约 2MB，创意工坊里安装）
+mod raw_codec;
 mod logger;
 mod media_kind;
 mod model_dl;
@@ -215,6 +219,16 @@ use ai_studio::{
 // FEAT-178：资源使用情况面板命令（FEAT-179：+ service_control 启停）
 use sys_monitor::{open_dev_resource_window, resource_usage_snapshot, service_control};
 
+
+/// 可选 RAW 解码包的状态（前端「已装/未装 + 版本」展示用）
+///
+/// 只读查询，不触发安装：安装走既有的 `start_model_download`
+/// （组件已登记在 `model_dl` 的下载表里，名为 `local-raw-codec`），
+/// 这样多镜像、断点续传、进度事件、取消全部不用重写一遍。
+#[tauri::command]
+fn raw_codec_status() -> raw_codec::RawCodecStatus {
+    raw_codec::status()
+}
 
 /// 缩略图缓存目录名（位于 app_data_dir 下）
 pub(crate) const THUMBS_DIR: &str = "thumbs";
@@ -816,6 +830,7 @@ pub fn run() {
             set_model_sources,
             detect_npu_hardware,
             model_dir,
+            raw_codec_status,
             // 应用内更新（检查 / 状态 / 下载 / 取消 / 安装 / 下载目录）
             update::check_update,
             update::update_state,

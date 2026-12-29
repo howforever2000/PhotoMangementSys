@@ -39,6 +39,24 @@ pub fn open_any(path: &Path) -> Result<image::DynamicImage, String> {
 ///
 /// 传入 `path` 只用于 HEIF 分支（WIC 从文件读，不重复占用内存）。
 pub fn open_memory(path: &Path, bytes: &[u8]) -> Result<image::DynamicImage, String> {
+    // RAW：容器里找相机内嵌的预览 JPEG（不解 Bayer）。抽不到预览时才落到可选的解码包。
+    // 分支放在这里而不是各个调用点，理由与 HEIC 相同：缩略图 / 预览 / 影调 / 人像
+    // 四条链路只改一个地方就同时支持（见本文件头注释）。
+    if crate::media_kind::is_raw_path(path) {
+        return match crate::raw_probe::extract(path) {
+            Ok(preview) => image::load_from_memory(&preview.bytes)
+                .map_err(|e| format!("RAW 内嵌预览解码失败: {e}")),
+            Err(e) => {
+                // 兜底：装了可选解码包就直接出真像素；没装则明确告诉用户去哪儿装
+                if crate::raw_codec::installed() {
+                    crate::raw_codec::decode_full(path, 0)
+                } else {
+                    Err(format!("{e}；可在创意工坊「本地模型」安装 RAW 解码包（约 2 MB）"))
+                }
+            }
+        };
+    }
+
     // 只认**魔数**，不认扩展名：`.heic` 名字下装着 JPEG 的情况同样要能读（同 BUG-2026-1027-004）
     if crate::heic::is_heif_bytes(bytes) {
         return crate::heic::decode(path);
@@ -51,6 +69,12 @@ pub fn open_memory(path: &Path, bytes: &[u8]) -> Result<image::DynamicImage, Str
 /// 优先用格式头（JPEG SOF / PNG IHDR / WebP / HEIF ispe），读不到再退回整解码。
 /// 供「保留分辨率最高那张」这类判断使用 —— 全库逐张解码只为拿宽高是不可接受的。
 pub fn probe_dimensions(path: &Path) -> Option<(u32, u32)> {
+    // RAW 的尺寸在 IFD0（传感器宽高），读预览头只能拿到预览尺寸 —— 先问 raw_probe
+    if crate::media_kind::is_raw_path(path) {
+        if let Some(d) = crate::raw_probe::dims(path) {
+            return Some(d);
+        }
+    }
     let head = read_head(path, 4096)?;
     if let Some(d) = jpeg_dimensions(&head) {
         return Some(d);
