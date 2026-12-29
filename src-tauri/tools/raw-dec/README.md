@@ -12,24 +12,34 @@
 
 ## 构建（Windows x64）
 
+**推荐：交叉构建（Linux/macOS，一条命令，产物是单文件）**
+
+```bash
+LLVM_MINGW=/path/to/llvm-mingw-*-ucrt-ubuntu-22.04-x86_64 ./build.sh
+```
+
+脚本会下载 zlib + LibRaw 源码 → 用 llvm-mingw 的 `x86_64-w64-mingw32-clang++`
+`-static` 编成**单文件 exe**（LibRaw + zlib 全进二进制，只依赖系统 UCRT），
+strip 后约 **1.5 MB**，并打印依赖检查与 sha256。
+
+**备选：MSVC**
+
 ```powershell
 # 需要：VS 2022 (MSVC) + PowerShell 5+
-cd src-tauri\tools\raw-dec
 .\build.ps1
 ```
 
-脚本会：下载 LibRaw Win64 发布包 → 找 `libraw.lib / libraw.dll / libraw.h` → vswhere 定位 cl →
-`cl /EHsc /O2 /MT /std:c++17` 编译 → 产物拷到 `dist/rawcodec/` → 跑 `--version` 自检 →
-打印两个文件的 sha256。
+注意 build.ps1 走的是 DLL 版 LibRaw（`raw-dec.exe` + `libraw.dll` 两个文件）；
+实际发布以 build.sh 的单文件版为准（`model_dl.rs` 的 `RAW_CODEC` 只登记一个文件）。
 
 ## 发布
 
-```powershell
-gh release create rawcodec-1.0 dist/rawcodec/raw-dec.exe dist/rawcodec/libraw.dll `
-  --repo howforever2000/PhotoMangementSys --title "RAW 解码组件 1.0" --notes "LibRaw <版本>"
+```bash
+gh release create rawcodec-1.0 dist/rawcodec/raw-dec.exe \
+  --repo howforever2000/PhotoMangementSys --title "RAW 解码组件 1.0" --notes "LibRaw 0.22.3 静态单文件"
 ```
 
-然后把 `build.ps1` 打印的 **expect_min（字节数）与 sha256** 回填到
+然后把 `build.sh` 打印的 **字节数与 sha256** 回填到
 `src-tauri/src/model_dl.rs` 的 `RAW_CODEC`（`pin: None` → `Some(HfPin { … })`），
 否则只能挡「错误页/半包」，挡不住「同尺寸损坏」。
 

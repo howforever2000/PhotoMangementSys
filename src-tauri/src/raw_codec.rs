@@ -16,7 +16,7 @@
 //! ## 体积账
 //!
 //! 常驻 0：不装包时 `media_kind` 照样把 RAW 当图片（走 `raw_probe` 抽内嵌预览），
-//! 相册看得见、筛得到。装包后多一个 `app_data/vcr-models/rawcodec/` 目录（约 2MB），
+//! 相册看得见、筛得到。装包后多一个 `app_data/vcr-models/rawcodec/` 目录（约 1.5MB），
 //! 删掉即退回「只看预览」。
 //!
 //! ## 为什么不按厂商拆三个包

@@ -101,7 +101,7 @@ watch(
     </div>
 
     <p class="ai-note ai-note-block">
-      约 2 MB · 装上后 SONY <code>.ARW</code> / Canon <code>.CR3</code> / Nikon <code>.NEF</code>
+      约 1.5 MB · 装上后 SONY <code>.ARW</code> / Canon <code>.CR3</code> / Nikon <code>.NEF</code>
       能出真像素（去马赛克后的 sRGB），用于放大、导出与后续调色。
       <b>不装也能看图</b>——相册会读相机内嵌的预览图。
     </p>

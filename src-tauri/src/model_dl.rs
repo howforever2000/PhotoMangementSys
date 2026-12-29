@@ -357,29 +357,21 @@ fn specs() -> Vec<DlSpec> {
     // 混在模型堆里会让「打开模型目录」看到一堆 exe/dll。
     // 版本号写进资产路径（`rawcodec-1.0`），换解码器版本 = 换 URL，
     // 不用改主程序版本 —— 这是「新机身支持不必发整包」的落地方式。
-    const RAW_CODEC: &[DlFile] = &[
-        // exe 与 dll 必须同目录（dll 由 exe 自己按工作目录加载）
-        DlFile {
-            remote: "",
-            local: "rawcodec/raw-dec.exe",
-            abs_url: Some(
-                "https://github.com/howforever2000/PhotoMangementSys/releases/download/rawcodec-1.0/raw-dec.exe",
-            ),
-            // 下限只挡「错误页/半包」；发布后把真实 sha256 填进 pin，
-            // 与其它模型一样获得「同尺寸损坏」也能拦住的能力
-            expect_min: 60_000,
-            pin: None,
-        },
-        DlFile {
-            remote: "",
-            local: "rawcodec/libraw.dll",
-            abs_url: Some(
-                "https://github.com/howforever2000/PhotoMangementSys/releases/download/rawcodec-1.0/libraw.dll",
-            ),
-            expect_min: 700_000,
-            pin: None,
-        },
-    ];
+    const RAW_CODEC: &[DlFile] = &[DlFile {
+        remote: "",
+        local: "rawcodec/raw-dec.exe",
+        abs_url: Some(
+            "https://github.com/howforever2000/PhotoMangementSys/releases/download/rawcodec-1.0/raw-dec.exe",
+        ),
+        // 单文件静态链（LibRaw 0.22.3 + zlib 打进 exe，只依赖系统 UCRT）：
+        // 没有 DLL 就少一类「找不到 libraw.dll」的现场问题，也不必管工作目录。
+        // 有 pin 时 expect_min 同时是**精确长度**，清理缓存/校验都靠它。
+        expect_min: 1_513_984,
+        pin: Some(HfPin {
+            revision: "rawcodec-1.0",
+            sha256: "4c66b8d08ee852577aefc25a2105f0971b9376621937cf5a5022d98f17b46e7a",
+        }),
+    }];
 
     vec![
         DlSpec {
@@ -506,11 +498,11 @@ fn specs() -> Vec<DlSpec> {
         DlSpec {
             name: "local-raw-codec",
             label: "RAW 解码 · 相机原始格式",
-            note: "约 2MB · SONY/Canon/Nikon 的 ARW·CR3·NEF 出真像素；不装也能看图（用相机内嵌预览）",
+            note: "约 1.5MB · SONY/Canon/Nikon 的 ARW·CR3·NEF 出真像素；不装也能看图（用相机内嵌预览）",
             repo: "",
             files: RAW_CODEC,
             required: false,
-            expect_bytes: 2_200_000,
+            expect_bytes: 1_513_984,
         },
     ]
 }

@@ -51,7 +51,7 @@ pub fn open_memory(path: &Path, bytes: &[u8]) -> Result<image::DynamicImage, Str
                 if crate::raw_codec::installed() {
                     crate::raw_codec::decode_full(path, 0)
                 } else {
-                    Err(format!("{e}；可在创意工坊「本地模型」安装 RAW 解码包（约 2 MB）"))
+                    Err(format!("{e}；可在创意工坊「本地模型」安装 RAW 解码包（约 1.5 MB）"))
                 }
             }
         };

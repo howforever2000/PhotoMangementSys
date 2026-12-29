@@ -15,7 +15,7 @@
 | 层 | 做什么 | 体积 | 是否默认 |
 |---|---|---|---|
 | **L0 读箱子** | 从 RAW 容器里抽出**相机自己写进去的 JPEG 预览** | **+0**（纯 Rust 解析，无依赖） | 内置 |
-| **L1 解得出** | 真去马赛克出像素（LibRaw 独立子进程） | 约 **2MB**，装在 `vcr-models/rawcodec/` | 可选，创意工坊里点一下装 |
+| **L1 解得出** | 真去马赛克出像素（LibRaw 独立子进程） | 约 **1.5MB**（单文件静态 exe），装在 `vcr-models/rawcodec/` | 可选，创意工坊里点一下装 |
 
 拆包轴是「看得见 / 解得出」，**不是「索尼 / 佳能 / 尼康」**：LibRaw 是单体库，三家的解码器在同一份代码里，按厂商拆既不省体积，又把发布矩阵乘 3。
 
@@ -56,6 +56,8 @@ RAW 文件本质是「一坨传感器数据 + 几张厂商塞进去的 JPEG 预�
 
 实现要点：
 
+- 产物是**单文件静态 exe**：LibRaw 0.22.3 + zlib 全静态链（关掉 jpeg/lcms/openmp），
+  只依赖系统 UCRT —— 没有 `libraw-*.dll` 就少一类「找不到 DLL / 工作目录不对」的现场问题；
 - `raw_codec.rs`：`status()/installed()`、`decode_full(path,max_edge)`——子进程 + **20s 超时强杀** + `DECODE_GATE` 串行互斥（RAW 内存峰值是 JPEG 的 3~6 倍，不能和 `GEN_GATE` 混算）+ `MAX_PIXELS=120M` 预检 + 临时 PPM；
 - 传输格式用 **P6 PPM**：两端都不用带编码器（C++ 侧手写 8 字节头，Rust 侧手写解析），也不必给主包开 `image/tiff` feature；
 - `tools/raw-dec/main.cpp`：LibRaw C API，`output_bps=8`、`output_color=1`、`use_camera_wb=1`、`user_qual=3`、`highlight=0`、**`user_flip=0`**（朝向统一由 Rust 侧按 EXIF 转，否则「库转了 + 我们又转一次」只在竖拍上翻车）；
@@ -73,7 +75,9 @@ RAW 文件本质是「一坨传感器数据 + 几张厂商塞进去的 JPEG 预�
 - v1 只出 **8bit sRGB**，不进 16bit 线性链路（与第八节一致）；RAW 的「导出」目前等于**复制原文件**（导出是字节拷贝，不重编码）。
 - **Nikon HE / HE\***（Z8/Z9/Z6III 等）官方 LibRaw 只支持 standard compression，解不了；这类文件仍能看图（L0 预览）。
 - 内嵌预览不是「编辑级画质」：要放大 / 调色前级接真像素，得装 L1。
-- 二进制尚未发布：`model_dl.rs` 里 `pin` 仍为 `None`、URL 指向 Release tag `rawcodec-1.0`，需在 Windows 上跑 `tools/raw-dec/build.ps1` 后 `gh release create` 并回填 sha256。
+- 二进制已发布：Release tag **`rawcodec-1.0`** 的单资产 `raw-dec.exe`（1,513,984 字节，
+  sha256 `4c66b8d0…7b46e7a`），`model_dl.rs` 已 pin 死长度与哈希。
+  **Windows 侧尚未实机跑过**（发布机为 Linux 交叉编译 + Linux 版同源代码解真实 ARW 验证）。
 
 ## 6. 验证记录
 
@@ -84,4 +88,5 @@ RAW 文件本质是「一坨传感器数据 + 几张厂商塞进去的 JPEG 预�
 | 真样本 SONY ARW 43MB 抽预览 | 6ms，1616×1080，`dims=8000×5320` |
 | 真样本 Canon CR3 28MB（EOS M50）抽预览 | 得 6000×4000 预览（走兜底扫描路径） |
 | `raw-dec` 在 Linux 用 LibRaw 0.21.4 源码静态库实跑 | 4s 出 7968×5320 8bit PPM，JSON 正常 |
-| Windows `build.ps1` / `vue-tsc` | **未执行**（本次开发环境无 MSVC / 无 node_modules） |
+| Windows exe 交叉构建 + 发布 | 1,513,984 字节；imports 只有 UCRT/KERNEL32/WS2_32；公开下载回读 sha256 一致 |
+| Windows 实机跑 exe / `vue-tsc` | **未执行**（无 Windows 环境 / 无 node_modules） |
