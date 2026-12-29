@@ -12434,7 +12434,25 @@
       ],
       "created_at": "2026-12-22",
       "updated_at": "2026-12-22"
+    },
+    {
+      "id": "FEAT-304",
+      "name": "RAW 看得见 + 可选解码包：内嵌预览抽取（常驻 0 体积）与 LibRaw 子进程组件（约 2MB，创意工坊可装）",
+      "module": "src-tauri/src/{raw_probe.rs, raw_codec.rs, media_kind.rs, imgio.rs, exif_orient.rs, preview.rs, model_dl.rs, lib.rs}、src-tauri/tools/raw-dec/{main.cpp, build.ps1, README.md}、src/components/workshop/ai/RawCodecCard.vue、src/utils/{modelCatalog.ts, photoSrc.ts}、src/components/settings/ModelDownloadRows.vue、src/views/AiWorkbench.vue、docs/FEAT-304-RAW看得见与可选解码包.md",
+      "status": "done",
+      "purpose": "用户要求相册里能看见 .ARW/.CR3/.NEF，但不愿为此增加软件常驻体积；问「御三家的 RAW 做成插件按需拉取」是否可行。结论：拆包轴不是厂商而是『看得见/解得出』——L0 纯 Rust 抽相机内嵌 JPEG 预览（+0 体积，内置）；L1 LibRaw 独立子进程出真像素（约 2MB，装在 vcr-models/rawcodec，创意工坊里点一下装）。不推翻设计定稿第八节（不做 16bit 线性工作流），v1 只出 8bit sRGB；不按厂商拆三个包，不上官方 SDK。",
+      "implementation": {
+        "L0 raw_probe（首次预览抽取）": "TIFF 家族走 IFD0→SubIFD→IFD1 链读 0x0201/0x0202；CR3（ISO-BMFF）读 moov/trak/mdia/minf/stbl 的 stsd+stsz+stco/co64+stsc；兜底全文件扫 FFD8..FFD9 取最大 JPEG。损坏文件返回 Err 不 panic。dims() 沿 IFD 链取面积最大宽高对（实测修复 SONY ARW 只读到 1616×1080 的问题，正确返回 8000×5320）。",
+        "接线单一真相点": "media_kind 新增 RAW_EXTS 并入 STILL_IMAGE_EXTS（arw/srf/sr2/cr2/cr3/crw/nef/nrw/dng/raf/orf/rw2/pef/srw）+ is_raw_ext/is_raw_path；imgio::open_memory 最前面加 RAW 分支（同 HEIC 分流处），抽预览→image::load_from_memory，抽不到且装了包→decode_full，否则报错并提示去创意工坊装包；preview.rs needs_preview 与 photoSrc.ts NEEDS_PREVIEW 加 RAW（Chromium 直喂 RAW 是白屏）；exif_orient 拆出 read_container_orientation，RAW 兜底读预览 APP1（CR3 文件头无 IFD）。",
+        "L1 raw_codec（子进程）": "pack_dir=vcr-models/rawcodec；installed() 只看 exe；status()+RawCodecStatus(camelCase, version 由 exe --version 自报)；decode_full：20s 超时强杀 + DECODE_GATE 串行 + MAX_PIXELS=120M 内存预检 + 临时 P6 PPM + parse_ppm（8bit/16bit 大端）。选 PPM 的理由：两端都不必带编码器，也不用给 image crate 开 tiff feature。",
+        "raw-dec（tools/raw-dec）": "LibRaw C API 外壳，--in/--out/--bps/--version；params：output_bps=8、output_color=1、use_camera_wb=1、user_qual=3、highlight=0、user_flip=0（朝向统一交给 Rust，避免双重转正）；stdout 打 JSON。build.ps1 下载 LibRaw Win64 → vswhere 找 MSVC → cl /MT /O2 编译 → dist/rawcodec → --version 自检 → 打印 sha256 并提示 gh release create rawcodec-1.0。",
+        "下载与前端入口": "model_dl 新增 RAW_CODEC（rawcodec/raw-dec.exe expect_min 60000、rawcodec/libraw.dll expect_min 700000，abs_url 指向 releases/download/rawcodec-1.0，pin 待回填）+ DlSpec local-raw-codec（required=false，expect_bytes≈2.2MB）；local- 前缀=创意工坊分区。前端 RawCodecCard.vue（单按钮下载/进度/已装版本/打开组件目录）挂在 AiWorkbench 的 modelPanelOpen 面板；modelCatalog 新增 OPTIONAL_PACKS/isOptionalPack，ModelDownloadRows 统计剔除可选包并加「可选」标签（避免常驻『缺 1 项』红点、避免一键补全连带下几百兆）。",
+        "preview 何时用真解码": "仅当『请求边 > 内嵌预览长边』且装了包才 decode_full（42MP 约 4s），失败回落预览；返回前统一 oriented() 转正。预览按 max_edge 分档缓存，慢的只慢第一次。"
+      },
+      "verification": "raw_probe 单测 7/7、media_kind 单测 9/9（独立 rustc --test 跑）；真样本 SONY ARW 43MB：抽预览 6ms/1616×1080，dims=8000×5320；真样本 Canon CR3 28MB（EOS M50）：得 6000×4000 预览；raw-dec 在 Linux 用 LibRaw 0.21.4 源码静态库实跑：4s 出 7968×5320 8bit PPM。未在 Windows 跑 build.ps1、未跑 vue-tsc/cargo（开发环境无 MSVC/node_modules）。",
+      "limits": "v1 只 8bit sRGB，不进 16bit 线性链路；RAW 导出=复制原文件（导出为字节拷贝）；Nikon HE/HE* 官方只支持 standard compression，解不了（仍可看图）；二进制与 Release tag rawcodec-1.0 尚未产出，pin 仍为空。",
+      "date": "2026-12-29"
     }
   ],
-  "updated": "2026-12-28T19:46:17+08:00"
+  "updated": "2026-12-29"
 }
