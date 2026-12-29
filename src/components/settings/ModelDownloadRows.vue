@@ -16,7 +16,12 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useContentStore } from "../../stores/content";
 import { useNotify } from "../../composables/useNotify";
-import { isWorkshopModel, modelsInArea, type ModelArea } from "../../utils/modelCatalog";
+import {
+  isOptionalPack,
+  isWorkshopModel,
+  modelsInArea,
+  type ModelArea,
+} from "../../utils/modelCatalog";
 import type { ModelDlStatus } from "../../types/content";
 
 const props = withDefaults(
@@ -36,8 +41,15 @@ const downloads = computed(() => {
   const inArea = modelsInArea(store.modelDownloads, props.area);
   return props.onlyNames ? inArea.filter((d) => props.onlyNames?.includes(d.name)) : inArea;
 });
-const allReady = computed(() => downloads.value.length > 0 && downloads.value.every((d) => d.done));
-const missing = computed(() => downloads.value.filter((d) => !d.done));
+/**
+ * 统计口径剔除可选组件（RAW 解码包）：它照常渲染，但不算「缺失」。
+ * 理由见 `modelCatalog.ts::OPTIONAL_PACKS` —— 不装也能看图，不该逼人下载。
+ */
+const requiredDownloads = computed(() => downloads.value.filter((d) => !isOptionalPack(d.name)));
+const allReady = computed(
+  () => requiredDownloads.value.length > 0 && requiredDownloads.value.every((d) => d.done),
+);
+const missing = computed(() => requiredDownloads.value.filter((d) => !d.done));
 const missingBytes = computed(() =>
   missing.value.reduce((sum, d) => sum + Math.max(0, d.total - d.bytes), 0),
 );
@@ -125,6 +137,7 @@ defineExpose({ allReady, missing, downloadAllMissing });
         <span class="dl-name">
           <b>{{ d.label || d.name }}</b>
           <span v-if="d.required" class="dl-tag">必需</span>
+          <span v-if="isOptionalPack(d.name)" class="dl-tag">可选</span>
           <em class="dl-note">{{ d.note }}</em>
         </span>
 

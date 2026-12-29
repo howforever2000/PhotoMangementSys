@@ -10,12 +10,18 @@
  * 因此 HEIC/HEIF 改走「后端渲染缓存 JPEG」这条路（`ensure_photo_preview`），
  * 其余格式仍直连原文件（零额外开销）。
  *
+ * ## RAW 同理（2026-12-29）
+ *
+ * `.ARW/.CR3/.NEF` 直接丢给 Chromium 同样是空白。后端 `raw_probe` 会先抽相机内嵌的
+ * JPEG 预览（不装解码包也有图），装了可选解码包则出真像素 —— 前端只管走同一条预览路径。
+ *
  * 结果按原图路径缓存，同一张照片反复打开只 invoke 一次。
  */
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 
-/** WebView 不认识的格式（需要后端渲染预览） */
-const NEEDS_PREVIEW = /\.(heic|heif|hif)$/i;
+/** WebView 不认识的格式（需要后端渲染预览）：HEIC 家族 + RAW 家族 */
+const NEEDS_PREVIEW =
+  /\.(heic|heif|hif|arw|srf|sr2|cr2|cr3|crw|nef|nrw|dng|raf|orf|rw2|pef|srw)$/i;
 
 const urlCache = new Map<string, string>();
 const inflight = new Map<string, Promise<string>>();

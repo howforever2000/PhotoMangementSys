@@ -46,6 +46,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 import AppHeader from "../components/ui/AppHeader.vue";
 import LocalModelHint from "../components/workshop/ai/LocalModelHint.vue";
+import RawCodecCard from "../components/workshop/ai/RawCodecCard.vue";
 import RecipePicker from "../components/workshop/ai/RecipePicker.vue";
 import JobStepsPanel from "../components/workshop/ai/JobStepsPanel.vue";
 import WorkbenchCompare from "../components/workshop/ai/WorkbenchCompare.vue";
@@ -1808,6 +1809,8 @@ const previewNote = computed(() => {
                   <!-- 不传 ids = 创意工坊公共模型下载列表（全部 local-* 本地增强模型），
                        不再按本链只列一个模型。 -->
                   <LocalModelHint v-if="modelPanelOpen" />
+                  <!-- 可选组件：RAW 解码包单独一张卡，避免被「一键补全」连带下载几百兆 -->
+                  <RawCodecCard v-if="modelPanelOpen" />
                 </div>
               </template>
 

@@ -69,6 +69,20 @@ export function isWorkshopModel(name: string): boolean {
   return name.startsWith(WORKSHOP_MODEL_PREFIX);
 }
 
+/**
+ * 可选组件：挂在创意工坊分区里，但**不参与「全部就绪 / 缺失 N 项」的统计**。
+ *
+ * 判定理由：RAW 解码包不装也能看图（相册读相机内嵌预览），把它算进「缺失」会让
+ * 每个工坊用户的顶部横幅永远显示「缺 1 个组件」，逼着人下 2MB 就为消掉一个红点。
+ * 列表里照常出现（带「可选」标签 + 自己的下载按钮）。
+ */
+export const OPTIONAL_PACKS: ReadonlySet<string> = new Set(["local-raw-codec"]);
+
+/** 某个下载项是不是可选组件 */
+export function isOptionalPack(name: string): boolean {
+  return OPTIONAL_PACKS.has(name);
+}
+
 /** 某个下载项是不是运行时组件（不参与任何模型列表） */
 export function isRuntimeComponent(name: string): boolean {
   return RUNTIME_COMPONENTS.has(name);
