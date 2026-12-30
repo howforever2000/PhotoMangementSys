@@ -12452,7 +12452,52 @@
       "verification": "raw_probe 单测 7/7、media_kind 单测 9/9（独立 rustc --test 跑）；真样本 SONY ARW 43MB：抽预览 6ms/1616×1080，dims=8000×5320；真样本 Canon CR3 28MB（EOS M50）：得 6000×4000 预览；raw-dec 在 Linux 用 LibRaw 0.21.4 源码静态库实跑：4s 出 7968×5320 8bit PPM。未在 Windows 跑 build.ps1、未跑 vue-tsc/cargo（开发环境无 MSVC/node_modules）。",
       "limits": "v1 只 8bit sRGB，不进 16bit 线性链路；RAW 导出=复制原文件（导出为字节拷贝）；Nikon HE/HE* 官方只支持 standard compression，解不了（仍可看图）；二进制与 Release tag rawcodec-1.0 尚未产出，pin 仍为空。",
       "date": "2026-12-29"
+    },
+    {
+      "id": "FEAT-305",
+      "name": "5.9.0：RAW 导入开关（prefs.json 后端单一判定 + 三处遍历统一）+ 组件包不顶应用版本（/releases 列表按 semver 选）+ raw-dec 1.0.1 Unicode 路径",
+      "module": "src-tauri/src/{app_prefs.rs, lib.rs, vision.rs, thumbnail.rs, test_scan.rs, update.rs, model_dl.rs, raw_codec.rs}、src-tauri/tools/raw-dec/{main.cpp, build.sh}、src/components/workshop/ai/RawCodecCard.vue、docs/FEAT-305-RAW导入开关与版本口径.md",
+      "status": "done",
+      "purpose": "三件事在同一版收口：① 用户要能自己决定要不要把 RAW 收进相册（拍 RAW+JPEG 的人不想张数翻倍，不拍 RAW 的人偶尔混进 .dng 是噪音）；② FEAT-304 发组件 Release 时把 rawcodec-1.0 发成了正式版，抢占了 GitHub /releases/latest，导致 update.rs 拿到非语义化 tag 判「已是最新」——所有 5.8 以前的客户端真的收不到升级提醒；③ raw-dec 1.0 走窄字符 fopen，中文/日文目录必然「打开失败(-100009)」。",
+      "implementation": {
+        "开关落在后端（app_prefs.rs）": "prefs.json 存 raw_import（Option<bool>，默认开）+ 进程内 AtomicBool 缓存；load() 在 setup 里读一次；skip_raw(path) = !开关 && is_raw_path(path) 是唯一判定；两个命令 raw_import_state / set_raw_import_enabled。放后端而非 localStorage，因为消费者是三处 Rust 目录遍历。",
+        "三处遍历统一尊重": "vision::walk_image_paths（EXIF/影调/内容/去重共用的相册扫描入口）、thumbnail::scan_album_dir（相册张数与封面，体积仍按全部文件累加）、test_scan::collect_image_files（扫描分组工具）都在判类型之前调 skip_raw。语义边界：只影响新导入，已入库的 RAW 不删、预览照常。",
+        "前端开关": "RawCodecCard.vue 新增 rawImport/prefBusy、refreshPref()、toggleRawImport()（从 input.checked 取目标值，失败回弹 el.checked），模板在说明段后加「导入 RAW 文件」开关与开/关两态说明。",
+        "update.rs 版本口径": "删掉 api_latest_url；新增 api_releases_url（?per_page=30）、is_app_tag（只认 vX.Y.Z，拒绝 rawcodec-1.0 这类组件 tag）、ver_cmp；api_lookup 拉列表 → 筛非草稿非预发布 → 只留 is_app_tag → 按 semver 取最高。HTML 302 回退分支同样加 shape 守卫，不再拼注定 404 的资产地址。新增单测 app_tag_shape_excludes_component_releases。",
+        "raw-dec 1.0.1": "Windows 用 GetCommandLineW + CommandLineToArgvW 取 UTF-16 参数，wide_to_utf8/utf8_to_wide 转换，输入走 libraw_open_wfile、输出走 _wfopen；版本串改 1.0.1；build.sh 补 -lshell32。model_dl 的 RAW_CODEC pin 指向 rawcodec-1.0.1（1_516_032 / a20d08…f6de），local-raw-codec 的 expect_bytes 同步到 1_516_032。",
+        "编译期修的旧账": "raw_codec.rs 里 ImageBuffer<Rgb<u8>> 误调 to_rgb8()（09a167e 引入）导致 cargo check 直接 E0599，改为直接包 ImageRgb8；model_dl 跨仓一致性测试对 rawcodec 误判为 python 模型，改为只校验落在 local/ 的路径（组件不算模型登记）。",
+        "发布口径": "rawcodec-1.0.1 以 prerelease 发布（GitHub 上 /releases/latest 仍为 v5.8.0，组件资产照常可下）；应用版本继续 vX.Y.Z 正式发布，两者互不干扰。"
+      },
+      "highlights": [
+        "开关只有一个真相点（skip_raw），三个遍历入口都调它，不会出现「扫描页尊重了、分组工具没尊重」；",
+        "关开关只挡新导入，不删已入库照片，也不影响缩略图/预览——删数据是用户显式动作；",
+        "更新器从「/releases/latest 单点」改成「列表 + tag 形状 + semver」，组件包再也顶不掉应用版本提醒；",
+        "中文/日文目录 RAW 能出真像素，1.5MB 单文件静态 exe，仍不增加主包体积。"
+      ],
+      "tests": [
+        "cargo check 通过（首次暴露 raw_codec.rs 的 to_rgb8 编译错误，已修）；cargo test --lib：328 passed / 0 failed / 12 ignored（含 app_prefs 与 app_tag_shape 新用例）",
+        "npm run build（vue-tsc --noEmit + vite build）通过",
+        "npm run tauri build 产出 PhotoManagementSys_5.9.0_x64-setup.exe（NSIS）与 .msi",
+        "GitHub 侧：rawcodec-1.0 改标 prerelease 后 /releases/latest 回到 v5.8.0；rawcodec-1.0.1 prerelease 资产 raw-dec.exe 1,516,032 字节 sha256 a20d08…f6de 可下"
+      ],
+      "limits": "未在真实中文目录下跑过 1.0.1 的端到端放大/导出（仅核对了命令行解析与静态链接）；RAW 仍只出 8bit sRGB，不进 16bit 线性链路（沿用 FEAT-304 口径）。",
+      "related_files": [
+        "src-tauri/src/app_prefs.rs",
+        "src-tauri/src/lib.rs",
+        "src-tauri/src/vision.rs",
+        "src-tauri/src/thumbnail.rs",
+        "src-tauri/src/test_scan.rs",
+        "src-tauri/src/update.rs",
+        "src-tauri/src/model_dl.rs",
+        "src-tauri/src/raw_codec.rs",
+        "src-tauri/tools/raw-dec/main.cpp",
+        "src-tauri/tools/raw-dec/build.sh",
+        "src/components/workshop/ai/RawCodecCard.vue",
+        "docs/FEAT-305-RAW导入开关与版本口径.md"
+      ],
+      "created_at": "2026-12-30",
+      "updated_at": "2026-12-30"
     }
   ],
-  "updated": "2026-12-29"
+  "updated": "2026-12-30"
 }

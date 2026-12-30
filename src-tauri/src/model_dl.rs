@@ -504,7 +504,7 @@ fn specs() -> Vec<DlSpec> {
             repo: "",
             files: RAW_CODEC,
             required: false,
-            expect_bytes: 1_513_984,
+            expect_bytes: 1_516_032,
         },
     ]
 }
@@ -1707,12 +1707,16 @@ mod tests {
             );
         }
 
-        // 反向：Rust 的 local-* 条目必须都能在 python 侧找到同名 file
+        // 反向：Rust 的 local-* 条目只要落在 python 的模型目录（`local/`）就必须能在
+        // LOCAL_MODELS 找到同名 file。`local-` 前缀同时表示「创意工坊可选包」分区
+        // （FEAT-304/FEAT-305），其中 `rawcodec/raw-dec.exe` 是 C++ 组件、不是 python
+        // 模型，不参与这份登记表 —— 只按路径前缀区分，不按包名例外。
         for spec in all.iter().filter(|s| s.name.starts_with("local-")) {
             for file in spec.files {
-                let name = file.local.trim_start_matches("local/");
+                let Some(name) = file.local.strip_prefix("local/") else { continue };
+                let name = name.to_string();
                 assert!(
-                    files.iter().any(|f| f == name),
+                    files.iter().any(|f| f == &name),
                     "Rust 下载项 {} 的 {name} 未在 python LOCAL_MODELS 登记；现有 {files:?}",
                     spec.name
                 );

@@ -196,9 +196,9 @@ pub fn decode_full(path: &Path, max_edge: u32) -> Result<image::DynamicImage, St
 
     let img = parse_ppm(&bytes)?;
     let img = if max_edge > 0 && img.width().max(img.height()) > max_edge {
-        image::DynamicImage::ImageRgb8(img.to_rgb8()).thumbnail(max_edge, max_edge)
+        image::DynamicImage::ImageRgb8(img).thumbnail(max_edge, max_edge)
     } else {
-        image::DynamicImage::ImageRgb8(img.to_rgb8())
+        image::DynamicImage::ImageRgb8(img)
     };
     Ok(img)
 }
