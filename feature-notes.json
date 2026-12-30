@@ -12477,7 +12477,7 @@
       "tests": [
         "cargo check 通过（首次暴露 raw_codec.rs 的 to_rgb8 编译错误，已修）；cargo test --lib：328 passed / 0 failed / 12 ignored（含 app_prefs 与 app_tag_shape 新用例）",
         "npm run build（vue-tsc --noEmit + vite build）通过",
-        "npm run tauri build 产出 PhotoManagementSys_5.9.0_x64-setup.exe（NSIS）与 .msi",
+        "npx tauri build --config src-tauri/release-slim.tauri.conf.json 产出 PhotoManagementSys_5.9.0_x64-setup.exe（230,446,532 字节，含 ai/ai-server.exe 与 vcr/vcr-server.exe）；默认基础配置打出的 8MB 最简包不含 VCR/AI 微服务，不可用于发布",
         "GitHub 侧：rawcodec-1.0 改标 prerelease 后 /releases/latest 回到 v5.8.0；rawcodec-1.0.1 prerelease 资产 raw-dec.exe 1,516,032 字节 sha256 a20d08…f6de 可下"
       ],
       "limits": "未在真实中文目录下跑过 1.0.1 的端到端放大/导出（仅核对了命令行解析与静态链接）；RAW 仍只出 8bit sRGB，不进 16bit 线性链路（沿用 FEAT-304 口径）。",
