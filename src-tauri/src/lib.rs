@@ -39,6 +39,8 @@ mod imgio;
 mod raw_probe;
 /// 可选 RAW 解码包：独立子进程按需拉起（约 2MB，创意工坊里安装）
 mod raw_codec;
+/// 全局轻量偏好（FEAT-305：是否导入 RAW 文件）
+mod app_prefs;
 mod logger;
 mod media_kind;
 mod model_dl;
@@ -441,6 +443,8 @@ pub fn run() {
             );
             // 初始化日志组件（保留 3 天 = 4320 分钟）
             logger::init(&data_dir, 4320);
+            // FEAT-305：偏好必须在任何扫描/建缩略图之前加载（否则首轮扫描按默认值跑）
+            app_prefs::load(app.handle());
             logger::log_info(&format!("数据目录迁移: {migrate_note}"));
             logger::log_info(&format!("旧路径修复: {path_note}"));
             // panic 落盘：任何线程崩溃（含白屏类 WebView 异常之外的原生崩溃）都可在日志追溯
@@ -831,6 +835,9 @@ pub fn run() {
             detect_npu_hardware,
             model_dir,
             raw_codec_status,
+            // FEAT-305：是否导入 RAW（后端目录遍历的开关真相点）
+            app_prefs::raw_import_state,
+            app_prefs::set_raw_import_enabled,
             // 应用内更新（检查 / 状态 / 下载 / 取消 / 安装 / 下载目录）
             update::check_update,
             update::update_state,

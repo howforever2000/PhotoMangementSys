@@ -56,7 +56,7 @@ fi
 echo "==> raw-dec"
 $CXX -std=c++17 -O2 -static -I "$WORK/LibRaw-$LIBRAW_VER" "$HERE/main.cpp" \
   "$WORK/LibRaw-$LIBRAW_VER/lib/.libs/libraw.a" "$WORK/zlib-$ZLIB_VER/libz.a" \
-  -lws2_32 -o "$OUT/raw-dec.exe"
+  -lws2_32 -lshell32 -o "$OUT/raw-dec.exe"
 $STRIP "$OUT/raw-dec.exe"
 
 # ---- 4. 自检：不得依赖任何第三方 DLL ----

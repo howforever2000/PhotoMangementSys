@@ -152,6 +152,12 @@ pub fn scan_album_dir(dir: &Path) -> AlbumScan {
             scan.size_bytes += meta.len();
         }
         // 按媒体类型分别计数（图片 / 动图 / 视频口径各自独立）
+        // FEAT-305：关闭「导入 RAW」后，RAW 不计入相册张数与封面候选 ——
+        // 否则相册显示 120 张、实际入库 100 张，用户会以为扫描漏了。
+        // 体积仍按全部文件累加（那是磁盘占用，不是入库数）。
+        if crate::app_prefs::skip_raw(&e.path()) {
+            continue;
+        }
         let name = e.file_name().to_string_lossy().to_string();
         let Some(kind) = crate::media_kind::kind_of_name(&name) else {
             continue;

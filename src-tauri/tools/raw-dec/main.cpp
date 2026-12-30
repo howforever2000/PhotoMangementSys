@@ -17,6 +17,17 @@
 //
 // 注意：不要拿 LibRaw 发行包里的 dcraw_emu 来改 —— 那部分源自 dcraw.c，是 GPL。
 // 本文件只调 LibRaw 库的 C API，库本身双许可，不带 GPL 部分。
+//
+// ## 1.0.1 修的是什么：中文/日文路径
+//
+// 1.0 走 `main(int, char**)` + `libraw_open_file()` + `fopen()`，全是窄字符。
+// Windows 上 argv 与 CRT 文件 API 都按 ANSI 代码页解释，用户的相册目录
+// （`D:\照片\2026\…`）直接 `打开失败(-100009): Input/output error` —— 这是
+// 「装了却解不出图」的第一大来源，而中文用户几乎必踩。
+//
+// 现在：Windows 用 `GetCommandLineW` + `CommandLineToArgvW` 拿 UTF-16 参数，
+// 输入走 `libraw_open_wfile`，输出走 `_wfopen`；非 Windows 仍走窄字符（那边
+// 本来就是 UTF-8 文件名，不存在这个问题）。
 
 #include <libraw/libraw.h>
 
@@ -24,16 +35,20 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #if defined(_WIN32)
-#define AK_EXPORT __declspec(dllexport)
-#else
-#define AK_EXPORT
+#include <windows.h>
+#include <shellapi.h>
 #endif
 
 struct Args {
     std::string in;
     std::string out;
+#if defined(_WIN32)
+    std::wstring in_w;
+    std::wstring out_w;
+#endif
     int bps = 8;
     bool version = false;
 };
@@ -44,22 +59,55 @@ static void print_usage() {
                  "       raw-dec --version\n");
 }
 
-static bool parse_args(int argc, char** argv, Args& a) {
-    for (int i = 1; i < argc; ++i) {
-        std::string k = argv[i];
-        auto next = [&](std::string& dst) -> bool {
-            if (i + 1 >= argc) return false;
-            dst = argv[++i];
-            return true;
-        };
-        if (k == "--in") {
-            if (!next(a.in)) return false;
-        } else if (k == "--out") {
-            if (!next(a.out)) return false;
+#if defined(_WIN32)
+/// UTF-16 → UTF-8（只用于 JSON / 日志，不喂给文件 API）
+static std::string wide_to_utf8(const std::wstring& w) {
+    if (w.empty()) return std::string();
+    int need = ::WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()),
+                                     nullptr, 0, nullptr, nullptr);
+    std::string s(static_cast<size_t>(need), '\0');
+    ::WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()),
+                          s.data(), need, nullptr, nullptr);
+    return s;
+}
+
+/// UTF-8 → UTF-16（参数从 UTF-8 转回宽字符，喂给 libraw_open_wfile / _wfopen）
+static std::wstring utf8_to_wide(const std::string& s) {
+    if (s.empty()) return std::wstring();
+    int need = ::MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()),
+                                     nullptr, 0);
+    std::wstring w(static_cast<size_t>(need), L'\0');
+    ::MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()),
+                          w.data(), need);
+    return w;
+}
+#endif
+
+/// 解析参数（tokens 不含 argv[0]）
+static bool parse_args(const std::vector<std::string>& tokens, Args& a) {
+    bool have_in = false;
+    bool have_out = false;
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        const std::string& k = tokens[i];
+        if (k == "--in" || k == "--out") {
+            if (i + 1 >= tokens.size()) return false;
+            const std::string& val = tokens[++i];
+            if (k == "--in") {
+                a.in = val;
+#if defined(_WIN32)
+                a.in_w = utf8_to_wide(val);
+#endif
+                have_in = true;
+            } else {
+                a.out = val;
+#if defined(_WIN32)
+                a.out_w = utf8_to_wide(val);
+#endif
+                have_out = true;
+            }
         } else if (k == "--bps") {
-            std::string v;
-            if (!next(v)) return false;
-            a.bps = std::atoi(v.c_str());
+            if (i + 1 >= tokens.size()) return false;
+            a.bps = std::atoi(tokens[++i].c_str());
             if (a.bps != 8 && a.bps != 16) return false;
         } else if (k == "--version" || k == "-v") {
             a.version = true;
@@ -67,7 +115,7 @@ static bool parse_args(int argc, char** argv, Args& a) {
             return false;
         }
     }
-    return a.version || (!a.in.empty() && !a.out.empty());
+    return a.version || (have_in && have_out);
 }
 
 // JSON 字符串转义（相机型号里偶有引号/反斜杠，别让 UI 收到坏 JSON）
@@ -87,10 +135,23 @@ static std::string esc(const char* s) {
     return out;
 }
 
-static int write_ppm(const char* path, const libraw_processed_image_t* img) {
-    FILE* f = std::fopen(path, "wb");
+/// 打开输出文件：Windows 用宽字符，避免中文目录下建不出文件
+static FILE* open_out(const Args& a) {
+#if defined(_WIN32)
+    return _wfopen(a.out_w.c_str(), L"wb");
+#else
+    return std::fopen(a.out.c_str(), "wb");
+#endif
+}
+
+static int write_ppm(const Args& a, const libraw_processed_image_t* img) {
+    FILE* f = open_out(a);
     if (!f) {
-        std::fprintf(stderr, "无法创建输出文件: %s\n", path);
+#if defined(_WIN32)
+        std::fprintf(stderr, "无法创建输出文件: %s\n", wide_to_utf8(a.out_w).c_str());
+#else
+        std::fprintf(stderr, "无法创建输出文件: %s\n", a.out.c_str());
+#endif
         return 1;
     }
     const unsigned maxval = (img->bits == 16) ? 65535u : 255u;
@@ -123,13 +184,29 @@ static int write_ppm(const char* path, const libraw_processed_image_t* img) {
 }
 
 int main(int argc, char** argv) {
+    std::vector<std::string> tokens;
+#if defined(_WIN32)
+    int wargc = 0;
+    wchar_t** wargv = ::CommandLineToArgvW(::GetCommandLineW(), &wargc);
+    if (!wargv) {
+        std::fprintf(stderr, "解析命令行失败\n");
+        return 2;
+    }
+    for (int i = 1; i < wargc; ++i) tokens.push_back(wide_to_utf8(wargv[i]));
+    ::LocalFree(wargv);
+    (void)argc;
+    (void)argv;
+#else
+    for (int i = 1; i < argc; ++i) tokens.push_back(argv[i]);
+#endif
+
     Args a;
-    if (!parse_args(argc, argv, a)) {
+    if (!parse_args(tokens, a)) {
         print_usage();
         return 2;
     }
     if (a.version) {
-        std::printf("raw-dec 1.0 / LibRaw %s\n", libraw_version());
+        std::printf("raw-dec 1.0.1 / LibRaw %s\n", libraw_version());
         return 0;
     }
 
@@ -139,9 +216,18 @@ int main(int argc, char** argv) {
         return 3;
     }
 
+#if defined(_WIN32)
+    int rc = libraw_open_wfile(raw, a.in_w.c_str());
+#else
     int rc = libraw_open_file(raw, a.in.c_str());
+#endif
     if (rc != LIBRAW_SUCCESS) {
+#if defined(_WIN32)
         std::fprintf(stderr, "打开失败(%d): %s\n", rc, libraw_strerror(rc));
+        std::fprintf(stderr, "路径: %s\n", wide_to_utf8(a.in_w).c_str());
+#else
+        std::fprintf(stderr, "打开失败(%d): %s\n", rc, libraw_strerror(rc));
+#endif
         libraw_close(raw);
         return 4;
     }
@@ -179,7 +265,7 @@ int main(int argc, char** argv) {
         return 7;
     }
 
-    int werr = write_ppm(a.out.c_str(), img);
+    int werr = write_ppm(a, img);
     std::printf(
         "{\"ok\":true,\"w\":%u,\"h\":%u,\"bps\":%u,\"make\":\"%s\",\"model\":\"%s\"}\n",
         img->width,

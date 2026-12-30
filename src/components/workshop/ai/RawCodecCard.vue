@@ -33,6 +33,39 @@ const notify = useNotify();
 
 const status = ref<RawCodecStatus | null>(null);
 
+/* FEAT-305：是否导入 RAW —— 真相点在后端（扫描/分组工具都读它），
+   前端只做开关与回写；关闭后 RAW 不再进库，已入库的照片不受影响。 */
+const rawImport = ref(true);
+const prefBusy = ref(false);
+
+async function refreshPref() {
+  try {
+    rawImport.value = await invoke<boolean>("raw_import_state");
+  } catch {
+    /* 读不到就按默认（导入），不打断用户 */
+  }
+}
+
+async function toggleRawImport(ev: Event) {
+  if (prefBusy.value) return;
+  const el = ev.target as HTMLInputElement;
+  const next = el.checked;
+  prefBusy.value = true;
+  try {
+    rawImport.value = await invoke<boolean>("set_raw_import_enabled", { enabled: next });
+    notify.info(
+      next ? "已开启 RAW 导入" : "已关闭 RAW 导入",
+      next ? "下次扫描会重新收录 .ARW/.CR3/.NEF 等文件" : "后续扫描会跳过 RAW 文件，已入库的照片保留",
+    );
+  } catch (e) {
+    rawImport.value = !next; // 写失败就回弹，别让开关显示一个没生效的状态
+    el.checked = rawImport.value;
+    notify.error("设置导入开关失败", String(e));
+  } finally {
+    prefBusy.value = false;
+  }
+}
+
 async function refresh() {
   try {
     status.value = await invoke<RawCodecStatus>("raw_codec_status");
@@ -80,6 +113,7 @@ onMounted(async () => {
     await store.listModelDownloads().catch(() => undefined);
   }
   await refresh();
+  await refreshPref();
 });
 
 // 下完立刻刷新「已安装」（下载器只更新列表状态，安装位是另一处事实）
@@ -105,6 +139,21 @@ watch(
       能出真像素（去马赛克后的 sRGB），用于放大、导出与后续调色。
       <b>不装也能看图</b>——相册会读相机内嵌的预览图。
     </p>
+
+    <div class="ai-row raw-import-row">
+      <label class="raw-switch">
+        <input
+          type="checkbox"
+          :checked="rawImport"
+          :disabled="prefBusy"
+          @change="toggleRawImport"
+        />
+        <span>导入 RAW 文件</span>
+      </label>
+      <span class="raw-dim">
+        {{ rawImport ? "扫描/导入会收录 RAW（不装解码包则只出内嵌预览）" : "扫描/导入会跳过 RAW，已入库的照片保留" }}
+      </span>
+    </div>
 
     <div class="ai-row">
       <template v-if="running">
@@ -142,8 +191,7 @@ watch(
 .raw-state {
   font-size: 12px;
   color: var(--color-text-3);
-}
-.raw-state.ok {
+}.raw-state.ok {
   color: var(--color-success, #2e9e5b);
 }
 .raw-bar {
@@ -166,6 +214,28 @@ watch(
 .raw-err {
   font-size: 11px;
   color: var(--color-danger, #c0392b);
+}
+/* FEAT-305：导入开关 —— 与卡片内其他行同基线，标签可点 */
+.raw-import-row {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--color-border);
+  gap: 8px;
+}
+.raw-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--color-text-1);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.raw-switch input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--color-accent, #4b8bf5);
+  cursor: pointer;
 }
 code {
   font-size: 11px;

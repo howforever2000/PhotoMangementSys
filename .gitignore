@@ -252,3 +252,7 @@ pip-unpack-*/
 /_pano/data.json
 /_pano/verify-*.png*
 /_pano/cmd_notes.tsv
+
+# raw-dec 交叉构建的中间产物（LibRaw/zlib 源码与静态库）
+src-tauri/tools/raw-dec/.build/
+src-tauri/tools/raw-dec/dist/

@@ -2795,7 +2795,7 @@ dependencies = [
 
 [[package]]
 name = "photo-management-sys"
-version = "5.8.0"
+version = "5.9.0"
 dependencies = [
  "aes-gcm",
  "argon2",

@@ -93,6 +93,10 @@ pub fn collect_image_files(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        // FEAT-305：与相册扫描同一口径 —— 关掉「导入 RAW」时分组工具也不收 RAW
+        if crate::app_prefs::skip_raw(&p) {
+            return;
+        }
         if photo_scan::is_image_file(&name) {
             files.push((p, name));
         }

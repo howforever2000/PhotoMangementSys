@@ -813,6 +813,12 @@ pub fn walk_image_paths(dir: &str) -> Result<Vec<std::path::PathBuf>, String> {
             continue;
         }
         let path = e.into_path();
+        // FEAT-305：用户关掉「导入 RAW」时，遍历层直接不产出 RAW —— 这里是所有
+        // 相册扫描（EXIF / 影调 / 内容 / AI）的共同入口，拦在这里才不会出现
+        // 「扫描页不导入、分组工具却导入了」的口径漂移。
+        if crate::app_prefs::skip_raw(&path) {
+            continue;
+        }
         // 只要「能按单帧解码」的图片（静态图 + 动图）：视频丢给 EXIF / 影调 / AI
         // 三条腿只会解码失败并静默跳过落库，见 media_kind 模块文档。
         if crate::media_kind::is_decodable_image(&path) {

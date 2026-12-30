@@ -355,21 +355,23 @@ fn specs() -> Vec<DlSpec> {
     //
     // 落位到 `rawcodec/` 而不是模型根目录：它不是一个 onnx 模型，
     // 混在模型堆里会让「打开模型目录」看到一堆 exe/dll。
-    // 版本号写进资产路径（`rawcodec-1.0`），换解码器版本 = 换 URL，
+    // 版本号写进资产路径（`rawcodec-1.0.1`），换解码器版本 = 换 URL，
     // 不用改主程序版本 —— 这是「新机身支持不必发整包」的落地方式。
     const RAW_CODEC: &[DlFile] = &[DlFile {
         remote: "",
         local: "rawcodec/raw-dec.exe",
         abs_url: Some(
-            "https://github.com/howforever2000/PhotoMangementSys/releases/download/rawcodec-1.0/raw-dec.exe",
+            "https://github.com/howforever2000/PhotoMangementSys/releases/download/rawcodec-1.0.1/raw-dec.exe",
         ),
         // 单文件静态链（LibRaw 0.22.3 + zlib 打进 exe，只依赖系统 UCRT）：
         // 没有 DLL 就少一类「找不到 libraw.dll」的现场问题，也不必管工作目录。
         // 有 pin 时 expect_min 同时是**精确长度**，清理缓存/校验都靠它。
-        expect_min: 1_513_984,
+        // 1.0.1：Windows 走 GetCommandLineW + libraw_open_wfile + _wfopen，
+        // 中文/日文目录不再报「打开失败(-100009)」。
+        expect_min: 1_516_032,
         pin: Some(HfPin {
-            revision: "rawcodec-1.0",
-            sha256: "4c66b8d08ee852577aefc25a2105f0971b9376621937cf5a5022d98f17b46e7a",
+            revision: "rawcodec-1.0.1",
+            sha256: "a20d08364038744be41d906fb39a3ea09f45ecfbd63184c28e44e3228d92f6de",
         }),
     }];
 

@@ -71,8 +71,40 @@ const EVENT_AVAILABLE: &str = "update-available";
 // URL 派生
 // ---------------------------------------------------------------------------
 
-fn api_latest_url() -> String {
-    format!("https://api.github.com/repos/{REPO}/releases/latest")
+/// 正式版本列表（`/releases` 而不是 `/releases/latest`）
+///
+/// 为什么不用 `latest`：那个接口的语义是「最近发布的非草稿非预发布」，
+/// 只要有人发一个**组件包**（`rawcodec-1.0` / 将来的 NPU 包 / 模型包），
+/// 它就会顶掉真正的应用版本，让所有用户的「检查更新」变成「已是最新」。
+/// 应用更新只认 `vX.Y.Z` 形状的 tag，组件包再怎么发都抢不走。
+fn api_releases_url() -> String {
+    format!("https://api.github.com/repos/{REPO}/releases?per_page=30")
+}
+
+/// 是否「应用版本 tag」：`v5.9.0` / `5.9` 这类纯数字点分，且至少两段
+///
+/// 与 `parse_ver` 的分工：这里管**形状**（排除 `rawcodec-1.0` 这类组件 tag），
+/// `parse_ver` 管**数值比较**。两者都过才算候选版本。
+fn is_app_tag(tag: &str) -> bool {
+    let s = tag.trim();
+    let s = s.strip_prefix(['v', 'V']).unwrap_or(s);
+    let core = match s.split_once('-') {
+        Some((c, _)) => c, // 预发布后缀（5.9.0-rc.1）只比前面那段
+        None => s,
+    };
+    if core.is_empty() {
+        return false;
+    }
+    let mut dots = 0usize;
+    for c in core.chars() {
+        if c == '.' {
+            dots += 1;
+        } else if !c.is_ascii_digit() {
+            return false;
+        }
+    }
+    // 至少 major.minor；`2026` 这种单段也拒绝（不是版本号）
+    (1..=3).contains(&dots)
 }
 
 fn page_latest_url() -> String {
@@ -485,26 +517,66 @@ fn download_client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))
 }
 
-/// 优先走 GitHub API：能一次拿到 tag / 发布时间 / 更新说明 / 资产体积
+/// 优先走 GitHub API：拉**正式版本列表**，按 semver 取最高的应用版本
+///
+/// 为什么是列表而不是 `/releases/latest`：`latest` 只按发布时间取最近一个
+/// 非草稿非预发布，组件包（`rawcodec-1.0`）一发就顶掉应用版本 —— 症状是
+/// 更新弹窗显示「已是最新」，而实际上有新版本。列表 + 形状过滤把「组件包」
+/// 彻底排除在候选之外，组件包用 prerelease 发布（或者干脆只发资产）都不影响。
 async fn api_lookup(
     client: &reqwest::Client,
 ) -> Result<(String, String, String, Option<UpdateAsset>), String> {
     let resp = client
-        .get(api_latest_url())
+        .get(api_releases_url())
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
         .map_err(|e| format!("请求 GitHub API 失败: {e}"))?;
     let status = resp.status().as_u16();
     if !(200..300).contains(&status) {
-        // 403 = 匿名限流；404 = 仓库/Release 不存在。都交给回退通道再试一次
+        // 403 = 匿名限流；404 = 仓库不存在。都交给回退通道再试一次
         return Err(format!("GitHub API 返回 HTTP {status}"));
     }
-    let v: serde_json::Value = resp
+    let list: serde_json::Value = resp
         .json()
         .await
         .map_err(|e| format!("解析 GitHub API 响应失败: {e}"))?;
-    let (tag, published_at, body, assets) = parse_api_release(&v)?;
+    let items = list
+        .as_array()
+        .ok_or_else(|| "GitHub API 返回的不是 Release 列表".to_string())?;
+
+    // 候选：非草稿、非预发布、tag 形状是 vX.Y.Z
+    let mut best: Option<(Ver, &serde_json::Value)> = None;
+    for item in items {
+        if item.get("draft").and_then(|x| x.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        if item.get("prerelease").and_then(|x| x.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        let tag = item
+            .get("tag_name")
+            .and_then(|x| x.as_str())
+            .unwrap_or_default()
+            .trim();
+        if !is_app_tag(tag) {
+            continue;
+        }
+        let Some(ver) = parse_ver(tag) else { continue };
+        let better = match &best {
+            None => true,
+            Some((cur, _)) => ver_cmp(&ver, cur) == std::cmp::Ordering::Greater,
+        };
+        if better {
+            best = Some((ver, item));
+        }
+    }
+
+    let Some((_, chosen)) = best else {
+        return Err("仓库里没有应用版本（vX.Y.Z）的正式 Release".to_string());
+    };
+
+    let (tag, published_at, body, assets) = parse_api_release(chosen)?;
     let asset = pick_installer_asset(&assets);
     if let Some(a) = &asset {
         // 双重校验：这两条守的是「下载并执行一个远程可控文件」的边界
@@ -521,6 +593,25 @@ async fn api_lookup(
         ));
     }
     Ok((tag, published_at, body, asset))
+}
+
+/// 两段版本号比较（`Ver` 是 update 模块自己的结构，`nums` 可不等长）
+fn ver_cmp(a: &Ver, b: &Ver) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let n = a.nums.len().max(b.nums.len());
+    for i in 0..n {
+        let x = *a.nums.get(i).unwrap_or(&0);
+        let y = *b.nums.get(i).unwrap_or(&0);
+        if x != y {
+            return x.cmp(&y);
+        }
+    }
+    match (&a.pre, &b.pre) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(x), Some(y)) => x.cmp(y),
+    }
 }
 
 /// 回退通道：请求 `releases/latest`，从 302 后的最终 URL 里取 tag
@@ -569,6 +660,24 @@ async fn fetch_latest(client: &reqwest::Client, current: &str) -> Result<UpdateI
     };
 
     match redirect_lookup(client).await {
+        // 回退路径只能拿到「最近发布」的 tag，组件包会出现在这里（rawcodec-1.0）。
+        // 不做形状判断就会拼出一个必然 404 的资产地址，还把版本显示成组件名 ——
+        // 这里明确按「无更新」处理，让 UI 至少不说假话。
+        Ok(tag) if !is_app_tag(&tag) => {
+            logger::log_warn(&format!(
+                "[update] 回退路径拿到非应用版本 tag（{tag}），按无更新处理"
+            ));
+            Ok(UpdateInfo {
+                current: current.to_string(),
+                has_update: false,
+                latest: normalize_tag(&tag),
+                published_at: String::new(),
+                notes: String::new(),
+                asset: None,
+                checked_at_ms,
+                source: "redirect".into(),
+            })
+        }
         Ok(tag) => {
             let latest = normalize_tag(&tag);
             // 回退路径只知道 tag：按仓库约定拼资产地址，体积未知（size = 0），
@@ -1384,6 +1493,27 @@ mod tests {
                 *want,
                 "is_newer({latest:?}, {current:?}) 应为 {want}"
             );
+        }
+    }
+
+    // ---------------- 应用版本 tag 形状（FEAT-305：组件包不得顶掉应用版本） ----------------
+
+    /// 只有 `vX.Y.Z` 形状才算应用版本；`rawcodec-1.0` 这类组件 tag 必须被挡在候选之外
+    #[test]
+    fn app_tag_shape_excludes_component_releases() {
+        for ok in ["v5.9.0", "V5.8", "5.9.0", "v5.9.0-rc.1"] {
+            assert!(is_app_tag(ok), "{ok} 应算应用版本");
+        }
+        for bad in [
+            "rawcodec-1.0",
+            "rawcodec-1.0.1",
+            "2026",
+            "v",
+            "v5.9.0.1.2",
+            "release-5",
+            "",
+        ] {
+            assert!(!is_app_tag(bad), "{bad} 不该算应用版本");
         }
     }
 
